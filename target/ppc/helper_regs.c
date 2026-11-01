@@ -32,6 +32,7 @@
 #include "internal.h"
 #include "exec/helper-proto.h"
 #include "mmu-hash64.h"
+#include "mmu-hash32.h"
 
 /* Swap temporary saved registers with GPRs */
 void hreg_swap_gpr_tgpr(CPUPPCState *env)
@@ -415,12 +416,35 @@ void check_tlb_flush(CPUPPCState *env, bool global)
                     (need & (TLB_NEED_GLOBAL_FLUSH | TLB_NEED_PAGES_FLUSH)) :
                     0;
 
-#if defined(TARGET_PPC64)
     /*
      * A tlbie drops the pages it names, in the TLBs of the CPUs that may
      * hold them; past TLBIE_PAGES_MAX -- a run of tlbie covering the
      * congruence classes -- the whole TLB is cleared instead.
      */
+    if (pages && env->mmu_model == POWERPC_MMU_32B) {
+        if (global && (need & TLB_NEED_GLOBAL_FLUSH)) {
+            if (need & TLB_NEED_LOCAL_FLUSH) {
+                tlb_flush(cs);
+                ppc_hash32_tlb_flushed(env_archcpu(env));
+            }
+            ppc_hash32_tlbie_pages(env_archcpu(env),
+                                   !(need & TLB_NEED_LOCAL_FLUSH), true);
+            keep = 0;
+        } else if (need & TLB_NEED_LOCAL_FLUSH) {
+            tlb_flush(cs);
+            ppc_hash32_tlb_flushed(env_archcpu(env));
+        } else {
+            ppc_hash32_tlbie_pages(env_archcpu(env), true, false);
+        }
+        /* A pending tlbie still completes on the other CPUs at the next sync */
+        env->tlb_need_flush = keep;
+        if (!keep) {
+            env->tlbie_pages_nb = 0;
+        }
+        return;
+    }
+
+#if defined(TARGET_PPC64)
     if (pages) {
         /* tlbie on the 970: only the translations of the pages it names */
         if (global && (need & TLB_NEED_GLOBAL_FLUSH)) {
@@ -449,6 +473,9 @@ void check_tlb_flush(CPUPPCState *env, bool global)
         keep = 0;
     } else if (need & (TLB_NEED_LOCAL_FLUSH | TLB_NEED_PAGES_FLUSH)) {
         tlb_flush(cs);
+        if (env->mmu_model == POWERPC_MMU_32B) {
+            ppc_hash32_tlb_flushed(env_archcpu(env));
+        }
     } else {
         return;
     }

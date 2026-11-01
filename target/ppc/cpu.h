@@ -1511,6 +1511,11 @@ struct CPUArchState {
      * running cycles.
      */
     uint64_t pmu_base_time;
+
+#if !defined(CONFIG_USER_ONLY)
+    /* 32-bit hash MMU: page indexes within a segment the TLB may hold */
+    unsigned long tlb_pidx[BITS_TO_LONGS(1 << 16)];
+#endif
 };
 
 #define THREAD_SIBLING_FOREACH(cs, cs_sibling)                  \
