@@ -43,5 +43,6 @@ struct SH7750State *sh7750_init(SuperHCPU *cpu, MemoryRegion *sysmem);
 
 /* sh7750.c */
 qemu_irq sh7750_irl(struct SH7750State *s);
+void sh7750_set_dreamcast_quirks(struct SH7750State *s);
 
 #endif

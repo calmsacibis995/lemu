@@ -30,6 +30,8 @@
 #include "tcg/tcg.h"
 #include "disas/capstone.h"
 
+SH4TrapaHook sh4_trapa_hook;
+
 static void superh_cpu_set_pc(CPUState *cs, vaddr value)
 {
     SuperHCPU *cpu = SUPERH_CPU(cs);
@@ -207,6 +209,22 @@ out:
     return oc;
 }
 
+static void sh7750_cpu_initfn(Object *obj)
+{
+    CPUSH4State *env = cpu_env(CPU(obj));
+
+    env->id = SH_CPU_SH7750;
+}
+
+static void sh7750_class_init(ObjectClass *oc, const void *data)
+{
+    SuperHCPUClass *scc = SUPERH_CPU_CLASS(oc);
+
+    scc->pvr = 0x04020500;
+    scc->prr = 0x00000000;
+    scc->cvr = 0x00100000;
+}
+
 static void sh7750r_cpu_initfn(Object *obj)
 {
     CPUSH4State *env = cpu_env(CPU(obj));
@@ -367,6 +385,8 @@ static const TypeInfo superh_cpu_type_infos[] = {
         .class_size = sizeof(SuperHCPUClass),
         .class_init = superh_cpu_class_init,
     },
+    DEFINE_SUPERH_CPU_TYPE(TYPE_SH7750_CPU, sh7750_class_init,
+                           sh7750_cpu_initfn),
     DEFINE_SUPERH_CPU_TYPE(TYPE_SH7750R_CPU, sh7750r_class_init,
                            sh7750r_cpu_initfn),
     DEFINE_SUPERH_CPU_TYPE(TYPE_SH7751R_CPU, sh7751r_class_init,

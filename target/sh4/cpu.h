@@ -225,6 +225,13 @@ typedef struct CPUArchState {
     memory_content **movcal_backup_tail;
 } CPUSH4State;
 
+/*
+ * Machines may install a TRAPA hook to emulate firmware calls without
+ * taking an exception.  The hook returns true when it handled the trap.
+ */
+typedef bool (*SH4TrapaHook)(CPUSH4State *env, uint32_t tra);
+extern SH4TrapaHook sh4_trapa_hook;
+
 /**
  * SuperHCPU:
  * @env: #CPUSH4State

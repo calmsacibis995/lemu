@@ -13,6 +13,13 @@ config R2D
     select SH7750
     select SH_PCI
 
+config DREAMCAST
+    bool
+    default y
+    depends on SH4
+    select FRAMEBUFFER
+    select SH7750
+
 config SH7750
     bool
     select SH_INTC

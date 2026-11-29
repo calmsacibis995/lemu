@@ -97,6 +97,9 @@ void HELPER(sleep)(CPUSH4State *env)
 void HELPER(trapa)(CPUSH4State *env, uint32_t tra)
 {
     env->tra = tra << 2;
+    if (sh4_trapa_hook && sh4_trapa_hook(env, tra)) {
+        cpu_loop_exit_noexc(env_cpu(env));
+    }
     raise_exception(env, SH4_EXCP_TRAPA, 0);
 }
 

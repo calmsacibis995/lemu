@@ -57,6 +57,12 @@ typedef struct SH7750State {
     uint16_t bcr2;
     uint16_t bcr3;
     uint32_t bcr4;
+    uint16_t frqcr;
+    uint32_t qacr[2];
+    uint8_t stbcr;
+    uint8_t stbcr2;
+    uint16_t wtcnt;
+    uint16_t wtcsr;
     uint16_t rfcr;
     /* PCMCIA controller */
     uint16_t pcr;
@@ -74,6 +80,7 @@ typedef struct SH7750State {
     uint16_t periph_portdira; /* Direction seen from the peripherals */
     uint16_t periph_pdtrb;    /* Imposed by the peripherals */
     uint16_t periph_portdirb; /* Direction seen from the peripherals */
+    bool dreamcast_quirks;
 
     /* Cache */
     uint32_t ccr;
@@ -167,7 +174,17 @@ static void ignore_access(const char *kind, hwaddr addr)
 
 static uint32_t sh7750_mem_readb(void *opaque, hwaddr addr)
 {
+    SH7750State *s = opaque;
+
     switch (addr) {
+    case SH7750_STBCR_A7:
+        return s->stbcr;
+    case SH7750_STBCR2_A7:
+        return s->stbcr2;
+    case SH7750_WTCNT_A7:
+        return s->wtcnt;
+    case SH7750_WTCSR_A7:
+        return s->wtcsr;
     default:
         error_access("byte read", addr);
         abort();
@@ -187,7 +204,7 @@ static uint32_t sh7750_mem_readw(void *opaque, hwaddr addr)
         }
         return s->bcr3;
     case SH7750_FRQCR_A7:
-        return 0;
+        return s->frqcr;
     case SH7750_PCR_A7:
         return s->pcr;
     case SH7750_RFCR_A7:
@@ -195,6 +212,13 @@ static uint32_t sh7750_mem_readw(void *opaque, hwaddr addr)
                 "Read access to refresh count register, incrementing\n");
         return s->rfcr++;
     case SH7750_PDTRA_A7:
+        if (s->dreamcast_quirks) {
+            /*
+             * Match GXemul's Dreamcast behaviour: reads see the PDTRA latch,
+             * and bits 8 and 9 are the A/V cable sense (0 = VGA).
+             */
+            return s->pdtra & ~0x0300;
+        }
         return porta_lines(s);
     case SH7750_PDTRB_A7:
         return portb_lines(s);
@@ -203,6 +227,10 @@ static uint32_t sh7750_mem_readw(void *opaque, hwaddr addr)
     case SH7750_RTCSR_A7:
         ignore_access("word read", addr);
         return 0;
+    case SH7750_WTCNT_A7:
+        return s->wtcnt;
+    case SH7750_WTCSR_A7:
+        return s->wtcsr;
     default:
         error_access("word read", addr);
         abort();
@@ -217,6 +245,10 @@ static uint32_t sh7750_mem_readl(void *opaque, hwaddr addr)
     switch (addr) {
     case SH7750_BCR1_A7:
         return s->bcr1;
+    case SH7750_PCTRA_A7:
+        return s->pctra;
+    case SH7750_PCTRB_A7:
+        return s->pctrb;
     case SH7750_BCR4_A7:
         if (!has_bcr3_and_bcr4(s)) {
             error_access("long read", addr);
@@ -246,6 +278,9 @@ static uint32_t sh7750_mem_readl(void *opaque, hwaddr addr)
         return s->cpu->env.intevt;
     case SH7750_CCR_A7:
         return s->ccr;
+    case SH7750_QACR0_A7:
+    case SH7750_QACR1_A7:
+        return s->qacr[addr == SH7750_QACR0_A7 ? 0 : 1];
     case 0x1f000030: /* Processor version */
         scc = SUPERH_CPU_GET_CLASS(s->cpu);
         return scc->pvr;
@@ -266,6 +301,24 @@ static uint32_t sh7750_mem_readl(void *opaque, hwaddr addr)
 static void sh7750_mem_writeb(void *opaque, hwaddr addr,
                               uint32_t mem_value)
 {
+    SH7750State *s = opaque;
+
+    switch (addr) {
+    case SH7750_STBCR_A7:
+        s->stbcr = mem_value;
+        return;
+    case SH7750_STBCR2_A7:
+        s->stbcr2 = mem_value;
+        return;
+    case SH7750_WTCNT_A7:
+        s->wtcnt = mem_value;
+        return;
+    case SH7750_WTCSR_A7:
+        s->wtcsr = mem_value;
+        return;
+    default:
+        break;
+    }
 
     if (is_in_sdrmx(addr, 2) || is_in_sdrmx(addr, 3)) {
         ignore_access("byte write", addr);
@@ -293,6 +346,9 @@ static void sh7750_mem_writew(void *opaque, hwaddr addr,
         }
         s->bcr3 = mem_value;
         return;
+    case SH7750_FRQCR_A7:
+        s->frqcr = mem_value;
+        return;
     case SH7750_PCR_A7:
         s->pcr = mem_value;
         return;
@@ -301,9 +357,19 @@ static void sh7750_mem_writew(void *opaque, hwaddr addr,
     case SH7750_RTCSR_A7:
         ignore_access("word write", addr);
         return;
+    case SH7750_WTCNT_A7:
+        s->wtcnt = mem_value;
+        return;
+    case SH7750_WTCSR_A7:
+        s->wtcsr = mem_value;
+        return;
         /* IO ports */
     case SH7750_PDTRA_A7:
         temp = porta_lines(s);
+        if (s->dreamcast_quirks && (mem_value & 3) != 3) {
+            /* GXemul's Dreamcast cable-select workaround. */
+            mem_value &= ~3;
+        }
         s->pdtra = mem_value;
         porta_changed(s, temp);
         return;
@@ -358,6 +424,10 @@ static void sh7750_mem_writel(void *opaque, hwaddr addr,
         s->pctra = mem_value;
         s->portdira = portdir(mem_value);
         s->portpullupa = portpullup(mem_value);
+        if (s->dreamcast_quirks) {
+            /* GXemul's Dreamcast cable-select workaround. */
+            s->pdtra |= 3;
+        }
         porta_changed(s, temp);
         return;
     case SH7750_PCTRB_A7:
@@ -403,6 +473,11 @@ static void sh7750_mem_writel(void *opaque, hwaddr addr,
         return;
     case SH7750_CCR_A7:
         s->ccr = mem_value;
+        return;
+    case SH7750_QACR0_A7:
+    case SH7750_QACR1_A7:
+        /* QEMU's store-queue emulation ignores the QACR area mapping. */
+        s->qacr[addr == SH7750_QACR0_A7 ? 0 : 1] = mem_value;
         return;
     default:
         error_access("long write", addr);
@@ -709,6 +784,15 @@ static const MemoryRegionOps sh7750_mmct_ops = {
     .write = sh7750_mmct_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
 };
+
+void sh7750_set_dreamcast_quirks(struct SH7750State *s)
+{
+    uint16_t prev = porta_lines(s);
+
+    s->dreamcast_quirks = true;
+    s->pdtra |= 3;
+    porta_changed(s, prev);
+}
 
 SH7750State *sh7750_init(SuperHCPU *cpu, MemoryRegion *sysmem)
 {
