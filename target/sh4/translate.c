@@ -1697,7 +1697,7 @@ static void _decode_opc(DisasContext * ctx)
         CHECK_FPU_ENABLED
         CHECK_FPSCR_PR_0
         gen_helper_fsrra_FT(FREG(B11_8), tcg_env, FREG(B11_8));
-        break;
+        return;
     case 0xf08d: /* fldi0 FRn - FPSCR: R[PR] */
         CHECK_FPU_ENABLED
         CHECK_FPSCR_PR_0
@@ -1724,6 +1724,22 @@ static void _decode_opc(DisasContext * ctx)
             gen_helper_fcnvds_DT_FT(cpu_fpul, tcg_env, fp);
         }
         return;
+    case 0xf0fd: /* fsca FPUL,DRn / ftrv XMTRX,FVn */
+        CHECK_FPU_ENABLED
+        CHECK_FPSCR_PR_0
+        if (ctx->opcode & 0x0100) {
+            if ((ctx->opcode & 0x0300) != 0x0100) {
+                goto do_illegal;
+            }
+            TCGv n = tcg_constant_i32(((ctx->opcode >> 10) & 3) << 2);
+            gen_helper_ftrv(tcg_env, n);
+        } else {
+            if (B11_8 & 1) {
+                goto do_illegal;
+            }
+            gen_helper_fsca(tcg_env, tcg_constant_i32(B11_8));
+        }
+        return;
     case 0xf0ed: /* fipr FVm,FVn */
         CHECK_FPU_ENABLED
         CHECK_FPSCR_PR_0
@@ -1731,18 +1747,6 @@ static void _decode_opc(DisasContext * ctx)
             TCGv m = tcg_constant_i32(((ctx->opcode >> 8) & 3) << 2);
             TCGv n = tcg_constant_i32(((ctx->opcode >> 10) & 3) << 2);
             gen_helper_fipr(tcg_env, m, n);
-            return;
-        }
-        break;
-    case 0xf0fd: /* ftrv XMTRX,FVn */
-        CHECK_FPU_ENABLED
-        CHECK_FPSCR_PR_0
-        {
-            if ((ctx->opcode & 0x0300) != 0x0100) {
-                goto do_illegal;
-            }
-            TCGv n = tcg_constant_i32(((ctx->opcode >> 10) & 3) << 2);
-            gen_helper_ftrv(tcg_env, n);
             return;
         }
         break;

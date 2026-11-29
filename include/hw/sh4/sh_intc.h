@@ -55,6 +55,7 @@ struct intc_desc {
     struct intc_prio_reg *prio_regs;
     int nr_prio_regs;
     int pending; /* number of interrupt sources that has pending set */
+    unsigned long reserved; /* sink for unimplemented register offsets */
 };
 
 int sh_intc_get_pending_vector(struct intc_desc *desc, int imask);
@@ -77,5 +78,6 @@ int sh_intc_init(MemoryRegion *sysmem,
                  int nr_prio_regs);
 
 void sh_intc_set_irl(void *opaque, int n, int level);
+void sh_intc_deassert_irl(struct intc_desc *desc);
 
 #endif /* SH_INTC_H */

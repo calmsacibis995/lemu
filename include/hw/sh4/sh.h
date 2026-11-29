@@ -44,5 +44,10 @@ struct SH7750State *sh7750_init(SuperHCPU *cpu, MemoryRegion *sysmem);
 /* sh7750.c */
 qemu_irq sh7750_irl(struct SH7750State *s);
 void sh7750_set_dreamcast_quirks(struct SH7750State *s);
+bool sh7750_dmac_get_transfer(struct SH7750State *s, unsigned int channel,
+                              uint32_t *sar, uint32_t *dar, uint32_t *tcr,
+                              uint32_t *chcr);
+void sh7750_dmac_complete(struct SH7750State *s, unsigned int channel,
+                          uint32_t sar, uint32_t tcr);
 
 #endif

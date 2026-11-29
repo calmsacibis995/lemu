@@ -22,6 +22,7 @@
 #include "accel/tcg/cpu-ldst.h"
 #include "accel/tcg/cpu-loop.h"
 #include "fpu/softfloat.h"
+#include <math.h>
 
 #ifndef CONFIG_USER_ONLY
 
@@ -481,6 +482,22 @@ void HELPER(fipr)(CPUSH4State *env, uint32_t m, uint32_t n)
     update_fpscr(env, GETPC());
 
     env->fregs[bank + n + 3] = r;
+}
+
+void HELPER(fsca)(CPUSH4State *env, uint32_t n)
+{
+    int bank = (env->sr & FPSCR_FR) ? 16 : 0;
+    /* FPUL is a 16.16 fraction of a full turn, not a float.  */
+    double angle = (double)env->fpul * (2.0 * M_PI / 65536.0);
+    float result;
+    uint32_t bits;
+
+    result = sin(angle);
+    memcpy(&bits, &result, sizeof(bits));
+    env->fregs[bank + n] = bits;
+    result = cos(angle);
+    memcpy(&bits, &result, sizeof(bits));
+    env->fregs[bank + n + 1] = bits;
 }
 
 void HELPER(ftrv)(CPUSH4State *env, uint32_t n)

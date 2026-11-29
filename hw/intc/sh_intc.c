@@ -165,7 +165,14 @@ static void sh_intc_locate(struct intc_desc *desc,
             }
         }
     }
-    g_assert_not_reached();
+    /* Not every byte in the INTC's 4-byte register windows is a real
+     * register.  Guests still probe and clear those gaps; ignore them
+     * instead of aborting the VM. */
+    *datap = &desc->reserved;
+    *enums = NULL;
+    *first = 0;
+    *width = 1;
+    *modep = INTC_MODE_NONE;
 }
 
 static void sh_intc_toggle_mask(struct intc_desc *desc, intc_enum id,
@@ -207,6 +214,9 @@ static uint64_t sh_intc_read(void *opaque, hwaddr offset, unsigned size)
     sh_intc_locate(desc, (unsigned long)offset, &valuep,
                    &enum_ids, &first, &width, &mode);
     trace_sh_intc_read(size, (uint64_t)offset, *valuep);
+    if (mode == INTC_MODE_NONE) {
+        return 0;
+    }
     return *valuep;
 }
 
@@ -226,6 +236,8 @@ static void sh_intc_write(void *opaque, hwaddr offset,
     sh_intc_locate(desc, (unsigned long)offset, &valuep,
                    &enum_ids, &first, &width, &mode);
     switch (mode) {
+    case INTC_MODE_NONE:
+        return;
     case INTC_MODE_ENABLE_REG | INTC_MODE_IS_PRIO:
         break;
     case INTC_MODE_DUAL_SET:
@@ -425,6 +437,25 @@ int sh_intc_init(MemoryRegion *sysmem,
     }
 
     return 0;
+}
+
+/*
+ * An IRL is level-sensitive, but the vector is latched when the CPU accepts
+ * it.  Drop the line at that point so the handler can run and acknowledge the
+ * device before the INTC presents the same vector again.
+ */
+void sh_intc_deassert_irl(struct intc_desc *desc)
+{
+    unsigned int i;
+
+    for (i = 0; i < desc->nr_sources; i++) {
+        struct intc_source *source = &desc->sources[i];
+
+        if (source->asserted && source->vect >= 0x200 &&
+            source->vect <= 0x3e0) {
+            sh_intc_toggle_source(source, 0, -1);
+        }
+    }
 }
 
 /*

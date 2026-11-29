@@ -43,6 +43,7 @@ typedef struct DreamcastGdrom DreamcastGdrom;
 typedef struct DreamcastMaple DreamcastMaple;
 typedef struct DreamcastRtc DreamcastRtc;
 typedef struct DreamcastPvr DreamcastPvr;
+struct SH7750State;
 
 DreamcastAsic *dreamcast_asic_init(MemoryRegion *sysmem, qemu_irq irl);
 void dreamcast_asic_trigger(DreamcastAsic *asic, unsigned int event);
@@ -65,12 +66,15 @@ enum DreamcastPvrRegion {
     DCPVR_VRAM_ALT,
     DCPVR_VRAM_COPY64,
     DCPVR_VRAM_COPY32,
+    DCPVR_TEX64,
+    DCPVR_TEX32,
     DCPVR_TA,
     DCPVR_DMA,
     DCPVR_DMA_MORE,
 };
 
-DeviceState *dreamcast_pvr_create(DreamcastAsic *asic);
+DeviceState *dreamcast_pvr_create(DreamcastAsic *asic,
+                                  struct SH7750State *sh4);
 QemuConsole *dreamcast_pvr_console(DeviceState *dev);
 
 #endif

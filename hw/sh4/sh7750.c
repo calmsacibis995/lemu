@@ -39,6 +39,13 @@
 #include "exec/cputlb.h"
 #include "trace.h"
 
+typedef struct SH7750DmaChannel {
+    uint32_t sar;
+    uint32_t dar;
+    uint32_t tcr;
+    uint32_t chcr;
+} SH7750DmaChannel;
+
 typedef struct SH7750State {
     MemoryRegion iomem;
     MemoryRegion iomem_1f0;
@@ -58,7 +65,6 @@ typedef struct SH7750State {
     uint16_t bcr3;
     uint32_t bcr4;
     uint16_t frqcr;
-    uint32_t qacr[2];
     uint8_t stbcr;
     uint8_t stbcr2;
     uint16_t wtcnt;
@@ -84,6 +90,11 @@ typedef struct SH7750State {
 
     /* Cache */
     uint32_t ccr;
+
+    /* DMA controller.  Only the register state needed by the PVR is
+       modelled; transfers are performed by the requesting device. */
+    SH7750DmaChannel dmac[4];
+    uint32_t dmaor;
 
     struct intc_desc intc;
 } SH7750State;
@@ -237,10 +248,58 @@ static uint32_t sh7750_mem_readw(void *opaque, hwaddr addr)
     }
 }
 
+/* Return true when addr is one of the modelled DMAC registers. */
+static bool sh7750_dmac_reg(hwaddr addr, int *channel, int *reg)
+{
+    int i;
+
+    if (addr == SH7750_DMAOR_A7) {
+        *channel = -1;
+        *reg = 4;
+        return true;
+    }
+    for (i = 0; i < 4; i++) {
+        if (addr == SH7750_SAR_A7(i)) {
+            *channel = i;
+            *reg = 0;
+            return true;
+        }
+        if (addr == SH7750_DAR_A7(i)) {
+            *channel = i;
+            *reg = 1;
+            return true;
+        }
+        if (addr == SH7750_DMATCR_A7(i)) {
+            *channel = i;
+            *reg = 2;
+            return true;
+        }
+        if (addr == SH7750_CHCR_A7(i)) {
+            *channel = i;
+            *reg = 3;
+            return true;
+        }
+    }
+    return false;
+}
+
 static uint32_t sh7750_mem_readl(void *opaque, hwaddr addr)
 {
     SH7750State *s = opaque;
     SuperHCPUClass *scc;
+    int channel, reg;
+
+    if (sh7750_dmac_reg(addr, &channel, &reg)) {
+        if (channel < 0) {
+            return s->dmaor;
+        }
+        switch (reg) {
+        case 0: return s->dmac[channel].sar;
+        case 1: return s->dmac[channel].dar;
+        case 2: return s->dmac[channel].tcr;
+        default: return s->dmac[channel].chcr;
+        }
+    }
 
     switch (addr) {
     case SH7750_BCR1_A7:
@@ -280,7 +339,7 @@ static uint32_t sh7750_mem_readl(void *opaque, hwaddr addr)
         return s->ccr;
     case SH7750_QACR0_A7:
     case SH7750_QACR1_A7:
-        return s->qacr[addr == SH7750_QACR0_A7 ? 0 : 1];
+        return s->cpu->env.qacr[addr == SH7750_QACR0_A7 ? 0 : 1];
     case 0x1f000030: /* Processor version */
         scc = SUPERH_CPU_GET_CLASS(s->cpu);
         return scc->pvr;
@@ -400,6 +459,23 @@ static void sh7750_mem_writel(void *opaque, hwaddr addr,
 {
     SH7750State *s = opaque;
     uint16_t temp;
+    int channel, reg;
+
+    if (sh7750_dmac_reg(addr, &channel, &reg)) {
+        if (channel < 0) {
+            s->dmaor = mem_value;
+            return;
+        }
+        switch (reg) {
+        case 0: s->dmac[channel].sar = mem_value; return;
+        case 1: s->dmac[channel].dar = mem_value; return;
+        case 2: s->dmac[channel].tcr = mem_value; return;
+        default:
+            /* Writing DE starts a transfer; TE is cleared by hardware. */
+            s->dmac[channel].chcr = mem_value & ~SH7750_CHCR_TE;
+            return;
+        }
+    }
 
     switch (addr) {
         /* SDRAM controller */
@@ -476,8 +552,14 @@ static void sh7750_mem_writel(void *opaque, hwaddr addr,
         return;
     case SH7750_QACR0_A7:
     case SH7750_QACR1_A7:
-        /* QEMU's store-queue emulation ignores the QACR area mapping. */
-        s->qacr[addr == SH7750_QACR0_A7 ? 0 : 1] = mem_value;
+        /*
+         * The CPU's MMU translation applies these to P4 store-queue
+         * accesses, so keep the value in the CPU state where it can see it.
+         * When the MMU is off this register is the only thing that selects
+         * the store queue target, so previously cached translations must go.
+         */
+        s->cpu->env.qacr[addr == SH7750_QACR0_A7 ? 0 : 1] = mem_value;
+        tlb_flush(CPU(s->cpu));
         return;
     default:
         error_access("long write", addr);
@@ -794,12 +876,50 @@ void sh7750_set_dreamcast_quirks(struct SH7750State *s)
     porta_changed(s, prev);
 }
 
+bool sh7750_dmac_get_transfer(SH7750State *s, unsigned int channel,
+                              uint32_t *sar, uint32_t *dar, uint32_t *tcr,
+                              uint32_t *chcr)
+{
+    if (!s || channel >= ARRAY_SIZE(s->dmac)) {
+        return false;
+    }
+    *sar = s->dmac[channel].sar;
+    *dar = s->dmac[channel].dar;
+    *tcr = s->dmac[channel].tcr;
+    *chcr = s->dmac[channel].chcr;
+    return true;
+}
+
+void sh7750_dmac_complete(SH7750State *s, unsigned int channel,
+                          uint32_t sar, uint32_t tcr)
+{
+    SH7750DmaChannel *d;
+
+    if (!s || channel >= ARRAY_SIZE(s->dmac)) {
+        return;
+    }
+    d = &s->dmac[channel];
+    d->sar = sar;
+    d->tcr = tcr;
+    d->chcr |= SH7750_CHCR_TE;
+    d->chcr &= ~SH7750_CHCR_DE;
+
+    if (d->chcr & SH7750_CHCR_IE) {
+        qemu_irq irq = s->intc.irqs[DMAC_DMTE0 + channel];
+
+        qemu_set_irq(irq, 1);
+        qemu_set_irq(irq, 0);
+    }
+}
+
 SH7750State *sh7750_init(SuperHCPU *cpu, MemoryRegion *sysmem)
 {
     SH7750State *s;
     DeviceState *dev;
     SysBusDevice *sb;
     MemoryRegion *mr, *alias;
+    MemoryRegion *iomem_dmac_a7;
+    MemoryRegion *iomem_dmac_ff0;
 
     s = g_new0(SH7750State, 1);
     s->cpu = cpu;
@@ -830,6 +950,15 @@ SH7750State *sh7750_init(SuperHCPU *cpu, MemoryRegion *sysmem)
     memory_region_init_alias(&s->iomem_ffc, NULL, "memory-ffc",
                              &s->iomem, 0x1fc00000, 0x1000);
     memory_region_add_subregion(sysmem, 0xffc00000, &s->iomem_ffc);
+
+    iomem_dmac_a7 = g_malloc(sizeof(*iomem_dmac_a7));
+    memory_region_init_alias(iomem_dmac_a7, NULL, "memory-dmac-a7",
+                             &s->iomem, 0x1fa00000, 0x1000);
+    memory_region_add_subregion(sysmem, 0x1fa00000, iomem_dmac_a7);
+    iomem_dmac_ff0 = g_malloc(sizeof(*iomem_dmac_ff0));
+    memory_region_init_alias(iomem_dmac_ff0, NULL, "memory-dmac-ff0",
+                             &s->iomem, 0x1fa00000, 0x1000);
+    memory_region_add_subregion(sysmem, 0xffa00000, iomem_dmac_ff0);
 
     memory_region_init_io(&s->mmct_iomem, NULL, &sh7750_mmct_ops, s,
                           "cache-and-tlb", 0x08000000);

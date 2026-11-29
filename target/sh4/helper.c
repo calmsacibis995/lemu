@@ -118,6 +118,9 @@ void superh_cpu_do_interrupt(CPUState *cs)
         if (irq_vector == -1) {
             return; /* masked */
         }
+        if (irq_vector >= 0x200 && irq_vector <= 0x3e0) {
+            sh_intc_deassert_irl(env->intc_handle);
+        }
     }
 
     if (qemu_loglevel_mask(CPU_LOG_INT)) {
@@ -398,6 +401,29 @@ static int get_physical_address(CPUSH4State *env, hwaddr* physical,
         }
         if (address >= 0x80000000 && address < 0xc0000000) {
             /* Mask upper 3 bits for P1 and P2 areas */
+            *physical = address & 0x1fffffff;
+        } else if (address >= 0xe0000000 && address < 0xe8000000) {
+            /*
+             * The store queues are a window onto physical memory.  With the
+             * MMU enabled KOS maps the first two pages with shared UTLB
+             * entries and retargets them by writing the data arrays directly.
+             * Without the MMU, QACR0/1 supply the upper address bits and the
+             * low 26 bits come from the P4 address.  QEMU used to ignore both.
+             */
+            if ((env->mmucr & MMUCR_AT) &&
+                address >= 0xe0000000 && address < 0xe0200000 &&
+                get_mmu_address(env, physical, prot, address, access_type) ==
+                    MMU_OK) {
+                return MMU_OK;
+            } else {
+                int sq = (address >= 0xe4000000) ? 1 : 0;
+
+                *physical = ((env->qacr[sq] & 0x1c) << 24) |
+                            (address & 0x03ffffff);
+            }
+        } else if (address >= 0xfc000000) {
+            /* On-chip peripheral registers in P4 alias the 0x1c000000
+             * region, which is where QEMU maps the SH7750 devices. */
             *physical = address & 0x1fffffff;
         } else {
             *physical = address;
