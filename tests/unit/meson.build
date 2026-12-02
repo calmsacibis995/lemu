@@ -29,6 +29,9 @@ tests = {
   'test-shift128': [],
   'test-mul64': [],
   # all code tested by test-int128 is inside int128.h
+  'test-dreamcast-aica': [],
+  'test-dreamcast-pvr': [],
+  'test-dreamcast-prom': [],
   'test-int128': [],
   'rcutorture': [],
   'test-rcu-list': [],

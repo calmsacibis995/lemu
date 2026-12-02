@@ -17,9 +17,9 @@
 /* Dreamcast system ASIC events, from NetBSD's sysasicvar.h. */
 enum {
     DC_ASIC_RENDER_DONE      = 2,
-    DC_ASIC_SCANINT1         = 3,
-    DC_ASIC_SCANINT2         = 4,
-    DC_ASIC_VBLANK           = 5,
+    DC_ASIC_SCANINT1         = 3, /* PVR VBLANK begin */
+    DC_ASIC_SCANINT2         = 4, /* PVR VBLANK end */
+    DC_ASIC_VBLANK           = 5, /* PVR HBLANK begin */
     DC_ASIC_OPAQUE_DONE      = 7,
     DC_ASIC_OPAQUE_MOD_DONE  = 8,
     DC_ASIC_TRANS_DONE       = 9,

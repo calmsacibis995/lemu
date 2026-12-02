@@ -64,12 +64,19 @@ typedef struct SH7750State {
     uint16_t bcr2;
     uint16_t bcr3;
     uint32_t bcr4;
+    uint32_t wcr1;
+    uint32_t wcr2;
+    uint32_t wcr3;
+    uint32_t mcr;
     uint16_t frqcr;
     uint8_t stbcr;
     uint8_t stbcr2;
     uint16_t wtcnt;
     uint16_t wtcsr;
     uint16_t rfcr;
+    uint16_t rtcnt;
+    uint16_t rtcor;
+    uint16_t rtcsr;
     /* PCMCIA controller */
     uint16_t pcr;
     /* IO ports */
@@ -219,8 +226,6 @@ static uint32_t sh7750_mem_readw(void *opaque, hwaddr addr)
     case SH7750_PCR_A7:
         return s->pcr;
     case SH7750_RFCR_A7:
-        fprintf(stderr,
-                "Read access to refresh count register, incrementing\n");
         return s->rfcr++;
     case SH7750_PDTRA_A7:
         if (s->dreamcast_quirks) {
@@ -234,10 +239,11 @@ static uint32_t sh7750_mem_readw(void *opaque, hwaddr addr)
     case SH7750_PDTRB_A7:
         return portb_lines(s);
     case SH7750_RTCOR_A7:
+        return s->rtcor;
     case SH7750_RTCNT_A7:
+        return s->rtcnt;
     case SH7750_RTCSR_A7:
-        ignore_access("word read", addr);
-        return 0;
+        return s->rtcsr;
     case SH7750_WTCNT_A7:
         return s->wtcnt;
     case SH7750_WTCSR_A7:
@@ -304,6 +310,14 @@ static uint32_t sh7750_mem_readl(void *opaque, hwaddr addr)
     switch (addr) {
     case SH7750_BCR1_A7:
         return s->bcr1;
+    case SH7750_WCR1_A7:
+        return s->wcr1;
+    case SH7750_WCR2_A7:
+        return s->wcr2;
+    case SH7750_WCR3_A7:
+        return s->wcr3;
+    case SH7750_MCR_A7:
+        return s->mcr;
     case SH7750_PCTRA_A7:
         return s->pctra;
     case SH7750_PCTRB_A7:
@@ -313,12 +327,6 @@ static uint32_t sh7750_mem_readl(void *opaque, hwaddr addr)
             error_access("long read", addr);
         }
         return s->bcr4;
-    case SH7750_WCR1_A7:
-    case SH7750_WCR2_A7:
-    case SH7750_WCR3_A7:
-    case SH7750_MCR_A7:
-        ignore_access("long read", addr);
-        return 0;
     case SH7750_MMUCR_A7:
         return s->cpu->env.mmucr;
     case SH7750_PTEH_A7:
@@ -412,9 +420,20 @@ static void sh7750_mem_writew(void *opaque, hwaddr addr,
         s->pcr = mem_value;
         return;
     case SH7750_RTCNT_A7:
+        if ((mem_value & 0xff00) == SH7750_RTCNT_KEY) {
+            s->rtcnt = mem_value & 0xff;
+        }
+        return;
     case SH7750_RTCOR_A7:
+        if ((mem_value & 0xff00) == SH7750_RTCOR_KEY) {
+            s->rtcor = mem_value & 0xff;
+        }
+        return;
     case SH7750_RTCSR_A7:
-        ignore_access("word write", addr);
+        if ((mem_value & 0xff00) == SH7750_RTCSR_KEY) {
+            s->rtcsr = mem_value & 0x00ff &
+                       ~(SH7750_RTCSR_CMF | SH7750_RTCSR_OVF);
+        }
         return;
     case SH7750_WTCNT_A7:
         s->wtcnt = mem_value;
@@ -438,7 +457,6 @@ static void sh7750_mem_writew(void *opaque, hwaddr addr,
         portb_changed(s, temp);
         return;
     case SH7750_RFCR_A7:
-        fprintf(stderr, "Write access to refresh count register\n");
         s->rfcr = mem_value;
         return;
     case SH7750_GPIOIC_A7:
@@ -469,7 +487,9 @@ static void sh7750_mem_writel(void *opaque, hwaddr addr,
         switch (reg) {
         case 0: s->dmac[channel].sar = mem_value; return;
         case 1: s->dmac[channel].dar = mem_value; return;
-        case 2: s->dmac[channel].tcr = mem_value; return;
+        case 2:
+            s->dmac[channel].tcr = mem_value & SH7750_DMATCR_TCR;
+            return;
         default:
             /* Writing DE starts a transfer; TE is cleared by hardware. */
             s->dmac[channel].chcr = mem_value & ~SH7750_CHCR_TE;
@@ -482,17 +502,23 @@ static void sh7750_mem_writel(void *opaque, hwaddr addr,
     case SH7750_BCR1_A7:
         s->bcr1 = mem_value;
         return;
+    case SH7750_WCR1_A7:
+        s->wcr1 = mem_value;
+        return;
+    case SH7750_WCR2_A7:
+        s->wcr2 = mem_value;
+        return;
+    case SH7750_WCR3_A7:
+        s->wcr3 = mem_value;
+        return;
+    case SH7750_MCR_A7:
+        s->mcr = mem_value;
+        return;
     case SH7750_BCR4_A7:
         if (!has_bcr3_and_bcr4(s)) {
             error_access("long write", addr);
         }
         s->bcr4 = mem_value;
-        return;
-    case SH7750_WCR1_A7:
-    case SH7750_WCR2_A7:
-    case SH7750_WCR3_A7:
-    case SH7750_MCR_A7:
-        ignore_access("long write", addr);
         return;
         /* IO ports */
     case SH7750_PCTRA_A7:
