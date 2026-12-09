@@ -96,19 +96,23 @@ and waits for bit 0 (data ready). That wait runs with `MSR[EE]` clear
 and needs no interrupt, so it is not related to the acknowledge.
 
 The wait has a timeout, and the timeout is what fails. PPCBug measures
-it with a 16 bit counter at `0x80000078`, which is ISA I/O port 0x78 in
-the I/O window: the helper at `0xfff1d3e4` writes 0xffff there, reads it
-back and compares `0xffff - value` with `10000000 / baud`. This machine
-does not decode that port, so reads return 0xffffffff and writes are
-lost. The measured time is always zero, the timeout never expires, and
-the loop never ends.
+it with a 16 bit counter at `0x80000078`, which is ISA I/O port `0x78`: the
+helper at `0xfff1d3e4` writes 0xffff there, reads it back and compares
+`0xffff - value` with `10000000 / baud`. That port did not answer, so
+reads returned 0xff and the measured time was always zero. The timeout
+never expired and the loop never ended.
 
-A 16 bit microsecond counter at that port makes the test run: the
-self-test then goes past `PC16550 BAUD` and finishes. The 16550 model's
-loopback is correct, and the run shows it: `serial_write [0x00] <- 0x55`
-followed by `serial_read [0x00] -> 0x55`, once for each byte of the
-test. The character comes from the model's own loopback, so the serial
-backend and a wrap plug play no part.
+The port is the BIOS timer of the 82378: a 16 bit down counter at I/O
+`0x78`-`0x7B`, clocked at 1.04 MHz (the 8.33 MHz ISA clock divided by
+8). A write loads the count and starts it, it counts down and it stops
+at zero. The i82378 model now has it, and `PC16550 BAUD` passes. The
+timer's enable bit, PCI configuration offset `0x80`, is not modelled:
+the timer always answers at `0x78`.
+
+The 16550 model's loopback is also correct, and the run shows it:
+`serial_write [0x00] <- 0x55` followed by `serial_read [0x00] -> 0x55`,
+once for each byte of the test. The character comes from the model's
+own loopback, so the serial backend and a wrap plug play no part.
 
 ## Z8536 CIO
 
@@ -134,8 +138,17 @@ The port pins are not wired to board signals, so the fuse status, the
 SCSI terminator status and the modem control lines read as the value of
 the `port-in` property, all ones by default.
 
-This model is not yet checked against PPCBug: the self-test still stops
-earlier, at `PC16550 BAUD`, because ISA I/O port `0x78` is not decoded.
+The self-test now runs to the end. `Z8536 CNT` and `Z8536 LNK` pass,
+which shows the counters count down and reload. Two tests still fail:
+
+- `Z8536 REG` reports `Register 2 Miscompare Error: Address =80000847,
+  Expected =00, Actual =FF`, so a read of the control port found no
+  register selected, and `FUSE Test; one of the polyswitches is open`
+  with `Address =80000845, Expected =80, Actual =F8`, so the Port B
+  pins do not show the fuse status the firmware looks for.
+- `Z8536 IRQ` reports `z8536 IRQ not pending in i82378` with
+  `Address =800000A0, Expected =FFFFFFFD, Actual =00000000`, so the
+  slave 8259 saw no request on IRQ9.
 
 ## What is not modelled
 
