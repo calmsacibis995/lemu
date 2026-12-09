@@ -110,12 +110,42 @@ followed by `serial_read [0x00] -> 0x55`, once for each byte of the
 test. The character comes from the model's own loopback, so the serial
 backend and a wrap plug play no part.
 
+## Z8536 CIO
+
+The CIO is an ISA device at `0x844`-`0x847`: Port C data, Port B data,
+Port A data and the control register, plus the pseudo IACK port at
+`0x84f`. Its interrupt goes to IRQ9. The model is `hw/misc/z8536.c`.
+
+It has the full register file (`0x00`-`0x3f`), the control port
+protocol (write the register number, then read or write the data, with
+the reset state that answers `0x01` until a zero is written), the three
+ports with their direction and polarity registers, the three 16 bit
+down counters with their time constants and modes, and the interrupt
+logic with the three vectors, the current vector register and the
+acknowledge that sets IUS and clears IP.
+
+The firmware's register test writes the register number first and the
+data second, which is the order the data sheet gives: the helper at
+`0xfff49b5c` stores its first argument (the register number) and then
+its second (the data) to the control port. The first call writes only
+the register number, 0, to select MICR.
+
+The port pins are not wired to board signals, so the fuse status, the
+SCSI terminator status and the modem control lines read as the value of
+the `port-in` property, all ones by default.
+
+This model is not yet checked against PPCBug: the self-test still stops
+earlier, at `PC16550 BAUD`, because ISA I/O port `0x78` is not decoded.
+
 ## What is not modelled
 
 - The VMEbus itself: no cycle reaches it, and the VMEchip2 DMA
   controller, its tick and watchdog timers and the arbiter do nothing.
-- The Z85230 ESCC (serial ports 3 and 4) and the Z8536 CIO with its
-  three timers. Their ports at `0x840`-`0x84f` are not implemented.
+- The Z85230 ESCC (serial ports 3 and 4): its ports at `0x840`-`0x843`
+  are not implemented.
+- The board signals behind the Z8536 CIO port pins: the fuse status,
+  the SCSI terminator status and control, the ABORT switch on PB7 and
+  the modem control lines. The CIO itself is modelled (see below).
 - The IDE interface of the PC87303: it is only a pair of chip selects
   and a buffer, and the board does not wire a disk to it.
 - The front panel LEDs, the ABORT and RESET switches, and the mezzanine

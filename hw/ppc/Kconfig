@@ -168,6 +168,7 @@ config MVME1604
     select VGA_CIRRUS
     select PCNET_PCI
     select VME2PCI
+    select Z8536
 
 config RS6000_MC
     bool

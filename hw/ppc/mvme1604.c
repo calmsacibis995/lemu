@@ -29,10 +29,10 @@
  * registers as on the real board.
  *
  * Not modelled: the VMEbus and the VMEchip2 DMA controller, the Z85230
- * ESCC of serial ports 3 and 4, the Z8536 CIO, the front panel LEDs and
- * the ABORT switch. The second 512 KB flash bank is part of one 1 MB
- * CFI chip here: the two banks are contiguous in the processor's
- * address map.
+ * ESCC of serial ports 3 and 4, the board signals behind the Z8536 CIO
+ * port pins, the front panel LEDs and the ABORT switch. The second
+ * 512 KB flash bank is part of one 1 MB CFI chip here: the two banks
+ * are contiguous in the processor's address map.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -52,6 +52,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/block/flash.h"
 #include "hw/isa/isa.h"
+#include "hw/misc/z8536.h"
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_device.h"
@@ -109,6 +110,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Mvme1604MachineState, MVME1604_MACHINE)
 #define MVME1604_DRAM_NONE     0xf
 
 /* Table 4-3: suggested PCI to ISA interrupt routing */
+#define MVME1604_CIO_BASE      0x0844
+#define MVME1604_IRQ_CIO       9
 #define MVME1604_IRQ_LANC      10
 #define MVME1604_IRQ_VME       11
 #define MVME1604_IRQ_SCSI      14
@@ -321,6 +324,16 @@ static void mvme1604_init(MachineState *machine)
                           "mvme1604-csr", MVME1604_CSR_SIZE);
     memory_region_add_subregion(isa_address_space_io(NULL),
                                 MVME1604_CSR_BASE, &s->csr);
+
+    /*
+     * Z8536 CIO: Port C data at 0x844, Port B data at 0x845, Port A data
+     * at 0x846, control register at 0x847 and the pseudo IACK port at
+     * 0x84f. Its interrupt goes to IRQ9.
+     */
+    isa_dev = isa_new(TYPE_Z8536);
+    qdev_prop_set_uint32(DEVICE(isa_dev), "iobase", MVME1604_CIO_BASE);
+    qdev_prop_set_uint32(DEVICE(isa_dev), "irq", MVME1604_IRQ_CIO);
+    isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
     /* M48T18 RTC and its 8 KB of NVRAM */
     isa_create_simple(isa_bus, "isa-m48t59");
