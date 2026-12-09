@@ -52,6 +52,18 @@ static void i82378_request_out0_irq(void *opaque, int irq, int level)
     qemu_set_irq(s->cpu_intr, level);
 }
 
+/*
+ * Interrupt acknowledge. The CPU pulses this line when it takes the
+ * external interrupt, and the 8259s move the request to their in-service
+ * register, as they do on an INTA cycle.
+ */
+static void i82378_ext_int_ack(void *opaque, int irq, int level)
+{
+    if (level && isa_pic) {
+        pic_read_irq(isa_pic);
+    }
+}
+
 static void i82378_request_pic_irq(void *opaque, int irq, int level)
 {
     DeviceState *dev = opaque;
@@ -120,6 +132,7 @@ static void i82378_init(Object *obj)
 
     qdev_init_gpio_out(dev, &s->cpu_intr, 1);
     qdev_init_gpio_in(dev, i82378_request_pic_irq, 16);
+    qdev_init_gpio_in_named(dev, i82378_ext_int_ack, "ext-ack", 1);
 }
 
 static void i82378_class_init(ObjectClass *klass, const void *data)
