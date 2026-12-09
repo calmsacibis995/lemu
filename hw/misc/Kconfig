@@ -299,6 +299,10 @@ config K230_DECOMP_GZIP
 config SOPHGO_CV1800B_CLK
     bool
 
+config VME2PCI
+    bool
+    depends on PCI
+
 source macio/Kconfig
 
 config QCOM_QDSP6SS_CLK
