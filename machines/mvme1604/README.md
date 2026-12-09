@@ -1,0 +1,122 @@
+# Motorola MVME1604 (MVME1600-001, PowerPC 604)
+
+`-M mvme1604` is a VMEmodule single board computer: an MVME1600-001 base
+board with a PM604 processor/memory mezzanine and a PowerPC 604. The
+memory map, the PCI and ISA devices, the board CSRs and the interrupt
+routing follow Motorola's *MVME1603/MVME1604 Single Board Computer
+Programmer's Reference Guide* (V1600-1A/PGX) and *Installation and Use*
+manual (V1600-1A/IH3).
+
+It boots whatever is in its 1 MB of flash, which the PM604 keeps in two
+512 KB banks at `0xff000000` and `0xff080000` and repeats every 1 MB
+over the top 16 MB. PPCBug is the firmware the board shipped with. Its
+two ROM images are the two banks, so join them in order:
+
+    cat ppcbug23-a.bin ppcbug23-b.bin > ppcbug.bin
+
+    qemu-system-ppc -M mvme1604 -m 32 \
+        -bios ppcbug.bin \
+        -drive file=nvram.bin,if=none,id=nvram,format=raw \
+        -global isa-m48t59.drive=nvram \
+        -serial mon:stdio -vga std
+
+Serial port 1 is the console of PPCBug and comes out of `-serial`.
+`-drive if=pflash` takes a writable 1 MB flash image instead of a
+read-only `-bios`.
+
+## What is modelled
+
+- MPC105 "Eagle" PCI bridge and memory controller, with the PReP address
+  map A the reference guide describes.
+- i82378 (IBC): the two 8259 pairs, the 8254 timer and the DMA
+  controllers, and the ISA bus.
+- Board CSRs at ISA I/O `0x800`: CPU configuration, software readable
+  header, board configuration and DRAM size.
+- M48T18 RTC with 8 KB of NVRAM (`isa-m48t59`, ports `0x74`-`0x77`).
+- The PC87303 ISASIO with its configuration ports at `0x398`/`0x399`:
+  COM1 at `0x3f8` on IRQ4, COM2 at `0x2f8` on IRQ3, the floppy
+  controller at `0x3f0` on IRQ6/DMA2, LPT1 at `0x3bc` on IRQ7, and its
+  8042 keyboard and mouse controller. Software can move or disable
+  these through the configuration registers, as on the board.
+- PCI: 53C810 SCSI at device 12 on IRQ14, VME2PCI at device 13 on
+  IRQ11, PCnet Ethernet at device 14 on IRQ10, GD5434 video at device
+  15 on IRQ15. The PMC slot is the free device 16.
+- VME2PCI and the VMEchip2 register window: chip ID and revision, the
+  location monitor and signal register, the board status register and
+  the general purpose registers.
+
+## What PPCBug reports
+
+PPCBug 2.3 starts without the RAM, clock and NVRAM errors it shows on a
+bare model: it sizes the memory from the DRAM size register
+(`System Memory: 32MB`, and the RAM ADR addressability test passes),
+the NVRAM clock reads back, and the software readable header returns
+the jumpers of an as-shipped board, so the memory-at-zero debugger
+warning and the RTC failure are gone.
+
+The messages that remain are the ones that come from the firmware's own
+assumptions rather than from the model:
+
+- `MPU Clock Speed =4295Mhz`: PPCBug times a loop against the CPU
+  time base. With the default host based clock the time base does not
+  move inside that loop, so the firmware divides by zero. Start QEMU
+  with `-icount` and the line reads a real number instead (148 MHz with
+  `-icount shift=6`).
+- The two `Does Not Match the Board Configuration` warnings: PPCBug
+  compares the measured clocks with the board data of the NVRAM, which
+  this board does not have. `cnfg` shows `MPU Clock Speed = "????"`
+  and `BUS Clock Speed = "????"`, and every other board field blank.
+  The `BUS Clock Speed` line itself is right: it follows the time base
+  and reads 66 MHz for the 66 MHz bus of the board.
+- `Parity NOT Enabled (DRAM Controller Revision Error)`: QEMU's RAM has
+  no parity, so PPCBug cannot enable it and blames the DRAM controller
+  revision. It stays with a saved NVRAM.
+- `NVRAM Header Test Failed`, `Configuration Data Failure` and
+  `Board Reset Failure` only appear on a blank NVRAM: give it a backing
+  file (see above) and start PPCBug once more. The second boot keeps its
+  configuration data and goes straight to the system menu.
+
+The `PC16550 IRQ` self-test needs an interrupt acknowledge. PPCBug
+unmasks IRQ3, sets the UART's interrupt enable and takes the interrupt
+at `0xfff1cacc`. Its handler reads the interrupt identification
+register, which drops the UART's request, but it never reads the
+acknowledge register at `0xbffffff0` and never sends an end of
+interrupt. An 8259A moves a request to its in-service register only on
+an INTA cycle, so without one the edge request stays pending and the
+CPU takes the same interrupt a second time. PPCBug then reports an
+unsolicited exception and restarts.
+
+The CPU now pulses its `ext-ack` line when it takes an external
+interrupt, and the bridge runs the 8259 acknowledge on that pulse, as
+on hardware. With it, `PC16550 IRQ` passes and the self-test moves on
+to `PC16550 BAUD`.
+
+`PC16550 BAUD` then stops in a loop that reads the line status register
+and waits for bit 0 (data ready). That wait runs with `MSR[EE]` clear
+and needs no interrupt, so it is not related to the acknowledge.
+
+The wait has a timeout, and the timeout is what fails. PPCBug measures
+it with a 16 bit counter at `0x80000078`, which is ISA I/O port 0x78 in
+the I/O window: the helper at `0xfff1d3e4` writes 0xffff there, reads it
+back and compares `0xffff - value` with `10000000 / baud`. This machine
+does not decode that port, so reads return 0xffffffff and writes are
+lost. The measured time is always zero, the timeout never expires, and
+the loop never ends.
+
+A 16 bit microsecond counter at that port makes the test run: the
+self-test then goes past `PC16550 BAUD` and finishes. The 16550 model's
+loopback is correct, and the run shows it: `serial_write [0x00] <- 0x55`
+followed by `serial_read [0x00] -> 0x55`, once for each byte of the
+test. The character comes from the model's own loopback, so the serial
+backend and a wrap plug play no part.
+
+## What is not modelled
+
+- The VMEbus itself: no cycle reaches it, and the VMEchip2 DMA
+  controller, its tick and watchdog timers and the arbiter do nothing.
+- The Z85230 ESCC (serial ports 3 and 4) and the Z8536 CIO with its
+  three timers. Their ports at `0x840`-`0x84f` are not implemented.
+- The IDE interface of the PC87303: it is only a pair of chip selects
+  and a buffer, and the board does not wire a disk to it.
+- The front panel LEDs, the ABORT and RESET switches, and the mezzanine
+  module ID of the synchronous serial ports.
