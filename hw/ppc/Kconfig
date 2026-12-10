@@ -160,6 +160,7 @@ config MVME1604
     depends on PPC
     imply PCI_DEVICES
     select MPC105_PCI
+    select ESCC
     select I82378
     select PC87303
     select M48T59

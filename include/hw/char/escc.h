@@ -32,6 +32,7 @@ typedef struct {
 #define ESCC_SERIAL_REGS 16
 #define ESCC_SUNKBD_KEYS 0x300
 typedef struct ESCCChannelState {
+    struct ESCCState *parent;
     qemu_irq irq;
     uint32_t rxint, txint, rxint_under_svc, txint_under_svc;
     struct ESCCChannelState *otherchn;
@@ -49,6 +50,10 @@ typedef struct ESCCChannelState {
     ESCCChnID chn; /* this channel, A (base+4) or B (base+0) */
     ESCCChnType type;
     uint8_t rx, tx;
+    /* Baud rate generator: a down counter that reloads at zero */
+    QEMUTimer *brg_timer;
+    uint32_t brg_count;
+    bool zero_count;
     QemuInputHandlerState *hs;
     char *sunkbd_layout;
     int sunmouse_dx;
@@ -66,5 +71,7 @@ struct ESCCState {
     uint32_t disabled;
     uint32_t frequency;
 };
+
+uint8_t escc_iack_vector(ESCCState *s);
 
 #endif

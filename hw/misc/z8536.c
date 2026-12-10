@@ -19,6 +19,7 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
+#include "hw/char/escc.h"
 #include "hw/core/irq.h"
 #include "hw/isa/isa.h"
 #include "hw/core/qdev-properties.h"
@@ -125,6 +126,8 @@ struct Z8536State {
     Z8536CT ct[Z8536_NUM_CT];
 
     qemu_irq irq;
+    /* The SCC that shares the interrupt line, if the board has one */
+    ESCCState *scc;
     uint32_t iobase;
     uint32_t irq_level;
     uint32_t pclk;
@@ -170,7 +173,7 @@ static const uint8_t z8536_port_vec_reg[Z8536_NUM_PORTS] = {
     Z8536_PA_VEC, Z8536_PB_VEC, 0,
 };
 
-static void z8536_update_irq(Z8536State *s)
+static bool z8536_irq_pending(Z8536State *s)
 {
     bool pending = false;
     int i;
@@ -191,7 +194,12 @@ static void z8536_update_irq(Z8536State *s)
         }
     }
 
-    qemu_set_irq(s->irq, pending);
+    return pending;
+}
+
+static void z8536_update_irq(Z8536State *s)
+{
+    qemu_set_irq(s->irq, z8536_irq_pending(s));
 }
 
 /* The vector of the highest priority source with a pending interrupt */
@@ -562,10 +570,21 @@ static const MemoryRegionOps z8536_io_ops = {
 static uint64_t z8536_iack_read(void *opaque, hwaddr addr, unsigned size)
 {
     Z8536State *s = opaque;
-    uint8_t vec = z8536_current_vector(s);
+    uint8_t vec;
 
-    z8536_ack(s);
-    return vec;
+    if (z8536_irq_pending(s)) {
+        vec = z8536_current_vector(s);
+        z8536_ack(s);
+        return vec;
+    }
+    /*
+     * The pseudo IACK port answers for both devices on the line: when
+     * the CIO has nothing pending, the vector is the one of the SCC.
+     */
+    if (s->scc) {
+        return escc_iack_vector(s->scc);
+    }
+    return z8536_current_vector(s);
 }
 
 static const MemoryRegionOps z8536_iack_ops = {
@@ -591,7 +610,10 @@ static void z8536_realize(DeviceState *dev, Error **errp)
     isa_register_ioport(isa, &s->iack, s->iobase + 0x0b);
 
     qdev_init_gpio_out(dev, &s->irq, 1);
-    isa_connect_gpio_out(isa, 0, s->irq_level);
+    /* A board that shares the line with another device wires it itself */
+    if (s->irq_level) {
+        isa_connect_gpio_out(isa, 0, s->irq_level);
+    }
 
     for (i = 0; i < Z8536_NUM_CT; i++) {
         s->ct[i].s = s;
@@ -606,6 +628,7 @@ static const Property z8536_properties[] = {
     DEFINE_PROP_UINT32("irq", Z8536State, irq_level, 9),
     DEFINE_PROP_UINT32("pclk", Z8536State, pclk, 8000000),
     DEFINE_PROP_UINT32("port-in", Z8536State, port_in, 0xffffff),
+    DEFINE_PROP_LINK("scc", Z8536State, scc, TYPE_ESCC, ESCCState *),
 };
 
 static const VMStateDescription vmstate_z8536 = {

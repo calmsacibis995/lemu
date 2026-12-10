@@ -142,6 +142,35 @@ of the `pclk` property. A counter starts from its current count, which
 is zero after a reset, so the first terminal count comes at once; after
 that the time constant is loaded again at each terminal count.
 
+## Z85230 ESCC
+
+The Z85230 is the serial controller of ports 3 and 4. It answers at
+`0x840`-`0x843`: channel B control and data, then channel A control and
+data. The model is QEMU's ESCC one (`hw/char/escc.c`), aliased there as
+a whole: its four bytes are in the same order as the board's ports, with
+the channel in address bit 0 and the control port in bit 1. Its serial
+clock, the `frequency` property, is 8 MHz.
+
+The CIO and the two SCC channels share IRQ9 on the board, so their
+three interrupt outputs meet in an OR gate. The pseudo IACK port at
+`0x84f` answers for both chips: the CIO's vector when the CIO has a
+pending interrupt, and the SCC's WR2 vector otherwise.
+
+Two things were missing from the ESCC model and are added for this
+board:
+
+- The baud rate generator. It counts down from the time constant in
+  WR12 and WR13 at the serial clock and reloads at zero. WR14 bits 7 to
+  5 start it. Its zero count raises the external/status interrupt when
+  WR15 bit 1 enables it, and a read of RR0 or RR15 clears it.
+- The interrupt vector of a channel, which the pseudo IACK port needs.
+
+`SCC ACCESS` passes. `SCC IRQ` still fails: the first interrupt of the
+test arrives and its vector, 0x40, is right, but the test then masks
+IRQ9 and expects a second interrupt with vector 0x41 that never comes.
+
+## Z8536 CIO results
+
 All four CIO tests pass: `Z8536 CNT`, `Z8536 LNK`, `Z8536 IRQ` and
 `Z8536 REG`. Four things were wrong first:
 
@@ -164,8 +193,6 @@ All four CIO tests pass: `Z8536 CNT`, `Z8536 LNK`, `Z8536 IRQ` and
 
 - The VMEbus itself: no cycle reaches it, and the VMEchip2 DMA
   controller, its tick and watchdog timers and the arbiter do nothing.
-- The Z85230 ESCC (serial ports 3 and 4): its ports at `0x840`-`0x843`
-  are not implemented.
 - The board signals behind the Z8536 CIO port pins: the fuse status,
   the SCSI terminator status and control, the ABORT switch on PB7 and
   the modem control lines. The CIO itself is modelled (see below).

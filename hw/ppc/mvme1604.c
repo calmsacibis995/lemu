@@ -28,9 +28,9 @@
  * software can move or disable those ports through its configuration
  * registers as on the real board.
  *
- * Not modelled: the VMEbus and the VMEchip2 DMA controller, the Z85230
- * ESCC of serial ports 3 and 4, the board signals behind the Z8536 CIO
- * port pins, the front panel LEDs and the ABORT switch. The second
+ * Not modelled: the VMEbus and the VMEchip2 DMA controller, the board
+ * signals behind the Z8536 CIO port pins, the front panel LEDs and the
+ * ABORT switch. The second
  * 512 KB flash bank is part of one 1 MB CFI chip here: the two banks
  * are contiguous in the processor's address map.
  *
@@ -51,6 +51,8 @@
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/block/flash.h"
+#include "hw/char/escc.h"
+#include "hw/core/or-irq.h"
 #include "hw/isa/isa.h"
 #include "hw/misc/z8536.h"
 #include "hw/pci/pci.h"
@@ -112,6 +114,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Mvme1604MachineState, MVME1604_MACHINE)
 /* Table 4-3: suggested PCI to ISA interrupt routing */
 #define MVME1604_CIO_BASE      0x0844
 #define MVME1604_CIO_PORT_IN   0xffffbfff
+#define MVME1604_SCC_BASE      0x0840
+/* The SCC's serial clock, the source of its baud rate generator */
+#define MVME1604_SCC_CLOCK     8000000
 #define MVME1604_IRQ_CIO       9
 #define MVME1604_IRQ_LANC      10
 #define MVME1604_IRQ_VME       11
@@ -128,7 +133,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Mvme1604MachineState, MVME1604_MACHINE)
 struct Mvme1604MachineState {
     MachineState parent_obj;
 
-    MemoryRegion csr;
+        MemoryRegion csr;
+    /* The four SCC ports, an alias of the ESCC model's region */
+    MemoryRegion scc;
     uint8_t board_config;
     uint8_t dram_size;
 };
@@ -268,7 +275,7 @@ static void mvme1604_init(MachineState *machine)
     MachineClass *mc = MACHINE_GET_CLASS(machine);
     PowerPCCPU *cpu;
     CPUPPCState *env;
-    DeviceState *pcihost, *i82378, *dev;
+    DeviceState *pcihost, *i82378, *dev, *or_irq, *scc;
     PCIBus *pci_bus;
     ISABus *isa_bus;
     ISADevice *isa_dev;
@@ -327,16 +334,47 @@ static void mvme1604_init(MachineState *machine)
                                 MVME1604_CSR_BASE, &s->csr);
 
     /*
+     * Z85230 ESCC, serial ports 3 and 4, at 0x840 to 0x843: channel B
+     * control and data, then channel A control and data. That is the
+     * order of the ESCC model's four bytes too, so its region is
+     * aliased here as a whole. The device comes first because the CIO
+     * below takes it as a link.
+     */
+    scc = qdev_new(TYPE_ESCC);
+    qdev_prop_set_uint32(scc, "frequency", MVME1604_SCC_CLOCK);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(scc), &error_fatal);
+    memory_region_init_alias(&s->scc, OBJECT(machine), "mvme1604-scc",
+                             sysbus_mmio_get_region(SYS_BUS_DEVICE(scc), 0),
+                             0, 4);
+    memory_region_add_subregion(isa_address_space_io(NULL),
+                                MVME1604_SCC_BASE, &s->scc);
+
+    /*
      * Z8536 CIO: Port C data at 0x844, Port B data at 0x845, Port A data
      * at 0x846, control register at 0x847 and the pseudo IACK port at
-     * 0x84f. Its interrupt goes to IRQ9.
+     * 0x84f. Its interrupt goes to IRQ9, and the pseudo IACK port is
+     * the one that answers for the SCC as well.
      */
     isa_dev = isa_new(TYPE_Z8536);
     qdev_prop_set_uint32(DEVICE(isa_dev), "iobase", MVME1604_CIO_BASE);
-    qdev_prop_set_uint32(DEVICE(isa_dev), "irq", MVME1604_IRQ_CIO);
+    /* The machine wire ORs the CIO and the SCC onto IRQ9 itself */
+    qdev_prop_set_uint32(DEVICE(isa_dev), "irq", 0);
     /* Port A and Port C pins high, Port B pins 0xbf */
     qdev_prop_set_uint32(DEVICE(isa_dev), "port-in", MVME1604_CIO_PORT_IN);
+    object_property_set_link(OBJECT(isa_dev), "scc", OBJECT(scc), &error_fatal);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
+
+    /*
+     * The CIO's interrupt and the two SCC channel interrupts are wire
+     * ORed into IRQ9 on the board, so they meet in an OR gate.
+     */
+    or_irq = qdev_new(TYPE_OR_IRQ);
+    qdev_prop_set_uint16(or_irq, "num-lines", 3);
+    qdev_realize_and_unref(or_irq, NULL, &error_fatal);
+    qdev_connect_gpio_out(or_irq, 0, isa_get_irq(NULL, MVME1604_IRQ_CIO));
+    qdev_connect_gpio_out(DEVICE(isa_dev), 0, qdev_get_gpio_in(or_irq, 0));
+    sysbus_connect_irq(SYS_BUS_DEVICE(scc), 0, qdev_get_gpio_in(or_irq, 1));
+    sysbus_connect_irq(SYS_BUS_DEVICE(scc), 1, qdev_get_gpio_in(or_irq, 2));
 
     /* M48T18 RTC and its 8 KB of NVRAM */
     isa_create_simple(isa_bus, "isa-m48t59");
@@ -402,7 +440,7 @@ static void mvme1604_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_boot_order = "c";
     mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("604");
     mc->default_display = "cirrus";
-    mc->default_nic = "pcnet";
+    mc->default_nic = "tulip";
 }
 
 static const TypeInfo mvme1604_machine_info = {
