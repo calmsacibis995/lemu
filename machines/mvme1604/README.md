@@ -134,21 +134,31 @@ data second, which is the order the data sheet gives: the helper at
 its second (the data) to the control port. The first call writes only
 the register number, 0, to select MICR.
 
-The port pins are not wired to board signals, so the fuse status, the
-SCSI terminator status and the modem control lines read as the value of
-the `port-in` property, all ones by default.
+The port pins are not wired to board signals. They read the value of
+the `port-in` property, which the machine sets to 0xffffbfff: Port A and
+Port C pins high, and Port B at 0xbf so that Port B reads 0x80, the fuse
+status the firmware wants. The counters count down at 8 MHz, the value
+of the `pclk` property. A counter starts from its current count, which
+is zero after a reset, so the first terminal count comes at once; after
+that the time constant is loaded again at each terminal count.
 
-The self-test now runs to the end. `Z8536 CNT` and `Z8536 LNK` pass,
-which shows the counters count down and reload. Two tests still fail:
+All four CIO tests pass: `Z8536 CNT`, `Z8536 LNK`, `Z8536 IRQ` and
+`Z8536 REG`. Four things were wrong first:
 
-- `Z8536 REG` reports `Register 2 Miscompare Error: Address =80000847,
-  Expected =00, Actual =FF`, so a read of the control port found no
-  register selected, and `FUSE Test; one of the polyswitches is open`
-  with `Address =80000845, Expected =80, Actual =F8`, so the Port B
-  pins do not show the fuse status the firmware looks for.
-- `Z8536 IRQ` reports `z8536 IRQ not pending in i82378` with
-  `Address =800000A0, Expected =FFFFFFFD, Actual =00000000`, so the
-  slave 8259 saw no request on IRQ9.
+- A read of the control port after a data cycle found no register
+  selected and returned 0xff. The last register stays selected, so the
+  read must return its value again.
+- A port read must return the pin state, not the data register, and the
+  data path polarity inverts the pins: the value read is the pin state
+  after the polarity. Port B then reads 0x80, the fuse status the
+  firmware looks for.
+- The command and status registers have this order of bits: IUS is bit
+  7, IE bit 6, IP bit 5, the error bit 4 and, for a counter, count in
+  progress bit 3. A write carries a command in bits 7 to 5: 001 clears
+  IP and IUS, 110 sets IE and 111 clears it. Bits 2 and 1 of a counter
+  write are the trigger and gate commands, and they start the counter.
+- The counter's timer callback never found its own counter, so a
+  terminal count never set IP and no interrupt came out.
 
 ## What is not modelled
 

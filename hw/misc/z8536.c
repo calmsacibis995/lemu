@@ -75,11 +75,22 @@ OBJECT_DECLARE_SIMPLE_TYPE(Z8536State, Z8536)
 #define MICR_RJA            0x02
 #define MICR_RESET          0x01
 
-/* Command and status register bits */
-#define CS_IP               0x80
-#define CS_IUS              0x40
-#define CS_IE               0x20
-#define CS_CMD_RESET        0xe0
+/* Command and status register bits: IUS is bit 7, IE bit 6, IP bit 5 */
+#define CS_IUS              0x80
+#define CS_IE               0x40
+#define CS_IP               0x20
+#define CS_CIP              0x08    /* Count in progress, counter/timer only */
+
+/*
+ * The command is bits 7 to 5 of a write: 001 clears IP and IUS, 010 sets
+ * IUS, 011 clears IUS, 100 sets IP, 101 clears IP, 110 sets IE and 111
+ * clears IE.
+ */
+#define CS_CMD_SHIFT        5
+
+/* Trigger and gate command bits: they start a counter/timer */
+#define CS_TRIGGER_GATE     0x06
+
 
 /* Counter/timer mode specification */
 #define CTM_CONTINUOUS      0x80
@@ -93,6 +104,8 @@ typedef struct Z8536CT {
     uint16_t tc;
     uint8_t mode;
     QEMUTimer *timer;
+    struct Z8536State *s;
+    int num;
 } Z8536CT;
 
 struct Z8536State {
@@ -244,31 +257,22 @@ static void z8536_ack(Z8536State *s)
 
 static void z8536_ct_expire(void *opaque)
 {
-    Z8536State *s = opaque;
-    int i;
-
-    for (i = 0; i < Z8536_NUM_CT; i++) {
-        Z8536CT *ct = &s->ct[i];
-
-        if (ct->timer == opaque) {
-            break;
-        }
-    }
-    if (i == Z8536_NUM_CT) {
-        return;
-    }
+    Z8536CT *ct = opaque;
+    Z8536State *s = ct->s;
+    int i = ct->num;
 
     s->regs[z8536_cs_reg[i]] |= CS_IP;
     z8536_update_irq(s);
 
-    if (s->ct[i].mode & CTM_CONTINUOUS) {
-        s->ct[i].count = s->ct[i].tc;
-        timer_mod(s->ct[i].timer,
+    if (ct->mode & CTM_CONTINUOUS) {
+        ct->count = ct->tc;
+        timer_mod(ct->timer,
                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  (int64_t)(s->ct[i].tc ? s->ct[i].tc : 0x10000) *
+                  (int64_t)(ct->tc ? ct->tc : 0x10000) *
                   NANOSECONDS_PER_SECOND / s->pclk);
     } else {
-        s->ct[i].count = 0;
+        ct->count = 0;
+        s->regs[z8536_cs_reg[i]] &= ~CS_CIP;
     }
 }
 
@@ -277,13 +281,17 @@ static void z8536_ct_start(Z8536State *s, int i)
     Z8536CT *ct = &s->ct[i];
 
     timer_del(ct->timer);
-    ct->count = ct->tc;
-    if ((ct->mode & CTM_SOURCE_MASK) == 0) {
-        /* External count input: nothing drives it in this model */
-        return;
-    }
+    s->regs[z8536_cs_reg[i]] |= CS_CIP;
+    /*
+     * The counter counts down from its current count, which is zero after
+     * a reset: the terminal count then comes at once. In continuous mode
+     * the time constant is loaded again at each terminal count.
+     *
+     * The count source bits select the clock: this model always uses the
+     * counter clock, which is what the firmware expects on this board.
+     */
     timer_mod(ct->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              (int64_t)(ct->count ? ct->count : 0x10000) *
+              (int64_t)(ct->count ? ct->count : 1) *
               NANOSECONDS_PER_SECOND / s->pclk);
 }
 
@@ -311,9 +319,9 @@ static uint8_t z8536_port_read(Z8536State *s, int i)
     uint8_t dir = s->regs[z8536_port_dir_reg[i]];
     uint8_t pol = s->regs[z8536_port_pol_reg[i]];
     uint8_t in = (s->port_in >> (8 * i)) & 0xff;
-    uint8_t val = (s->port_out[i] & ~dir) | (in & dir);
+    uint8_t pins = ((s->port_out[i] ^ pol) & ~dir) | (in & dir);
 
-    return val ^ pol;
+    return pins ^ pol;
 }
 
 static void z8536_port_write(Z8536State *s, int i, uint8_t val)
@@ -366,6 +374,38 @@ static uint8_t z8536_reg_read(Z8536State *s, uint8_t reg)
     }
 }
 
+/* Apply the command in bits 7 to 5 of a command and status write */
+static void z8536_cmd(Z8536State *s, uint8_t reg, uint8_t val)
+{
+    uint8_t *cs = &s->regs[reg];
+
+    switch (val >> CS_CMD_SHIFT) {
+    case 1:                     /* Clear IP and IUS */
+        *cs &= ~(CS_IP | CS_IUS);
+        break;
+    case 2:                     /* Set IUS */
+        *cs |= CS_IUS;
+        break;
+    case 3:                     /* Clear IUS */
+        *cs &= ~CS_IUS;
+        break;
+    case 4:                     /* Set IP */
+        *cs |= CS_IP;
+        break;
+    case 5:                     /* Clear IP */
+        *cs &= ~CS_IP;
+        break;
+    case 6:                     /* Set IE */
+        *cs |= CS_IE;
+        break;
+    case 7:                     /* Clear IE */
+        *cs &= ~CS_IE;
+        break;
+    default:                    /* Null code */
+        break;
+    }
+}
+
 static void z8536_reg_write(Z8536State *s, uint8_t reg, uint8_t val)
 {
     int i;
@@ -397,26 +437,16 @@ static void z8536_reg_write(Z8536State *s, uint8_t reg, uint8_t val)
         return;
     case Z8536_PA_CS:
     case Z8536_PB_CS:
-        /* Only the interrupt enable bit and the reset command are writable */
-        if ((val & CS_CMD_RESET) == CS_CMD_RESET) {
-            s->regs[reg] = 0;
-        } else {
-            s->regs[reg] = (s->regs[reg] & ~CS_IE) | (val & CS_IE);
-        }
+        z8536_cmd(s, reg, val);
         z8536_update_irq(s);
         return;
     case Z8536_CT1_CS:
     case Z8536_CT2_CS:
     case Z8536_CT3_CS:
+        z8536_cmd(s, reg, val);
         for (i = 0; i < Z8536_NUM_CT; i++) {
-            if (z8536_cs_reg[i] == reg) {
-                if ((val & CS_CMD_RESET) == CS_CMD_RESET) {
-                    s->regs[reg] = 0;
-                    z8536_ct_start(s, i);
-                } else {
-                    s->regs[reg] = (s->regs[reg] & ~CS_IE) |
-                                   (val & CS_IE);
-                }
+            if (z8536_cs_reg[i] == reg && (val & CS_TRIGGER_GATE)) {
+                z8536_ct_start(s, i);
             }
         }
         z8536_update_irq(s);
@@ -433,7 +463,6 @@ static void z8536_reg_write(Z8536State *s, uint8_t reg, uint8_t val)
         for (i = 0; i < Z8536_NUM_CT; i++) {
             if (z8536_tc_lsb_reg[i] == reg) {
                 s->ct[i].tc = (s->regs[z8536_tc_msb_reg[i]] << 8) | val;
-                z8536_ct_start(s, i);
             }
         }
         return;
@@ -459,6 +488,7 @@ static void z8536_reg_write(Z8536State *s, uint8_t reg, uint8_t val)
 static uint64_t z8536_io_read(void *opaque, hwaddr addr, unsigned size)
 {
     Z8536State *s = opaque;
+    uint64_t ret;
 
     switch (addr) {
     case 0:
@@ -472,10 +502,15 @@ static uint64_t z8536_io_read(void *opaque, hwaddr addr, unsigned size)
             return 0x01;
         }
         if (!s->pointer_valid) {
-            return 0xff;
+            /*
+             * No new register selected: the last one stays selected and
+             * can be read again.
+             */
+            return z8536_reg_read(s, s->pointer);
         }
         s->pointer_valid = false;
-        return z8536_reg_read(s, s->pointer);
+        ret = z8536_reg_read(s, s->pointer);
+        return ret;
     default:
         return 0xff;
     }
@@ -559,15 +594,17 @@ static void z8536_realize(DeviceState *dev, Error **errp)
     isa_connect_gpio_out(isa, 0, s->irq_level);
 
     for (i = 0; i < Z8536_NUM_CT; i++) {
+        s->ct[i].s = s;
+        s->ct[i].num = i;
         s->ct[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
-                                      z8536_ct_expire, s);
+                                      z8536_ct_expire, &s->ct[i]);
     }
 }
 
 static const Property z8536_properties[] = {
     DEFINE_PROP_UINT32("iobase", Z8536State, iobase, 0x844),
     DEFINE_PROP_UINT32("irq", Z8536State, irq_level, 9),
-    DEFINE_PROP_UINT32("pclk", Z8536State, pclk, 1000000),
+    DEFINE_PROP_UINT32("pclk", Z8536State, pclk, 8000000),
     DEFINE_PROP_UINT32("port-in", Z8536State, port_in, 0xffffff),
 };
 

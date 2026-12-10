@@ -111,6 +111,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Mvme1604MachineState, MVME1604_MACHINE)
 
 /* Table 4-3: suggested PCI to ISA interrupt routing */
 #define MVME1604_CIO_BASE      0x0844
+#define MVME1604_CIO_PORT_IN   0xffffbfff
 #define MVME1604_IRQ_CIO       9
 #define MVME1604_IRQ_LANC      10
 #define MVME1604_IRQ_VME       11
@@ -333,6 +334,8 @@ static void mvme1604_init(MachineState *machine)
     isa_dev = isa_new(TYPE_Z8536);
     qdev_prop_set_uint32(DEVICE(isa_dev), "iobase", MVME1604_CIO_BASE);
     qdev_prop_set_uint32(DEVICE(isa_dev), "irq", MVME1604_IRQ_CIO);
+    /* Port A and Port C pins high, Port B pins 0xbf */
+    qdev_prop_set_uint32(DEVICE(isa_dev), "port-in", MVME1604_CIO_PORT_IN);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
     /* M48T18 RTC and its 8 KB of NVRAM */
