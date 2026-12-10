@@ -309,6 +309,15 @@ static void pc87303_realize(DeviceState *dev, Error **errp)
     pc87303_reset_regs(s);
 
     sc->parent_realize(dev, errp);
+
+    /*
+     * Nothing is plugged into the parallel connector. The five status
+     * inputs read low and the spare bits high, so the status register
+     * reads 0x07, which is what the firmware's test expects.
+     */
+    if (ISA_SUPERIO(s)->parallel[0]) {
+        isa_parallel_set_no_printer(ISA_SUPERIO(s)->parallel[0], true);
+    }
 }
 
 static const VMStateDescription vmstate_pc87303 = {

@@ -142,6 +142,16 @@ of the `pclk` property. A counter starts from its current count, which
 is zero after a reset, so the first terminal count comes at once; after
 that the time constant is loaded again at each terminal count.
 
+## The parallel port
+
+Nothing is plugged into the LPT connector, so the five status inputs of
+the port read low and the three spare bits of its status register read
+high. With the control register at its reset value, a read of `0x3bd`
+returns `0x07`, and that is the value the `PAR87303 REG` test wants.
+The port is the ISA parallel model with a flag that says no printer is
+attached. Without the flag it still acts as a printer that is ready, as
+it does on other machines.
+
 ## Z85230 ESCC
 
 The Z85230 is the serial controller of ports 3 and 4. It answers at
