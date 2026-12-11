@@ -46,3 +46,9 @@ read-only `-bios`.
 - VME2PCI and the VMEchip2 register window: chip ID and revision, the
   location monitor and signal register, the board status register and
   the general purpose registers.
+- The front panel: the six LEDs CHS, BFL, CPU, PCI, FUS and SYS in a
+  window of their own. BFL follows the BRDFAIL pin of the CIO (Port A
+  bit 6), which software sets. FUS and SYS are lit while the board has
+  power and is the VMEbus system controller. There is no checkstop, so
+  CHS stays dark; the CPU and PCI activity lights follow the CPU and the
+  SCSI traffic on the PCI bus.

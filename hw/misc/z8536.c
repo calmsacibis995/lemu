@@ -62,6 +62,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Z8536State, Z8536)
 #define Z8536_CT2_MODE      0x1d
 #define Z8536_CT3_MODE      0x1e
 #define Z8536_CURR_VEC      0x1f
+#define Z8536_PA_POL        0x22
+#define Z8536_PA_DIR        0x23
 #define Z8536_PA_MODE       0x20
 #define Z8536_PB_MODE       0x28
 #define Z8536_PC_MODE       0x30
@@ -122,6 +124,8 @@ struct Z8536State {
 
     uint8_t port_out[Z8536_NUM_PORTS];
     uint32_t port_in;
+    /* Port A pins, for the board signals wired to them */
+    qemu_irq pa_out[8];
 
     Z8536CT ct[Z8536_NUM_CT];
 
@@ -172,6 +176,21 @@ static const uint8_t z8536_port_pol_reg[Z8536_NUM_PORTS] = {
 static const uint8_t z8536_port_vec_reg[Z8536_NUM_PORTS] = {
     Z8536_PA_VEC, Z8536_PB_VEC, 0,
 };
+
+/*
+ * Drive the Port A pins. A pin configured as an output carries the data
+ * register value after the polarity, and a pin configured as an input is
+ * left alone. Board signals such as BRDFAIL (PA6) follow these lines.
+ */
+static void z8536_update_pa(Z8536State *s)
+{
+    uint8_t pins = (s->port_out[0] ^ s->regs[Z8536_PA_POL]) &
+                   ~s->regs[Z8536_PA_DIR];
+
+    for (int i = 0; i < 8; i++) {
+        qemu_set_irq(s->pa_out[i], (pins >> i) & 1);
+    }
+}
 
 static bool z8536_irq_pending(Z8536State *s)
 {
@@ -320,6 +339,7 @@ static void z8536_reset(DeviceState *dev)
         s->ct[i].mode = 0;
     }
     qemu_set_irq(s->irq, 0);
+    z8536_update_pa(s);
 }
 
 static uint8_t z8536_port_read(Z8536State *s, int i)
@@ -337,6 +357,9 @@ static void z8536_port_write(Z8536State *s, int i, uint8_t val)
     uint8_t pol = s->regs[z8536_port_pol_reg[i]];
 
     s->port_out[i] = val ^ pol;
+    if (i == 0) {
+        z8536_update_pa(s);
+    }
 }
 
 static uint8_t z8536_reg_read(Z8536State *s, uint8_t reg)
@@ -489,6 +512,10 @@ static void z8536_reg_write(Z8536State *s, uint8_t reg, uint8_t val)
         return;
     default:
         s->regs[reg & 0x3f] = val;
+        if ((reg & 0x3f) == Z8536_PA_POL ||
+            (reg & 0x3f) == Z8536_PA_DIR) {
+            z8536_update_pa(s);
+        }
         return;
     }
 }
@@ -610,6 +637,7 @@ static void z8536_realize(DeviceState *dev, Error **errp)
     isa_register_ioport(isa, &s->iack, s->iobase + 0x0b);
 
     qdev_init_gpio_out(dev, &s->irq, 1);
+    qdev_init_gpio_out_named(dev, s->pa_out, "porta", 8);
     /* A board that shares the line with another device wires it itself */
     if (s->irq_level) {
         isa_connect_gpio_out(isa, 0, s->irq_level);

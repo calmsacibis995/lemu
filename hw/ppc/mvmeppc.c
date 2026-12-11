@@ -60,6 +60,7 @@
 #include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci-host/mpc105.h"
+#include "hw/ppc/mvmeppc_panel.h"
 #include "hw/ppc/ppc.h"
 #include "hw/rtc/m48t59.h"
 #include "hw/scsi/scsi.h"
@@ -272,11 +273,11 @@ static void mvmeppc_init_flash(MachineState *machine)
 
 static void mvmeppc_init(MachineState *machine)
 {
-    MvmeppcMachineState *s = MVMEPPC_MACHINE(machine);
+    MvmeppcMachineState *s = MVME1600_MACHINE(machine);
     MachineClass *mc = MACHINE_GET_CLASS(machine);
     PowerPCCPU *cpu;
     CPUPPCState *env;
-    DeviceState *pcihost, *i82378, *dev, *or_irq, *scc;
+    DeviceState *pcihost, *i82378, *dev, *or_irq, *scc, *cio, *panel;
     PCIBus *pci_bus;
     ISABus *isa_bus;
     ISADevice *isa_dev;
@@ -373,6 +374,7 @@ static void mvmeppc_init(MachineState *machine)
     qdev_prop_set_uint32(DEVICE(isa_dev), "port-in", MVMEPPC_CIO_PORT_IN);
     object_property_set_link(OBJECT(isa_dev), "scc", OBJECT(scc), &error_fatal);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
+    cio = DEVICE(isa_dev);
 
     /*
      * The CIO's interrupt and the two SCC channel interrupts are wire
@@ -385,6 +387,17 @@ static void mvmeppc_init(MachineState *machine)
     qdev_connect_gpio_out(DEVICE(isa_dev), 0, qdev_get_gpio_in(or_irq, 0));
     sysbus_connect_irq(SYS_BUS_DEVICE(scc), 0, qdev_get_gpio_in(or_irq, 1));
     sysbus_connect_irq(SYS_BUS_DEVICE(scc), 1, qdev_get_gpio_in(or_irq, 2));
+
+    /*
+     * Front panel. The BFL LED follows the BRDFAIL output of the CIO,
+     * Port A bit 6; the panel keeps FUS and SYS lit itself.
+     */
+    panel = qdev_new(TYPE_MVMEPPC_PANEL);
+    panel->id = g_strdup("panel");
+    object_property_add_child(OBJECT(machine), "panel", OBJECT(panel));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(panel), &error_fatal);
+    qdev_connect_gpio_out_named(cio, "porta", 6,
+                                qdev_get_gpio_in(panel, MVMEPPC_LED_BFL));
 
     /* M48T18 RTC and its 8 KB of NVRAM */
     isa_create_simple(isa_bus, "isa-m48t59");
@@ -457,7 +470,7 @@ static const TypeInfo mvme1600_machine_info = {
     .name = TYPE_MVME1600_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(MvmeppcMachineState),
-    .class_init = mvmeppc_machine_class_init,
+    .class_init = mvme1600_machine_class_init,
 };
 
 static void mvmeppc_machine_register_types(void)

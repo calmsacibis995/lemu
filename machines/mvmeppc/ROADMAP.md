@@ -166,6 +166,24 @@ All four CIO tests pass: `Z8536 CNT`, `Z8536 LNK`, `Z8536 IRQ` and
 - The counter's timer callback never found its own counter, so a
   terminal count never set IP and no interrupt came out.
 
+## The front panel
+
+The front panel has six LEDs in this order: CHS (checkstop), BFL (board
+failure), CPU and PCI (bus activity), FUS (power) and SYS (VMEbus system
+controller). CHS and BFL are yellow and the other four are green. They
+show in a window of their own, as the RS/6000 panel does.
+
+BFL follows the BRDFAIL output of the Z8536 CIO, Port A bit 6, which
+software sets; a high pin lights the LED. The model now sends the Port A
+pins out as the `porta` GPIO lines of the CIO, and the machine wires bit
+6 to the panel.
+
+FUS and SYS are on while the board has power and is the VMEbus system
+controller (J9 as shipped). CHS stays dark because the model has no
+checkstop. The CPU light is on while the CPU runs, and the PCI light
+while a SCSI disk or CD on the PCI bus moves data: the DBB and IRDY bus
+signals themselves are not modelled.
+
 ## What is not modelled
 
 - The VMEbus itself: no cycle reaches it, and the VMEchip2 DMA
@@ -175,5 +193,5 @@ All four CIO tests pass: `Z8536 CNT`, `Z8536 LNK`, `Z8536 IRQ` and
   the modem control lines. The CIO itself is modelled (see below).
 - The IDE interface of the PC87303: it is only a pair of chip selects
   and a buffer, and the board does not wire a disk to it.
-- The front panel LEDs, the ABORT and RESET switches, and the mezzanine
-  module ID of the synchronous serial ports.
+- The ABORT and RESET switches, and the mezzanine module ID of the
+  synchronous serial ports.
