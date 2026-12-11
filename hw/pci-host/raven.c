@@ -60,6 +60,8 @@ struct PREPPCIState {
     AddressSpace bm_as;
 
     int contiguous_map;
+    /* Device number of the host bridge in PCI configuration space */
+    uint8_t devfn;
 };
 
 #define PCI_IO_BASE_ADDR    0x80000000  /* Physical address on main bus */
@@ -351,7 +353,8 @@ static void raven_pcihost_realizefn(DeviceState *d, Error **errp)
 
     /* Partial guess: create the PCI device outside of id 0-8. */
     /* Solaris doesn't list it in ID 0-8 on a real 40p. */
-    pci_create_simple(h->bus, PCI_DEVFN(11, 0), TYPE_RAVEN_PCI_DEVICE);
+    pci_create_simple(h->bus, PCI_DEVFN(s->devfn, 0),
+                      TYPE_RAVEN_PCI_DEVICE);
 
     address_space_init(&s->bm_as, &s->bm, "raven-bm");
     pci_setup_iommu(h->bus, &raven_iommu_ops, s);
@@ -363,12 +366,17 @@ static void raven_pcihost_reset(DeviceState *d)
     RAVEN_PCI_HOST_BRIDGE(d)->contiguous_map = 0;
 }
 
+static const Property raven_pcihost_properties[] = {
+    DEFINE_PROP_UINT8("devfn", PREPPCIState, devfn, 11),
+};
+
 static void raven_pcihost_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = raven_pcihost_realizefn;
     device_class_set_legacy_reset(dc, raven_pcihost_reset);
+    device_class_set_props(dc, raven_pcihost_properties);
     dc->fw_name = "pci";
 }
 

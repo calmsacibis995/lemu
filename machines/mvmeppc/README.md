@@ -1,5 +1,9 @@
 # PowerPC-based Motorola MVME boards
 
+`hw/ppc/mvmeppc.c` holds every PowerPC based MVME machine type:
+`-M mvme1600` is described below, and `-M mvme2700` in
+[machines/mvme2700](../mvme2700/README.md).
+
 ## MVME1600-001
 
 `-M mvme1600` is a VMEmodule single board computer: an MVME1600-001 base
@@ -52,3 +56,64 @@ read-only `-bios`.
   power and is the VMEbus system controller. There is no checkstop, so
   CHS stays dark; the CPU and PCI activity lights follow the CPU and the
   SCSI traffic on the PCI bus.
+
+# Motorola MVME2700
+
+`-M mvme2700` is an MVME2700 VME single board computer: an MPC750, the
+Raven PCI host bridge and interrupt controller, the Falcon ECC memory
+controller, a W83C553 PCI/ISA bridge, a PC87308 Super I/O, an M48T59
+clock and NVRAM, a Z85230 ESCC, a Z8536 CIO, a 53C825A SCSI controller,
+a DEC21140 Ethernet controller and a Universe II VME bridge.
+
+It runs the 1 MB flash at `0xfff00000`. PPCBug is the firmware the board
+shipped with:
+
+    qemu-system-ppc -M mvme2700 -m 32 \
+        -bios ppcbug.bin \
+        -drive file=nvram.bin,if=none,id=nvram,format=raw \
+        -global isa-m48t59.drive=nvram \
+        -serial mon:stdio
+
+COM1 at `0x3f8` on IRQ4 is the PPCBug console.
+
+## What is modelled
+
+- MPC750 on a 66 MHz processor bus, with the time base clocked from it.
+- Raven PCI host bridge: the default PReP map (PCI I/O at `0x80000000`,
+  PCI memory at `0xc0000000`), direct mapped PCI configuration at
+  `0x80800000`, PCI interrupt acknowledge at `0xbffffff0`, and the
+  register file at `0xfeff0000` with its identity, PIACK and the four
+  map decoders.
+- 1 MB of bootstrap flash at `0xfff00000`, and DRAM at `0x00000000`.
+- Falcon register file at `0xfef80000` and the system configuration,
+  cache control and CPU control registers. The values describe an
+  MVME2600/2700 with a 66 MHz bus, a 1 MB look-aside cache and one
+  processor.
+- Board CSRs at ISA I/O `0x800`: the old CPU configuration register,
+  the base module feature and status registers, and the 16-bit
+  diagnostic display register at `0x8c0`.
+- M48T59 clock and 8 KB NVRAM at ports `0x74`, `0x75` and `0x77`.
+- Z85230 ESCC at `0x840` and Z8536 CIO at `0x844`, sharing IRQ9, with
+  the CIO's pseudo IACK port for both.
+- Six front panel LEDs (CHS, BFL, CPU, PCI, FUS, SYS) in a window of
+  their own. BFL follows the BRDFAIL pin of the CIO, PA6.
+- 53C825A SCSI controller as an `lsi53c810` at PCI device 3.
+
+## What is not modelled
+
+- The Falcon ECC and interleaving. Its registers are kept but do not
+  change the memory map; RAM is mapped from reset, not by the Falcon.
+- The Raven MPIC. Interrupts use the PIB's 8259 pair, as on the 40P.
+- The W83C553 PIB: an i82378 stands in for it, so its PCI identity and
+  its PIRQ routing registers differ.
+- The PC87308 Super I/O: a PC87303 stands in for it.
+- The Universe II VME bridge and the DEC21140 Ethernet controller.
+- The base module feature register still says that the VMEbus and the
+  Ethernet interface are present, so PPCBug will test devices that this
+  model does not have.
+
+## Boot status
+
+The machine builds and starts, but no MVME2700 PPCBug image was
+available, so the boot has not been tried. The flash is loaded with
+`-bios` and the CPU starts at `0xfff00100`.
