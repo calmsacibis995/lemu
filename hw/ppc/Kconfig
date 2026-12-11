@@ -157,7 +157,7 @@ config BEBOX
 config MVMEPPC
     bool
     default y
-    depends on PPC
+    depends on PPC && PREP
     imply PCI_DEVICES
     select MPC105_PCI
     select ESCC
