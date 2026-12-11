@@ -1,6 +1,6 @@
 /*
  * Motorola VME2PCI ASIC, the PCI to VMEchip2 bridge of the MVME1603 and
- * MVME1604 (V1600-1A/PGX, chapter 3).
+ * MVMEPPC (V1600-1A/PGX, chapter 3).
  *
  * The chip presents its control and status registers in two 64 KB BARs,
  * one in I/O space and one in memory space, with the same layout:

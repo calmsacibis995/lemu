@@ -22,6 +22,7 @@
 #include "qemu/timer.h"
 #include "hw/pci/pci_device.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/intc/i8259.h"
 #include "hw/timer/i8254.h"
 #include "migration/vmstate.h"
@@ -49,6 +50,9 @@ struct I82378State {
     uint16_t bios_timer_count;
     int64_t bios_timer_start;
     bool bios_timer_running;
+
+    /* End the acknowledged request, for boards whose ack line does it */
+    bool ack_eoi;
 };
 
 static uint16_t i82378_bios_timer_value(I82378State *s)
@@ -103,6 +107,7 @@ static const VMStateDescription vmstate_i82378 = {
         VMSTATE_UINT16(bios_timer_count, I82378State),
         VMSTATE_INT64(bios_timer_start, I82378State),
         VMSTATE_BOOL(bios_timer_running, I82378State),
+        VMSTATE_BOOL(ack_eoi, I82378State),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -120,8 +125,15 @@ static void i82378_request_out0_irq(void *opaque, int irq, int level)
  */
 static void i82378_ext_int_ack(void *opaque, int irq, int level)
 {
-    if (level && isa_pic) {
-        pic_read_irq(isa_pic);
+    I82378State *s = opaque;
+    int intno;
+
+    if (!level || !isa_pic) {
+        return;
+    }
+    intno = pic_read_irq(isa_pic);
+    if (s->ack_eoi) {
+        i8259_end_of_interrupt(isa_pic, intno);
     }
 }
 
@@ -170,6 +182,14 @@ static void i82378_realize(PCIDevice *pci, Error **errp)
     s->isa_irqs_in = i8259_init(isabus,
                                 qemu_allocate_irq(i82378_request_out0_irq,
                                                   s, 0));
+    if (s->ack_eoi) {
+        /*
+         * The acknowledge ends the request, so the slave may raise its
+         * cascade line again before its handler clears the source. Do
+         * not keep that short pulse latched in the master.
+         */
+        i8259_set_cascade_drop(isa_pic, true);
+    }
     isa_bus_register_input_irqs(isabus, s->isa_irqs_in);
 
     /* 1 82C54 (pit) */
@@ -206,6 +226,14 @@ static void i82378_init(Object *obj)
     qdev_init_gpio_in_named(dev, i82378_ext_int_ack, "ext-ack", 1);
 }
 
+static const Property i82378_properties[] = {
+    /*
+     * Some boards take the acknowledge cycle as the end of interrupt
+     * too, because their firmware never writes one to the 8259s.
+     */
+    DEFINE_PROP_BOOL("ack-eoi", I82378State, ack_eoi, false),
+};
+
 static void i82378_class_init(ObjectClass *klass, const void *data)
 {
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
@@ -217,6 +245,7 @@ static void i82378_class_init(ObjectClass *klass, const void *data)
     k->revision = 0x03;
     k->class_id = PCI_CLASS_BRIDGE_ISA;
     dc->vmsd = &vmstate_i82378;
+    device_class_set_props(dc, i82378_properties);
     set_bit(DEVICE_CATEGORY_BRIDGE, dc->categories);
 }
 

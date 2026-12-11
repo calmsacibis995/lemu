@@ -683,7 +683,8 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             case CMD_CLR_TXINT:
                 clr_txint(s);
                 break;
-            case 0x18: /* reset external/status interrupts */
+            case 0x10: /* reset external/status interrupts */
+            case 0x18:
                 s->zero_count = false;
                 escc_update_irq(s);
                 break;

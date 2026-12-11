@@ -1,49 +1,4 @@
-# Motorola MVME1604 (MVME1600-001, PowerPC 604)
-
-`-M mvme1604` is a VMEmodule single board computer: an MVME1600-001 base
-board with a PM604 processor/memory mezzanine and a PowerPC 604. The
-memory map, the PCI and ISA devices, the board CSRs and the interrupt
-routing follow Motorola's *MVME1603/MVME1604 Single Board Computer
-Programmer's Reference Guide* (V1600-1A/PGX) and *Installation and Use*
-manual (V1600-1A/IH3).
-
-It boots whatever is in its 1 MB of flash, which the PM604 keeps in two
-512 KB banks at `0xff000000` and `0xff080000` and repeats every 1 MB
-over the top 16 MB. PPCBug is the firmware the board shipped with. Its
-two ROM images are the two banks, so join them in order:
-
-    cat ppcbug23-a.bin ppcbug23-b.bin > ppcbug.bin
-
-    qemu-system-ppc -M mvme1604 -m 32 \
-        -bios ppcbug.bin \
-        -drive file=nvram.bin,if=none,id=nvram,format=raw \
-        -global isa-m48t59.drive=nvram \
-        -serial mon:stdio -vga std
-
-Serial port 1 is the console of PPCBug and comes out of `-serial`.
-`-drive if=pflash` takes a writable 1 MB flash image instead of a
-read-only `-bios`.
-
-## What is modelled
-
-- MPC105 "Eagle" PCI bridge and memory controller, with the PReP address
-  map A the reference guide describes.
-- i82378 (IBC): the two 8259 pairs, the 8254 timer and the DMA
-  controllers, and the ISA bus.
-- Board CSRs at ISA I/O `0x800`: CPU configuration, software readable
-  header, board configuration and DRAM size.
-- M48T18 RTC with 8 KB of NVRAM (`isa-m48t59`, ports `0x74`-`0x77`).
-- The PC87303 ISASIO with its configuration ports at `0x398`/`0x399`:
-  COM1 at `0x3f8` on IRQ4, COM2 at `0x2f8` on IRQ3, the floppy
-  controller at `0x3f0` on IRQ6/DMA2, LPT1 at `0x3bc` on IRQ7, and its
-  8042 keyboard and mouse controller. Software can move or disable
-  these through the configuration registers, as on the board.
-- PCI: 53C810 SCSI at device 12 on IRQ14, VME2PCI at device 13 on
-  IRQ11, PCnet Ethernet at device 14 on IRQ10, GD5434 video at device
-  15 on IRQ15. The PMC slot is the free device 16.
-- VME2PCI and the VMEchip2 register window: chip ID and revision, the
-  location monitor and signal register, the board status register and
-  the general purpose registers.
+# MVME160x
 
 ## What PPCBug reports
 
@@ -90,6 +45,13 @@ The CPU now pulses its `ext-ack` line when it takes an external
 interrupt, and the bridge runs the 8259 acknowledge on that pulse, as
 on hardware. With it, `PC16550 IRQ` passes and the self-test moves on
 to `PC16550 BAUD`.
+
+The bridge also ends the acknowledged request, because PPCBug never
+writes an end of interrupt to the 8259s either. This is the `ack-eoi`
+property of the i82378, which only the mvmeppc sets. The master also
+drops a latched cascade request when the slave withdraws it, so the
+short pulse the slave makes just after the acknowledge does not become
+a spurious IRQ15.
 
 `PC16550 BAUD` then stops in a loop that reads the line status register
 and waits for bit 0 (data ready). That wait runs with `MSR[EE]` clear
@@ -175,9 +137,14 @@ board:
   WR15 bit 1 enables it, and a read of RR0 or RR15 clears it.
 - The interrupt vector of a channel, which the pseudo IACK port needs.
 
-`SCC ACCESS` passes. `SCC IRQ` still fails: the first interrupt of the
-test arrives and its vector, 0x40, is right, but the test then masks
-IRQ9 and expects a second interrupt with vector 0x41 that never comes.
+`SCC ACCESS` passes. `SCC IRQ` passes too: the first interrupt has
+vector 0x40 and the second has vector 0x41. Two things make the second
+one arrive. The acknowledge ends the request (see above), and the model
+clears the zero count when the firmware writes WR0 command 0x10, which
+is "reset external/status interrupts". Without that command the SCC
+holds IRQ9 high, and a level-triggered input would interrupt again at
+once. With it the line drops in the handler and the next zero count of
+the baud rate generator makes a new request.
 
 ## Z8536 CIO results
 

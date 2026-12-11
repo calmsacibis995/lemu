@@ -1,11 +1,12 @@
 /*
- * Motorola MVME1604 single board computer
+ * PowerPC-based Motorola MVME single board computers.
  *
- * An MVME1600-001 base board with a PM604 processor/memory mezzanine,
- * an optional RAM104 DRAM module and a PowerPC 604. The memory map and
- * the register layouts follow the MVME1603/MVME1604 Single Board
- * Computer Programmer's Reference Guide (V1600-1A/PGX) and the
- * Installation and Use manual (V1600-1A/IH3):
+ * This file contains emulation support for:
+ *
+ * An MVME1600-001 base board with a PowerPC 603 or a 604. The
+ * memory map and the register layouts follow the MVME1603/MVME1604
+ * Single Board Computer Programmer's Reference Guide (V1600-1A/PGX)
+ * and the Installation and Use manual (V1600-1A/IH3):
  *
  *   00000000-7fffffff  DRAM, through the MPC105
  *   80000000-807fffff  ISA/PCI I/O, contiguous
@@ -69,35 +70,35 @@
 #include "target/ppc/cpu-qom.h"
 #include "cpu.h"
 
-#define TYPE_MVME1604_MACHINE MACHINE_TYPE_NAME("mvme1604")
-OBJECT_DECLARE_SIMPLE_TYPE(Mvme1604MachineState, MVME1604_MACHINE)
+#define TYPE_MVME1600_MACHINE MACHINE_TYPE_NAME("mvme1600")
+OBJECT_DECLARE_SIMPLE_TYPE(MvmeppcMachineState, MVME1600_MACHINE)
 
-#define MVME1604_FLASH_BASE    0xff000000
-#define MVME1604_FLASH_SIZE    (1 * MiB)
+#define MVMEPPC_FLASH_BASE    0xff000000
+#define MVMEPPC_FLASH_SIZE    (1 * MiB)
 /* The flash decodes over 16 MB, every 1 MB (note 4 of table 2-1) */
-#define MVME1604_FLASH_WINDOW  (16 * MiB)
+#define MVMEPPC_FLASH_WINDOW  (16 * MiB)
 
-#define MVME1604_MAX_RAM       (128 * MiB)
+#define MVMEPPC_MAX_RAM       (128 * MiB)
 
 /* Clock configuration CKM=11: 33 MHz PCI, 66 MHz processor bus */
-#define MVME1604_BUS_HZ        66000000
+#define MVMEPPC_BUS_HZ        66000000
 
 /* Processor side CSRs, in ISA I/O space (table 2-3) */
-#define MVME1604_CSR_BASE      0x0800
-#define MVME1604_CSR_SIZE      8
+#define MVMEPPC_CSR_BASE      0x0800
+#define MVMEPPC_CSR_SIZE      8
 
-#define MVME1604_CSR_CPU       0
-#define MVME1604_CSR_SRH       1
-#define MVME1604_CSR_BOARD     2
-#define MVME1604_CSR_DRAMSIZ   4
+#define MVMEPPC_CSR_CPU       0
+#define MVMEPPC_CSR_SRH       1
+#define MVMEPPC_CSR_BOARD     2
+#define MVMEPPC_CSR_DRAMSIZ   4
 
 /*
  * CPU Configuration Register: CPUTYPE is hardwired to 0001, CKM1-CKM0
  * is 11 (33 MHz PCI, 66 MHz bus) and L2P1-L2P0 is 11, no L2 cache.
  */
-#define MVME1604_CPUTYPE       0x10
-#define MVME1604_CKM           0x0c
-#define MVME1604_NOL2          0x03
+#define MVMEPPC_CPUTYPE       0x10
+#define MVMEPPC_CKM           0x0c
+#define MVMEPPC_NOL2          0x03
 
 /*
  * Board Configuration Register: a set bit means the option is absent.
@@ -105,32 +106,32 @@ OBJECT_DECLARE_SIMPLE_TYPE(Mvme1604MachineState, MVME1604_MACHINE)
  * register description; SD0 is not named and reads high. The PMC slot
  * is empty and the base board has its SCC, video, Ethernet and SCSI.
  */
-#define MVME1604_BOARD_SD0     0x01
-#define MVME1604_BOARD_PMCP    0x20
+#define MVMEPPC_BOARD_SD0     0x01
+#define MVMEPPC_BOARD_PMCP    0x20
 
 /* DRAM Size Register: ASYM, SIZ2, SIZ1, SIZ0 for banks 2/3 and 0/1 */
-#define MVME1604_DRAM_NONE     0xf
+#define MVMEPPC_DRAM_NONE     0xf
 
 /* Table 4-3: suggested PCI to ISA interrupt routing */
-#define MVME1604_CIO_BASE      0x0844
-#define MVME1604_CIO_PORT_IN   0xffffbfff
-#define MVME1604_SCC_BASE      0x0840
+#define MVMEPPC_CIO_BASE      0x0844
+#define MVMEPPC_CIO_PORT_IN   0xffffbfff
+#define MVMEPPC_SCC_BASE      0x0840
 /* The SCC's serial clock, the source of its baud rate generator */
-#define MVME1604_SCC_CLOCK     8000000
-#define MVME1604_IRQ_CIO       9
-#define MVME1604_IRQ_LANC      10
-#define MVME1604_IRQ_VME       11
-#define MVME1604_IRQ_SCSI      14
-#define MVME1604_IRQ_VIDEO     15
+#define MVMEPPC_SCC_CLOCK     8000000
+#define MVMEPPC_IRQ_CIO       9
+#define MVMEPPC_IRQ_LANC      10
+#define MVMEPPC_IRQ_VME       11
+#define MVMEPPC_IRQ_SCSI      14
+#define MVMEPPC_IRQ_VIDEO     15
 
 /* PCI slots */
-#define MVME1604_IBC_DEVFN     PCI_DEVFN(11, 0)
-#define MVME1604_SCSI_DEVFN    PCI_DEVFN(12, 0)
-#define MVME1604_VME_DEVFN     PCI_DEVFN(13, 0)
-#define MVME1604_LANC_DEVFN    PCI_DEVFN(14, 0)
-#define MVME1604_VIDEO_DEVFN   PCI_DEVFN(15, 0)
+#define MVMEPPC_IBC_DEVFN     PCI_DEVFN(11, 0)
+#define MVMEPPC_SCSI_DEVFN    PCI_DEVFN(12, 0)
+#define MVMEPPC_VME_DEVFN     PCI_DEVFN(13, 0)
+#define MVMEPPC_LANC_DEVFN    PCI_DEVFN(14, 0)
+#define MVMEPPC_VIDEO_DEVFN   PCI_DEVFN(15, 0)
 
-struct Mvme1604MachineState {
+struct MvmeppcMachineState {
     MachineState parent_obj;
 
         MemoryRegion csr;
@@ -140,7 +141,7 @@ struct Mvme1604MachineState {
     uint8_t dram_size;
 };
 
-static void mvme1604_cpu_reset(void *opaque)
+static void mvmeppc_cpu_reset(void *opaque)
 {
     PowerPCCPU *cpu = opaque;
 
@@ -157,7 +158,7 @@ static void mvme1604_cpu_reset(void *opaque)
  * is empty. The processor module carries banks 0 and 1; banks 2 and 3
  * would be on a RAM104, which this machine does not have.
  */
-static uint8_t mvme1604_dram_size(uint64_t ram_size)
+static uint8_t mvmeppc_dram_size(uint64_t ram_size)
 {
     uint8_t banks01;
 
@@ -175,103 +176,103 @@ static uint8_t mvme1604_dram_size(uint64_t ram_size)
         banks01 = 0xd;
         break;
     default:
-        banks01 = MVME1604_DRAM_NONE;
+        banks01 = MVMEPPC_DRAM_NONE;
         break;
     }
 
-    return MVME1604_DRAM_NONE << 4 | banks01;
+    return MVMEPPC_DRAM_NONE << 4 | banks01;
 }
 
-static uint64_t mvme1604_csr_read(void *opaque, hwaddr addr, unsigned size)
+static uint64_t mvmeppc_csr_read(void *opaque, hwaddr addr, unsigned size)
 {
-    Mvme1604MachineState *s = opaque;
+    MvmeppcMachineState *s = opaque;
 
     switch (addr) {
-    case MVME1604_CSR_CPU:
-        return MVME1604_CPUTYPE | MVME1604_CKM | MVME1604_NOL2;
-    case MVME1604_CSR_SRH:
+    case MVMEPPC_CSR_CPU:
+        return MVMEPPC_CPUTYPE | MVMEPPC_CKM | MVMEPPC_NOL2;
+    case MVMEPPC_CSR_SRH:
         /*
          * SRH0-SRH3 are installed as the board ships. SRH0 in place keeps
          * the debugger from putting its memory at address zero.
          */
         return 0xf0;
-    case MVME1604_CSR_BOARD:
+    case MVMEPPC_CSR_BOARD:
         return s->board_config;
-    case MVME1604_CSR_DRAMSIZ:
+    case MVMEPPC_CSR_DRAMSIZ:
         return s->dram_size;
     default:
         return 0;
     }
 }
 
-static void mvme1604_csr_write(void *opaque, hwaddr addr, uint64_t val,
+static void mvmeppc_csr_write(void *opaque, hwaddr addr, uint64_t val,
                                unsigned size)
 {
     qemu_log_mask(LOG_GUEST_ERROR,
-                  "mvme1604: write of 0x%" PRIx64 " to read-only CSR "
+                  "mvmeppc: write of 0x%" PRIx64 " to read-only CSR "
                   "0x%" HWADDR_PRIx "\n", val, addr);
 }
 
-static const MemoryRegionOps mvme1604_csr_ops = {
-    .read = mvme1604_csr_read,
-    .write = mvme1604_csr_write,
+static const MemoryRegionOps mvmeppc_csr_ops = {
+    .read = mvmeppc_csr_read,
+    .write = mvmeppc_csr_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid.max_access_size = 1,
     .impl.max_access_size = 1,
 };
 
-static void mvme1604_init_flash(MachineState *machine)
+static void mvmeppc_init_flash(MachineState *machine)
 {
     DriveInfo *dinfo = drive_get(IF_PFLASH, 0, 0);
     MemoryRegion *sysmem = get_system_memory();
-    const int mirrors = MVME1604_FLASH_WINDOW / MVME1604_FLASH_SIZE;
+    const int mirrors = MVMEPPC_FLASH_WINDOW / MVMEPPC_FLASH_SIZE;
 
     if (dinfo) {
         BlockBackend *blk = blk_by_legacy_dinfo(dinfo);
 
-        if (blk_getlength(blk) != MVME1604_FLASH_SIZE) {
-            error_report("mvme1604: the boot flash image must be 1 MB");
+        if (blk_getlength(blk) != MVMEPPC_FLASH_SIZE) {
+            error_report("mvmeppc: the boot flash image must be 1 MB");
             exit(1);
         }
-        pflash_cfi02_register(MVME1604_FLASH_BASE, "mvme1604.flash",
-                              MVME1604_FLASH_SIZE, blk, 64 * KiB, mirrors, 1,
+        pflash_cfi02_register(MVMEPPC_FLASH_BASE, "mvmeppc.flash",
+                              MVMEPPC_FLASH_SIZE, blk, 64 * KiB, mirrors, 1,
                               0x01, 0xd5, 0x00, 0x00, 0x5555, 0x2aaa, 1);
         if (machine->firmware) {
-            warn_report("mvme1604: -bios is ignored, the flash drive is used");
+            warn_report("mvmeppc: -bios is ignored, the flash drive is used");
         }
     } else {
-        const char *name = machine->firmware ?: "mvme1604-flash.bin";
+        const char *name = machine->firmware ?: "mvmeppc-flash.bin";
         g_autofree char *filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, name);
         MemoryRegion *rom = g_new(MemoryRegion, 1);
         int i;
 
         if (!filename && !qtest_enabled()) {
-            error_report("mvme1604: no boot flash, give it with -bios or "
-                         "-drive if=pflash (see machines/mvme1604/README.md)");
+            error_report("mvmeppc: no boot flash, give it with -bios or "
+                         "-drive if=pflash (see machines/mvmeppc/README.md)");
             exit(1);
         }
         /* qtest starts every machine without firmware: map an empty ROM */
-        memory_region_init_rom(rom, NULL, "mvme1604.rom", MVME1604_FLASH_SIZE,
+        memory_region_init_rom(rom, NULL, "mvmeppc.rom", MVMEPPC_FLASH_SIZE,
                                &error_fatal);
         if (filename && load_image_mr(filename, rom) < 0) {
-            error_report("mvme1604: could not load boot flash '%s'", filename);
+            error_report("mvmeppc: could not load boot flash '%s'", filename);
             exit(1);
         }
         for (i = 0; i < mirrors; i++) {
             MemoryRegion *alias = g_new(MemoryRegion, 1);
 
-            memory_region_init_alias(alias, NULL, "mvme1604.rom-mirror", rom, 0,
-                                     MVME1604_FLASH_SIZE);
+            memory_region_init_alias(alias, NULL, "mvmeppc.rom-mirror", rom, 0,
+                                     MVMEPPC_FLASH_SIZE);
             memory_region_add_subregion(sysmem,
-                                        MVME1604_FLASH_BASE +
-                                        i * MVME1604_FLASH_SIZE, alias);
+                                        MVMEPPC_FLASH_BASE +
+                                        i * MVMEPPC_FLASH_SIZE, alias);
         }
     }
 }
 
-static void mvme1604_init(MachineState *machine)
+static void mvmeppc_init(MachineState *machine)
 {
-    Mvme1604MachineState *s = MVME1604_MACHINE(machine);
+    MvmeppcMachineState *s = MVMEPPC_MACHINE(machine);
     MachineClass *mc = MACHINE_GET_CLASS(machine);
     PowerPCCPU *cpu;
     CPUPPCState *env;
@@ -285,23 +286,23 @@ static void mvme1604_init(MachineState *machine)
                      mc->name);
         exit(EXIT_FAILURE);
     }
-    if (machine->ram_size > MVME1604_MAX_RAM) {
-        error_report("mvme1604: at most %d MB of RAM",
-                     (int)(MVME1604_MAX_RAM / MiB));
+    if (machine->ram_size > MVMEPPC_MAX_RAM) {
+        error_report("mvmeppc: at most %d MB of RAM",
+                     (int)(MVMEPPC_MAX_RAM / MiB));
         exit(EXIT_FAILURE);
     }
 
-    /* CPU: the PM604 carries a PowerPC 604 */
+    /* CPU: Only a 603 or a 604 is supported */
     cpu = POWERPC_CPU(cpu_create(machine->cpu_type));
     env = &cpu->env;
     if (PPC_INPUT(env) != PPC_FLAGS_INPUT_6xx) {
         error_report("only 6xx bus is supported on this machine");
         exit(1);
     }
-    cpu_ppc_tb_init(env, MVME1604_BUS_HZ / 4);
-    qemu_register_reset(mvme1604_cpu_reset, cpu);
+    cpu_ppc_tb_init(env, MVMEPPC_BUS_HZ / 4);
+    qemu_register_reset(mvmeppc_cpu_reset, cpu);
 
-    mvme1604_init_flash(machine);
+    mvmeppc_init_flash(machine);
 
     /* MPC105 bridge and memory controller */
     pcihost = qdev_new(TYPE_MPC105_PCI_HOST_BRIDGE);
@@ -312,26 +313,35 @@ static void mvme1604_init(MachineState *machine)
     pci_bus = PCI_BUS(qdev_get_child_bus(pcihost, "pci.0"));
 
     /* IBC, the i82378 PCI to ISA bridge, with its 8259s and DMA */
-    i82378 = DEVICE(pci_new(MVME1604_IBC_DEVFN, "i82378"));
+    i82378 = DEVICE(pci_new(MVMEPPC_IBC_DEVFN, "i82378"));
+    /* PPCBug never sends an end of interrupt: the ack line does it */
+    qdev_prop_set_bit(i82378, "ack-eoi", true);
     qdev_realize_and_unref(i82378, BUS(pci_bus), &error_fatal);
     qdev_connect_gpio_out(i82378, 0,
                           qdev_get_gpio_in(DEVICE(cpu), PPC6xx_INPUT_INT));
     /*
      * The 8259s keep the request pending until an INTA cycle. The CPU
      * pulses its ext-ack line when it takes the interrupt, which is the
-     * acknowledge the firmware does not send.
+     * acknowledge the firmware does not send. The bridge also ends the
+     * request there, because the firmware sends no end of interrupt
+     * either.
      */
     qdev_connect_gpio_out_named(DEVICE(cpu), "ext-ack", 0,
                                 qdev_get_gpio_in_named(i82378, "ext-ack", 0));
     isa_bus = ISA_BUS(qdev_get_child_bus(i82378, "isa.0"));
 
     /* Board CSRs */
-    s->board_config = MVME1604_BOARD_SD0 | MVME1604_BOARD_PMCP;
-    s->dram_size = mvme1604_dram_size(machine->ram_size);
-    memory_region_init_io(&s->csr, OBJECT(machine), &mvme1604_csr_ops, s,
-                          "mvme1604-csr", MVME1604_CSR_SIZE);
+    s->board_config = MVMEPPC_BOARD_SD0 | MVMEPPC_BOARD_PMCP;
+    s->dram_size = mvmeppc_dram_size(machine->ram_size);
+    memory_region_init_io(&s->csr, OBJECT(machine), &mvmeppc_csr_ops, s,
+                          "mvmeppc-csr", MVMEPPC_CSR_SIZE);
     memory_region_add_subregion(isa_address_space_io(NULL),
-                                MVME1604_CSR_BASE, &s->csr);
+                                MVMEPPC_CSR_BASE, &s->csr);
+
+    /* PReP system control ports */
+    isa_dev = isa_new("prep-systemio");
+    dev = DEVICE(isa_dev);
+    isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
     /*
      * Z85230 ESCC, serial ports 3 and 4, at 0x840 to 0x843: channel B
@@ -341,13 +351,13 @@ static void mvme1604_init(MachineState *machine)
      * below takes it as a link.
      */
     scc = qdev_new(TYPE_ESCC);
-    qdev_prop_set_uint32(scc, "frequency", MVME1604_SCC_CLOCK);
+    qdev_prop_set_uint32(scc, "frequency", MVMEPPC_SCC_CLOCK);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(scc), &error_fatal);
-    memory_region_init_alias(&s->scc, OBJECT(machine), "mvme1604-scc",
+    memory_region_init_alias(&s->scc, OBJECT(machine), "mvmeppc-scc",
                              sysbus_mmio_get_region(SYS_BUS_DEVICE(scc), 0),
                              0, 4);
     memory_region_add_subregion(isa_address_space_io(NULL),
-                                MVME1604_SCC_BASE, &s->scc);
+                                MVMEPPC_SCC_BASE, &s->scc);
 
     /*
      * Z8536 CIO: Port C data at 0x844, Port B data at 0x845, Port A data
@@ -356,11 +366,11 @@ static void mvme1604_init(MachineState *machine)
      * the one that answers for the SCC as well.
      */
     isa_dev = isa_new(TYPE_Z8536);
-    qdev_prop_set_uint32(DEVICE(isa_dev), "iobase", MVME1604_CIO_BASE);
+    qdev_prop_set_uint32(DEVICE(isa_dev), "iobase", MVMEPPC_CIO_BASE);
     /* The machine wire ORs the CIO and the SCC onto IRQ9 itself */
     qdev_prop_set_uint32(DEVICE(isa_dev), "irq", 0);
     /* Port A and Port C pins high, Port B pins 0xbf */
-    qdev_prop_set_uint32(DEVICE(isa_dev), "port-in", MVME1604_CIO_PORT_IN);
+    qdev_prop_set_uint32(DEVICE(isa_dev), "port-in", MVMEPPC_CIO_PORT_IN);
     object_property_set_link(OBJECT(isa_dev), "scc", OBJECT(scc), &error_fatal);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
@@ -371,7 +381,7 @@ static void mvme1604_init(MachineState *machine)
     or_irq = qdev_new(TYPE_OR_IRQ);
     qdev_prop_set_uint16(or_irq, "num-lines", 3);
     qdev_realize_and_unref(or_irq, NULL, &error_fatal);
-    qdev_connect_gpio_out(or_irq, 0, isa_get_irq(NULL, MVME1604_IRQ_CIO));
+    qdev_connect_gpio_out(or_irq, 0, isa_get_irq(NULL, MVMEPPC_IRQ_CIO));
     qdev_connect_gpio_out(DEVICE(isa_dev), 0, qdev_get_gpio_in(or_irq, 0));
     sysbus_connect_irq(SYS_BUS_DEVICE(scc), 0, qdev_get_gpio_in(or_irq, 1));
     sysbus_connect_irq(SYS_BUS_DEVICE(scc), 1, qdev_get_gpio_in(or_irq, 2));
@@ -398,26 +408,26 @@ static void mvme1604_init(MachineState *machine)
      * reference guide suggests.
      */
     sysbus_connect_irq(SYS_BUS_DEVICE(pcihost), 0,
-                       qdev_get_gpio_in(i82378, MVME1604_IRQ_SCSI));
+                       qdev_get_gpio_in(i82378, MVMEPPC_IRQ_SCSI));
     sysbus_connect_irq(SYS_BUS_DEVICE(pcihost), 1,
-                       qdev_get_gpio_in(i82378, MVME1604_IRQ_VME));
+                       qdev_get_gpio_in(i82378, MVMEPPC_IRQ_VME));
     sysbus_connect_irq(SYS_BUS_DEVICE(pcihost), 2,
-                       qdev_get_gpio_in(i82378, MVME1604_IRQ_LANC));
+                       qdev_get_gpio_in(i82378, MVMEPPC_IRQ_LANC));
     sysbus_connect_irq(SYS_BUS_DEVICE(pcihost), 3,
-                       qdev_get_gpio_in(i82378, MVME1604_IRQ_VIDEO));
+                       qdev_get_gpio_in(i82378, MVMEPPC_IRQ_VIDEO));
 
     /* VME2PCI: the bridge to the VMEchip2 */
-    dev = DEVICE(pci_new(MVME1604_VME_DEVFN, "vme2pci"));
+    dev = DEVICE(pci_new(MVMEPPC_VME_DEVFN, "vme2pci"));
     pci_realize_and_unref(PCI_DEVICE(dev), pci_bus, &error_fatal);
 
     if (defaults_enabled()) {
-        dev = DEVICE(pci_create_simple(pci_bus, MVME1604_SCSI_DEVFN,
+        dev = DEVICE(pci_create_simple(pci_bus, MVMEPPC_SCSI_DEVFN,
                                        "lsi53c810"));
         lsi53c8xx_handle_legacy_cmdline(dev);
     }
 
     if (vga_interface_type != VGA_NONE) {
-        PCIDevice *vga = pci_new(MVME1604_VIDEO_DEVFN, "cirrus-vga-gd5434");
+        PCIDevice *vga = pci_new(MVMEPPC_VIDEO_DEVFN, "cirrus-vga-gd5434");
 
         pci_realize_and_unref(vga, pci_bus, &error_fatal);
     }
@@ -427,15 +437,15 @@ static void mvme1604_init(MachineState *machine)
     }
 }
 
-static void mvme1604_machine_class_init(ObjectClass *oc, const void *data)
+static void mvme1600_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "Motorola MVME1604 (MVME1600-001, PowerPC 604)";
-    mc->init = mvme1604_init;
+    mc->desc = "Motorola MVME160x board";
+    mc->init = mvmeppc_init;
     mc->max_cpus = 1;
     mc->default_ram_size = 32 * MiB;
-    mc->default_ram_id = "mvme1604.ram";
+    mc->default_ram_id = "mvmeppc.ram";
     mc->block_default_type = IF_SCSI;
     mc->default_boot_order = "c";
     mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("604");
@@ -443,16 +453,16 @@ static void mvme1604_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_nic = "tulip";
 }
 
-static const TypeInfo mvme1604_machine_info = {
-    .name = TYPE_MVME1604_MACHINE,
+static const TypeInfo mvme1600_machine_info = {
+    .name = TYPE_MVME1600_MACHINE,
     .parent = TYPE_MACHINE,
-    .instance_size = sizeof(Mvme1604MachineState),
-    .class_init = mvme1604_machine_class_init,
+    .instance_size = sizeof(MvmeppcMachineState),
+    .class_init = mvmeppc_machine_class_init,
 };
 
-static void mvme1604_machine_register_types(void)
+static void mvmeppc_machine_register_types(void)
 {
-    type_register_static(&mvme1604_machine_info);
+    type_register_static(&mvme1600_machine_info);
 }
 
-type_init(mvme1604_machine_register_types)
+type_init(mvmeppc_machine_register_types)

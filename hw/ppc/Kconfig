@@ -154,7 +154,7 @@ config BEBOX
     select CS4231A
     select PFLASH_CFI02
 
-config MVME1604
+config MVMEPPC
     bool
     default y
     depends on PPC
