@@ -4,7 +4,7 @@
 # run.sh, run.cmd and README.txt from ../GUEST, the binaries from BINDIR
 # usage: pack.sh nt31|nt40|nt351|vms15 VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds GUEST.qcow2, feprom0.bin, feprom1.bin, rtc.bin,
-#           fw/jensen-v2.2.bin and, for NT, fw/928-n9.bin; it is only read
+#           fw/jensen-v2.2.bin and, for NT, fw/9gxe-dec.bin; it is only read
 #   BINDIR  the OUT folder of the build scripts
 set -e
 [ $# -eq 4 ] || { echo "usage: $0 nt31|nt40|nt351|vms15 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
@@ -13,11 +13,11 @@ top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3
 [ -f "$here/../$g/run.sh" ] || { echo "$0: no guest $g in $here/.." >&2; exit 1; }
 fw=fw/jensen-v2.2.bin
-case $g in nt*) fw="$fw fw/928-n9.bin" ;; esac
+case $g in nt*) fw="$fw fw/9gxe-dec.bin" ;; esac
 for f in $g.qcow2 feprom0.bin feprom1.bin rtc.bin $fw; do
     [ -f "$vm/$f" ] || { echo "$0: no $vm/$f" >&2; exit 1; }
 done
-plats="macos-arm64 linux-x86_64 linux-aarch64 windows-x86_64"
+plats="macos-arm64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64 windows-arm64"
 for p in $plats; do
     [ -d "$bin/$p" ] || { echo "$0: no $bin/$p" >&2; exit 1; }
 done
@@ -25,6 +25,7 @@ out=$(cd "$(dirname "$4")" && pwd)/$(basename "$4")
 k=${g}axp-lemu
 # the macOS binaries must be signed with the Developer ID and notarized
 sh "$here/../../release/sign-mac.sh" -c "$bin/macos-arm64"
+sh "$here/../../release/sign-mac.sh" -c "$bin/macos-x86_64"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 r=$t/$k
@@ -44,8 +45,10 @@ done
 # without the S3 card (VMS) QEMU looks up the VGA BIOS by name
 case $g in vms*)
     mkdir -p "$r/bin/windows-x86_64/share"
+    mkdir -p "$r/bin/windows-arm64/share"
     cp "$top/pc-bios/vgabios-cirrus.bin" "$r/bin/share/qemu/"
     cp "$top/pc-bios/vgabios-cirrus.bin" "$r/bin/windows-x86_64/share/"
+    cp "$top/pc-bios/vgabios-cirrus.bin" "$r/bin/windows-arm64/share/"
     ;;
 esac
 

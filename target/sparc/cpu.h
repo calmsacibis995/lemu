@@ -92,6 +92,8 @@ enum {
 #define TT_TMISS    0x64
 #define TT_DMISS    0x68
 #define TT_DPROT    0x6c
+#define TT_CPU_MONDO 0x7c   /* UA2005 cpu_mondo: interrupt queue 0 */
+#define TT_DEV_MONDO 0x7d   /* UA2005 dev_mondo: interrupt queue 1 */
 #define TT_SPILL    0x80
 #define TT_FILL     0xc0
 #define TT_WOTHER   (1 << 5)
@@ -381,6 +383,98 @@ struct CPUTimer
 typedef struct CPUTimer CPUTimer;
 
 typedef struct CPUArchState CPUSPARCState;
+
+/*
+ * sun4v interrupt queues of the native hypervisor (see hv_native.c): 0 = cpu
+ * mondo, 1 = device mondo, 2 = resumable error, 3 = non-resumable error.
+ * Entries are 64 bytes; head and tail are byte offsets from the base.
+ */
+#define SPARC_HV_NQUEUES 4
+typedef struct SparcHvQueue {
+    uint64_t base;          /* real address of the queue */
+    uint32_t entries;       /* power of 2; 0 = not configured */
+    uint32_t head;
+    uint32_t tail;
+} SparcHvQueue;
+
+/*
+ * The sun4v MMU of the native hypervisor (hv_native.c).  Translation order on
+ * an access in virtual mode, as on the real UltraSPARC T1 hypervisor: the
+ * permanent mappings (context 0 only), the software TLB filled by
+ * mmu_map_addr, the TSBs configured for the context class; then a fast or a
+ * slow miss.  The machine description promises: 13 context bits, 48 VA bits,
+ * page sizes 8K/64K/4M, 2 TSBs.
+ */
+#define SPARC_HV_NPERM      8           /* mmu_map_perm_addr entries */
+#define SPARC_HV_NMAP       64          /* mmu_map_addr entries per I / D side */
+#define SPARC_HV_MAXTSB     2           /* TSBs per context class */
+#define SPARC_HV_VA_BITS    48
+#define SPARC_HV_CTX_MASK   0x1fff
+/*
+ * The page sizes of the CPU we model, UltraSPARC-T1: 8 KB, 64 KB, 4 MB and
+ * 256 MB (sun4v encodings 0, 1, 3, 5; the T1 supplement's TLB page size mux
+ * is 000 8K, 001 64K, 011 4M, 111 256M).  Solaris 11.4 maps its kernel text
+ * with a 256 MB page.
+ */
+#define SPARC_HV_PGSZ_MASK  0x2b
+#define SPARC_HV_MAP_D      1           /* "flags" of the mmu_* calls */
+#define SPARC_HV_MAP_I      2
+
+/* Status codes of the sparc_hv_mmu_* operations (= the hypervisor API's) */
+#define SPARC_HV_EOK        0
+#define SPARC_HV_ENORADDR   2
+#define SPARC_HV_EBADPGSZ   4
+#define SPARC_HV_EBADTSB    5
+#define SPARC_HV_EINVAL     6
+#define SPARC_HV_EBADALIGN  8
+#define SPARC_HV_ENOMAP     14
+#define SPARC_HV_ETOOMANY   15
+#define SPARC_HV_ENOTSUPPORTED 13
+
+typedef struct SparcHvMap {
+    uint64_t va;            /* aligned to the page size of the TTE */
+    uint64_t tte;           /* sun4v TTE, RA aligned to the page size */
+    uint32_t ctx;
+    uint8_t flags;          /* SPARC_HV_MAP_D | SPARC_HV_MAP_I; 0 = free */
+} SparcHvMap;
+
+typedef struct SparcHvTsb {
+    uint16_t idxpgsz;
+    uint16_t assoc;
+    uint32_t nentries;
+    uint32_t ctx_index;     /* 0xffffffff = context-match, 0 = context-ignore */
+    uint32_t pgszmask;
+    uint64_t base;          /* real address */
+} SparcHvTsb;
+
+typedef struct SparcHvMmu {
+    uint64_t ra_base;       /* the partition's RAM: real address range */
+    uint64_t ra_size;
+    uint64_t fault_area;    /* real address, 0 = none */
+    SparcHvMap perm[SPARC_HV_NPERM];
+    SparcHvMap map[2][SPARC_HV_NMAP];   /* [0] data side, [1] instruction side */
+    unsigned int map_next[2];           /* round-robin victim */
+    SparcHvTsb tsb[2][SPARC_HV_MAXTSB]; /* [0] context 0, [1] other contexts */
+    unsigned int ntsb[2];
+    /*
+     * A large page (> 8 KB) was resolved from a TSB since the last full TLB
+     * flush: QEMU's TLB then holds its 8 KB granules, which no m->map entry
+     * records (see hv_flush_unknown()).
+     */
+    bool big_cached;
+} SparcHvMmu;
+
+/* What a failed translation asks the machine to do (sparc_hv_mmu_fault) */
+typedef struct SparcHvFault {
+    int tt;                 /* trap type to take */
+    int64_t ft;             /* fault type for xFT; 0 = leave xFT alone */
+    uint64_t addr;          /* for xFA */
+    uint64_t ctx;           /* for xFC */
+    bool insn;              /* instruction (IFT/IFA/IFC) or data block */
+    bool flush;             /* drop the page from the QEMU TLB first */
+    bool uncached;          /* on success: TTE.CP = 0 (see hv_translate) */
+    bool big;               /* on success: a page > 8 KB that came from a TSB */
+} SparcHvFault;
 #if defined(TARGET_SPARC64)
 typedef union {
    uint64_t mmuregs[16];
@@ -446,6 +540,14 @@ struct CPUArchState {
      * packaged into the double-word with which it is stored.
      */
     uint32_t fsr_qne;                /* qne */
+    /*
+     * fp_exception_pending state: an FPop raised an enabled IEEE 754
+     * exception.  fq already holds it; the next floating-point
+     * instruction takes the fp_exception trap.
+     */
+    uint32_t fp_pending;
+    /* The fp_exception being raised is that deferred trap. */
+    uint32_t fp_deferred_trap;
     union {
         uint64_t d;
         struct {
@@ -505,6 +607,37 @@ struct CPUArchState {
     uint32_t mmubpctrv, mmubpctrc, mmubpctrs;
     uint64_t mmubpaction;
     uint64_t mmubpregs[4];
+    /*
+     * SuperSPARC store buffer diagnostic registers (CPU_FEATURE_SBUF_DIAG):
+     * the eight tags (ASI 0x30) and data doublewords (ASI 0x31) and the
+     * control register (ASI 0x32). Only kept for the guest to read back;
+     * QEMU has no store buffer behind them.
+     */
+    uint64_t sbuf_tag[8];
+    uint64_t sbuf_data[8];
+    uint32_t sbuf_ctrl;
+    /*
+     * SuperSPARC (TMS390Z50) cache tag and data RAMs as the diagnostic
+     * ASIs 0x0c-0x0f see them (CPU_FEATURE_CACHE_DIAG): the I-cache has 5
+     * ways of 64 sets with 64-byte lines, the D-cache 4 ways of 128 sets
+     * with 32-byte lines; each line has a set tag and a physical tag.
+     * Indexed [way][set] (and [doubleword]). Only kept for the guest to
+     * read back; QEMU doesn't cache through them.
+     */
+#define SPARC_ICACHE_WAYS   5
+#define SPARC_ICACHE_SETS   64
+#define SPARC_ICACHE_DWORDS 8
+#define SPARC_DCACHE_WAYS   4
+#define SPARC_DCACHE_SETS   128
+#define SPARC_DCACHE_DWORDS 4
+    uint64_t icache_stag[SPARC_ICACHE_WAYS * SPARC_ICACHE_SETS];
+    uint64_t icache_ptag[SPARC_ICACHE_WAYS * SPARC_ICACHE_SETS];
+    uint64_t icache_data[SPARC_ICACHE_WAYS * SPARC_ICACHE_SETS *
+                         SPARC_ICACHE_DWORDS];
+    uint64_t dcache_stag[SPARC_DCACHE_WAYS * SPARC_DCACHE_SETS];
+    uint64_t dcache_ptag[SPARC_DCACHE_WAYS * SPARC_DCACHE_SETS];
+    uint64_t dcache_data[SPARC_DCACHE_WAYS * SPARC_DCACHE_SETS *
+                         SPARC_DCACHE_DWORDS];
     uint64_t prom_addr;
     /*
      * The TLB holds an entry that sparc_cpu_tlb_fill made for a failed
@@ -512,6 +645,18 @@ struct CPUArchState {
      * overridden. A change of MMU_NF flushes the TLB only while this is set.
      */
     bool mmu_nf_entries;
+    /*
+     * The translation of the page the CPU was executing from when it last
+     * changed the context register, made in the old context: instruction
+     * fetches that go on in that page with traps disabled use it if the
+     * new context doesn't map the page (see sparc_cpu_tlb_fill).
+     */
+    bool ifetch_hold_valid;
+    int ifetch_hold_mmu_idx;
+    target_ulong ifetch_hold_vaddr;
+    uint64_t ifetch_hold_paddr;
+    int ifetch_hold_prot;
+    uint8_t ifetch_hold_lg_page_size;
     /* Halt in the idle loop of SunOS 4.1.4, see sunos_idle.c */
     bool sunos_idle;
     int64_t sunos_idle_since;   /* when the loop first found no work */
@@ -558,11 +703,57 @@ struct CPUArchState {
     /* Interrupt vector registers */
     uint64_t ivec_status;
     uint64_t ivec_data[3];
+#if !defined(CONFIG_USER_ONLY)
+    /* Halt in the idle loop of a sun4u guest, see sparc64_idle.c */
+    bool idle_halt;
+    int64_t idle_halt_since;    /* when the loop first found no work */
+    int64_t idle_halt_last;     /* when the loop last found no work */
+    bool idle_halted;           /* halted there (SPARC64_IDLE_NO_POLL) */
+#endif
+/* What helper_sparc64_idle() is told about the kernel (sparc64_idle.c) */
+#define SPARC64_IDLE_TL1        1   /* it runs its idle loop at TL 1 */
+#define SPARC64_IDLE_NO_POLL    2   /* its loop has polled before the call */
     uint32_t softint;
 #define SOFTINT_TIMER   1
 #define SOFTINT_STIMER  (1 << 16)
 #define SOFTINT_INTRMASK (0xFFFE)
 #define SOFTINT_REG_MASK (SOFTINT_STIMER|SOFTINT_INTRMASK|SOFTINT_TIMER)
+
+    /*
+     * Native sun4v hypervisor (the "sun4v-ldom" machine).  The CPU runs in
+     * guest-only mode and QEMU itself is the hypervisor: a privileged Tcc
+     * >= 0x80 (trap types 0x180..0x1ff) is handed to hv_hcall instead of
+     * being taken (see hv_native.c).  hv_rtba is the "real trap base" of the
+     * sun4v API (cpu_set_rtba), used for the traps that are taken with the
+     * MMU off (reset-class traps and the guest watchdog).  Kept here, after
+     * end_reset_fields, so it survives cpu_reset(); not migrated (yet).
+     */
+    bool hv_native;
+    /*
+     * 1 while the translated code executes an atomic (ldstub, swap, casa,
+     * casxa): the MMU fill cannot otherwise tell it from a plain store, and
+     * an atomic on a non-cacheable page is a data_access_exception.  Set and
+     * cleared by the translated code, cleared when a trap is taken.
+     */
+    uint32_t hv_atomic;
+    uint64_t hv_rtba;
+    SparcHvQueue hv_queue[SPARC_HV_NQUEUES];
+    SparcHvMmu hv_mmu;
+    void (*hv_hcall)(void *opaque, CPUSPARCState *env, unsigned int sw_trap);
+    /*
+     * Called (BQL held) after the guest wrote the head of interrupt queue
+     * @q: entries were freed, so a source that found the queue full can be
+     * retried.  Optional.
+     */
+    void (*hv_queue_freed)(void *opaque, CPUSPARCState *env, unsigned int q);
+    void *hv_opaque;
+    /*
+     * Real pages outside the partition's RAM that the machine backs (the
+     * window ldc_mapin hands out): called with the 8 KB aligned real
+     * address of an access, returns the CPU permissions of the page there
+     * (bit 0 read, bit 1 write) or 0 when nothing is mapped.  Optional.
+     */
+    unsigned int (*hv_ra_extra)(void *opaque, uint64_t ra);
 #endif
     sparc_def_t def;
 
@@ -607,6 +798,56 @@ hwaddr sparc_cpu_get_phys_addr_debug(CPUState *cpu, vaddr addr);
 
 const char *sparc_exception_name(int excp);
 void sparc_cpu_do_interrupt(CPUState *cpu);
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+/* hv_native.c: native sun4v hypervisor, guest-only CPU mode */
+#define SPARC_HV_MAXPTL 2   /* max privileged trap level seen by the guest */
+#define SPARC_HV_MAXPGL 2   /* max privileged global level */
+bool sparc_hv_native_do_interrupt(CPUState *cs);
+void sparc_hv_native_reset(CPUSPARCState *env, uint64_t ra_base,
+                           uint64_t ram_size, int reset_tt);
+void sparc_hv_native_start(CPUSPARCState *env, uint64_t ra_base,
+                           uint64_t ram_size, uint64_t pc, uint64_t rtba,
+                           uint64_t arg);
+void sparc_hv_native_stop(CPUSPARCState *env, uint64_t ra_base,
+                          uint64_t ram_size);
+/* queues: all of these need the BQL, as cpu_check_irqs() does */
+void sparc_hv_queue_config(CPUSPARCState *env, unsigned int q, uint64_t base,
+                           uint32_t entries);
+bool sparc_hv_queue_push(CPUSPARCState *env, unsigned int q,
+                         const uint64_t report[8]);
+uint64_t sparc_hv_queue_reg_read(CPUSPARCState *env, uint64_t addr, bool *ok);
+bool sparc_hv_queue_reg_write(CPUSPARCState *env, uint64_t addr, uint64_t val);
+void sparc_hv_queue_head_written(CPUSPARCState *env, uint64_t addr);
+int sparc_hv_pending_mondo(CPUSPARCState *env);
+bool sparc_hv_irq_pending(CPUSPARCState *env);
+
+/* MMU (hv_native.c).  The sparc_hv_mmu_* operations return SPARC_HV_E*. */
+bool sparc_hv_mmu_translate(CPUSPARCState *env, vaddr va, MMUAccessType type,
+                            int mmu_idx, hwaddr *pa, int *prot, bool *bswap,
+                            SparcHvFault *f);
+/* writes the fault area (false: none configured => the guest gets a watchdog) */
+bool sparc_hv_mmu_nofault_load(CPUSPARCState *env, vaddr va, unsigned size,
+                               bool secondary, bool little, uint64_t *val,
+                               SparcHvFault *f);
+bool sparc_hv_mmu_fault(CPUSPARCState *env, const SparcHvFault *f);
+void sparc_hv_note_invalid_asi(CPUSPARCState *env, uint64_t addr);
+void sparc_hv_mmu_note_dfault(CPUSPARCState *env, uint64_t addr, int mmu_idx);
+int sparc_hv_mmu_set_tsbs(CPUSPARCState *env, int cls, uint64_t n, uint64_t ptr);
+int sparc_hv_mmu_get_tsbs(CPUSPARCState *env, int cls, uint64_t max,
+                          uint64_t ptr, uint64_t *n);
+int sparc_hv_mmu_map_addr(CPUSPARCState *env, uint64_t va, uint64_t ctx,
+                          uint64_t tte, uint64_t flags);
+int sparc_hv_mmu_unmap_addr(CPUSPARCState *env, uint64_t va, uint64_t ctx,
+                            uint64_t flags);
+int sparc_hv_mmu_demap_ctx(CPUSPARCState *env, uint64_t ctx, uint64_t flags);
+int sparc_hv_mmu_demap_all(CPUSPARCState *env, uint64_t flags);
+int sparc_hv_mmu_map_perm(CPUSPARCState *env, uint64_t va, uint64_t ctx,
+                          uint64_t tte, uint64_t flags);
+int sparc_hv_mmu_unmap_perm(CPUSPARCState *env, uint64_t va, uint64_t ctx,
+                            uint64_t flags);
+int sparc_hv_mmu_fault_area_conf(CPUSPARCState *env, uint64_t ra, uint64_t *old);
+int sparc_hv_mmu_enable(CPUSPARCState *env, uint64_t enable, uint64_t target);
+#endif
 int sparc_cpu_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);
 int sparc_cpu_gdb_write_register(CPUState *cpu, uint8_t *buf, int reg);
 void sparc_cpu_register_gdb_regs(CPUState *cs);
@@ -626,6 +867,7 @@ target_ulong mmu_probe(CPUSPARCState *env, target_ulong address, int mmulev);
 void dump_mmu(CPUSPARCState *env);
 
 #if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+void sparc_hold_ifetch_page(CPUSPARCState *env);
 int sparc_cpu_memory_rw_debug(CPUState *cpu, vaddr addr,
                               uint8_t *buf, size_t len, bool is_write);
 #endif
@@ -768,6 +1010,7 @@ trap_state* cpu_tsptr(CPUSPARCState* env);
 #define TB_FLAG_SUPER        (1 << 6)
 #define TB_FLAG_HYPER        (1 << 7)
 #define TB_FLAG_FSR_QNE      (1 << 8)
+#define TB_FLAG_FP_PENDING   (1 << 9)
 #define TB_FLAG_ASI_SHIFT    24
 
 static inline bool tb_fpu_enabled(int tb_flags)

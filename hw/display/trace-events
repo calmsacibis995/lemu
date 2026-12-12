@@ -296,3 +296,6 @@ s3_vga_crtc_write(uint8_t idx, uint8_t val) "cr%02x = %02x"
 s3_vga_cursor_pixel(uint32_t offset, uint32_t value, uint16_t x, uint16_t y) "cursor-image off=%u val=%08x (%u,%u)"
 s3_vga_bpp(uint8_t cr50, uint8_t cr67, uint8_t cr3a, uint16_t advfunc, int depth, int native) "cr50=%02x cr67=%02x cr3a=%02x advfunc=%04x depth=%d native=%d"
 s3_vga_planar(uint16_t unit, uint16_t x, uint16_t y, uint16_t maj, uint16_t min, uint16_t cmd, uint16_t fmix, uint16_t bmix) "unit=%04x at (%u,%u) maj=%u min=%u cmd=%04x fmix=%04x bmix=%04x"
+
+# nubus-lemufb.c
+nubus_lemufb_call(int op, int code, uint32_t pb, uint32_t trap, int result) "op %d csCode %d pb 0x%08x ioTrap 0x%04x result %d"

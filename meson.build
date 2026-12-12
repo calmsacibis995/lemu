@@ -1762,6 +1762,12 @@ if get_option('aaruformat').enabled() or (get_option('aaruformat').auto() and ha
       'AARU_SYSTEM_ZSTD': zstd.found(),
       'CMAKE_POSITION_INDEPENDENT_CODE': true,
     })
+    if host_os == 'darwin'
+      # it takes the Mac's CPU from uname -m: name the one we build for
+      aaruformat_cmake_opts.add_cmake_defines({
+        'AARU_MACOS_TARGET_ARCH': host_machine.cpu_family() == 'x86_64' ? 'x86_64' : 'arm64',
+      })
+    endif
     aaruformat_cmake_opts.set_override_option('werror', 'false')
     aaruformat_cmake_opts.set_override_option('warning_level', '0')
     aaruformat_cmake_opts.set_install(false)
@@ -3254,15 +3260,15 @@ endif
 if host_os == 'windows'
   mingw_has_setjmp_longjmp = cc.links('''
     #include <setjmp.h>
+    #include <stddef.h>
     int main(void) {
       /*
-       * These functions are not available in setjmp header, but may be
+       * __mingw_longjmp is not always declared in setjmp header, but may be
        * available at link time, from libmingwex.a.
        */
-      extern int __mingw_setjmp(jmp_buf);
       extern void __attribute__((noreturn)) __mingw_longjmp(jmp_buf, int);
       jmp_buf env;
-      __mingw_setjmp(env);
+      _setjmpex(env, NULL);
       __mingw_longjmp(env, 0);
     }
   ''', name: 'mingw setjmp and longjmp')
@@ -3921,10 +3927,8 @@ endif
 common_ss.add(files('cpu-common.c'))
 user_ss.add(files('cpu-target.c'))
 system_ss.add(files('cpu-target.c'))
-if host_os != 'windows'
-  # every system emulator is also the MCP bridge: qemu-system-* -mcp-bridge
-  system_ss.add(files('tools/lemu-mcp/lemu-mcp.c'))
-endif
+# every system emulator is also the MCP bridge: qemu-system-* -mcp-bridge
+system_ss.add(files('tools/lemu-mcp/lemu-mcp.c'))
 
 # Work around a gcc bug/misfeature wherein constant propagation looks
 # through an alias:
@@ -4702,9 +4706,7 @@ if have_tools
     subdir('tools/qemu-vnc')
   endif
 
-  if host_os != 'windows'
-    subdir('tools/lemu-mcp')
-  endif
+  subdir('tools/lemu-mcp')
 endif
 
 # vmnet without sudo: a setuid root helper, see lemu-vmnet.c. Plain C,

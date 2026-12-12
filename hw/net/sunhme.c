@@ -67,6 +67,7 @@
 #define HME_ERX_REG_SIZE               0x2000
 
 #define HME_ERXI_CFG                   0x0
+#define HME_ERX_CFG_DMAENABLE          0x1
 #define HME_ERX_CFG_RINGSIZE           0x600
 #define HME_ERX_CFG_RINGSIZE_SHIFT     9
 #define HME_ERX_CFG_BYTEOFFSET         0x38
@@ -113,8 +114,13 @@
 #define HME_MIF_FO_DATA                0xffff
 
 #define HME_MIFI_CFG                   0x10
+#define HME_MIF_CFG_POLL               0x2
+#define HME_MIF_CFG_PRADDR             0xf8
+#define HME_MIF_CFG_PRADDR_SHIFT       3
 #define HME_MIF_CFG_MDI0               0x100
 #define HME_MIF_CFG_MDI1               0x200
+#define HME_MIF_CFG_PADDR              0x7c00
+#define HME_MIF_CFG_PADDR_SHIFT        10
 
 #define HME_MIFI_IMASK                 0x14
 
@@ -181,14 +187,33 @@ static const Property sunhme_properties[] = {
     DEFINE_NIC_PROPERTIES(SunHMEState, conf),
 };
 
+static void sunhme_update_irq(SunHMEState *s);
+
+/*
+ * The guest resets the transmitter and the receiver (Linux when it takes
+ * the interface down and frees its interrupt, and before it sets the rings
+ * up). The reset engine's interrupt status goes, and the receiver puts no
+ * more frames into the ring until the guest enables its DMA again: a frame
+ * that arrived after the reset went into the ring the guest had released
+ * and raised an interrupt nobody handled.
+ */
 static void sunhme_reset_tx(SunHMEState *s)
 {
+    s->sebregs[HME_SEBI_STAT >> 2] &= ~(HME_SEB_STAT_HOSTTOTX |
+                                        HME_SEB_STAT_TXALL);
+    sunhme_update_irq(s);
+
     /* Indicate TX reset complete */
     s->sebregs[HME_SEBI_RESET] &= ~HME_SEB_RESET_ETX;
 }
 
 static void sunhme_reset_rx(SunHMEState *s)
 {
+    s->erxregs[HME_ERXI_CFG >> 2] &= ~HME_ERX_CFG_DMAENABLE;
+    s->sebregs[HME_SEBI_STAT >> 2] &= ~(HME_SEB_STAT_RXTOHOST |
+                                        HME_SEB_STAT_NORXD);
+    sunhme_update_irq(s);
+
     /* Indicate RX reset complete */
     s->sebregs[HME_SEBI_RESET] &= ~HME_SEB_RESET_ERX;
 }
@@ -510,11 +535,26 @@ static uint64_t sunhme_mif_read(void *opaque, hwaddr addr,
 {
     SunHMEState *s = SUNHME(opaque);
     uint64_t val;
+    uint32_t cfg;
+    uint8_t reg;
 
     val = s->mifregs[addr >> 2];
 
     switch (addr) {
     case HME_MIFI_STAT:
+        /*
+         * While the MIF polls a PHY register, the upper half holds the
+         * register's last value. Solaris 7's hme reads the link state
+         * there; with 0 it took the link for down and reset the PHY
+         * ("Using Internal Transceiver", "Link Up") every few seconds.
+         */
+        cfg = s->mifregs[HME_MIFI_CFG >> 2];
+        if ((cfg & HME_MIF_CFG_POLL) &&
+            ((cfg & HME_MIF_CFG_PADDR) >> HME_MIF_CFG_PADDR_SHIFT) ==
+            HME_PHYAD_INTERNAL) {
+            reg = (cfg & HME_MIF_CFG_PRADDR) >> HME_MIF_CFG_PRADDR_SHIFT;
+            val = (val & 0xffff) | ((uint32_t)s->miiregs[reg] << 16);
+        }
         /* Autoclear MIF interrupt status */
         s->mifregs[HME_MIFI_STAT >> 2] = 0;
         sunhme_update_irq(s);
@@ -728,6 +768,12 @@ static ssize_t sunhme_receive(NetClientState *nc, const uint8_t *buf,
     /* Do nothing if MAC RX disabled */
     if (!(s->macregs[HME_MACI_RXCFG >> 2] & HME_MAC_RXCFG_ENABLE)) {
         return 0;
+    }
+
+    /* Drop the frame while the receiver's DMA is off (after a reset) */
+    if (!(s->erxregs[HME_ERXI_CFG >> 2] & HME_ERX_CFG_DMAENABLE)) {
+        trace_sunhme_rx_filter_reject();
+        return -1;
     }
 
     trace_sunhme_rx_filter_destmac(buf[0], buf[1], buf[2],

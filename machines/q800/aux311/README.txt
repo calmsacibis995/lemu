@@ -1,7 +1,9 @@
 A/UX 3.1.1 on QEMU's Quadra 800 (68040, 128 MB, 1152x870 with 256 colours, SCSI disk, SONIC Ethernet)
 
-Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
+Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The Quadra starts from its ROM (Quadra800.rom, Apple's), the Mac OS partition starts A/UX, and within a minute the A/UX Finder comes up, logged in as root.
+Portrait screen: ./run-portrait.sh or run-portrait.cmd starts the same A/UX on the Apple Portrait Display, an upright gray monitor, 640x870 with 256 grays. It keeps its own PRAM, pram-portrait.img. Monitors in Control Panels sets Black & White, 4, 16 or 256 grays. Windows placed on the wide screen may open past the right edge: drag them in by the title bar.
+Big screen: ./run-hires.sh or run-hires.cmd starts the same A/UX on LEMU's own NuBus video card, 1600x1200 with millions of colours, as the only screen. AUX_W and AUX_H set another size, e.g. AUX_W=1920 AUX_H=1080 ./run-hires.sh (the width a multiple of 8). It keeps its own PRAM, pram-hires.img. Monitors in Control Panels sets the depth; a change takes effect after Special > Logout.
 Shells: CommandShell in the Apple menu, telnet localhost 31123, or rsh port 31514 on this host. Log in as root, no password; at TERM = (vt100) press Return. Both ports listen on this computer only.
 Installed in /usr/local/bin: gcc 2.8.1 (gcc, g++; gcc 2.7.2 is gcc272), GNU make 3.79 (gmake), bash, vim 5.8, MicroEMACS 4.00 (me), joe, pico, pine, wget, curl, ncftp 3.2.6, screen and top. The X11 programs are in /usr/bin/X11. /opt/jagubox and /opt/nleymann hold archives of more A/UX software.
 X11: start MacX, an X server that runs as a Mac program, from the Apple menu, and answer OK when it asks about memory. Then in a shell: DISPLAY=127.0.0.1:0; export DISPLAY; /usr/bin/X11/xterm &
@@ -14,5 +16,5 @@ Network is QEMU user mode NAT on 192.168.1.0/24: A/UX is 192.168.1.2 (hostname a
 Shut down with Special > Shut Down in the Finder, or /etc/shutdown -y -g0 -i0 now as root. When the screen says "You may now switch off your Macintosh safely", close the window or type quit in the terminal: QEMU does not exit by itself.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
-AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard, mouse and serial ports of the running VM. See MCP.md in the QEMU source.
+AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard, mouse and serial ports of the running VM. See MCP.md in the QEMU source.
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see bin/COPYING). qemu-system-m68k --version names the commit.

@@ -16,6 +16,7 @@ slow_qtests = {
   'pxe-test': 610,
   'prom-env-test': 360,
   'boot-serial-test': 360,
+  'sun4u-idle-test': 240,
   'qos-test': 120,
   'vmgenid-test': 610,
 }
@@ -91,6 +92,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_PVPANIC_ISA') ? ['pvpanic-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_PVPANIC_PCI') ? ['pvpanic-pci-test'] : []) +          \
   (config_all_devices.has_key('CONFIG_HDA') ? ['intel-hda-test'] : []) +                    \
+  (config_all_devices.has_key('CONFIG_GUS') ? ['gus-test'] : []) +                          \
   (config_all_devices.has_key('CONFIG_I82801B11') ? ['i82801b11-test'] : []) +             \
   (config_all_devices.has_key('CONFIG_IOH3420') ? ['ioh3420-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_LPC_ICH9') ? ['lpc-ich9-test'] : []) +              \
@@ -224,6 +226,7 @@ qtests_loongarch64 = qtests_filter + \
 
 qtests_m68k = ['boot-serial-test'] + \
   (config_all_devices.has_key('CONFIG_NEXTCUBE') ? ['next-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_Q800') ? ['q800-swim-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \
@@ -277,14 +280,28 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
                 'sun4m-solaris-smp-idle-test',
                 'sun4m-fsr-rd-test',
                 'sun4m-cs4231-test',
-                'sun4m-esp-test'] + \
+                'sun4m-esp-test',
+                'sun4m-mmu-ctx-ifetch-test',
+                'sun4m-boot-mode-ifetch-test',
+                'sun4m-bus-error-trap-test',
+                'sun4m-fp-deferred-trap-test',
+                'sun4m-onboard-sbus-test',
+                'sun4m-ledma-test',
+                'sun4m-dbri-test',
+                'sun4m-nvram-test',
+                'sun4m-escc-break-test',
+                'sun4m-ecc-test',
+                'sun4m-viking-diag-test',
+                'sun4m-slavio-timer-test'] + \
   qtests_filter
 
 qtests_sparc64 = \
   (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-test'] : []) +            \
   qtests_filter + \
   ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test',
-   'sun4u-idprom-test', 'sun4u-softint-test']
+   'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
+   'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
+   'sun4u-migration-test'] +   (host_os != 'windows' ? ['sun4u-sunhme-reset-test'] : [])
 
 qtests_npcm7xx = \
   ['npcm7xx_adc-test',
