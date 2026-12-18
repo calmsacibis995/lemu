@@ -85,15 +85,28 @@ static int get_physical_address(CPUSPARCState *env, CPUTLBEntryFull *full,
     is_user = mmu_idx == MMU_USER_IDX;
 
     if (mmu_idx == MMU_PHYS_IDX) {
+        /*
+         * In boot mode a fetch and a load from one address go to different
+         * places, the PROM and the bus, but share a TLB entry here. With
+         * buserr-trap, where a load from nothing traps, keep them apart: a
+         * fetch's entry serves fetches only and a load's or store's data
+         * only. Otherwise a load from the page of the trap table finds the
+         * PROM there instead of a time-out, and a fetch after a load from
+         * that page runs whatever the bus returned.
+         */
+        bool split = (env->def.features & CPU_FEATURE_BUSERR_TRAP) &&
+                     (env->mmuregs[0] & env->def.mmu_bm);
+
         full->lg_page_size = TARGET_PAGE_BITS;
         /* Boot mode: instruction fetches are taken from PROM */
         if (rw == 2 && (env->mmuregs[0] & env->def.mmu_bm)) {
             full->phys_addr = env->prom_addr | (address & 0x7ffffULL);
-            full->prot = PAGE_READ | PAGE_EXEC;
+            full->prot = split ? PAGE_EXEC : PAGE_READ | PAGE_EXEC;
             return 0;
         }
         full->phys_addr = address;
-        full->prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
+        full->prot = split ? PAGE_READ | PAGE_WRITE
+                           : PAGE_READ | PAGE_WRITE | PAGE_EXEC;
         return 0;
     }
 
@@ -256,14 +269,6 @@ bool sparc_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
     target_ulong vaddr;
     int error_code = 0, access_index;
 
-    /*
-     * TODO: If we ever need tlb_vaddr_to_host for this target,
-     * then we must figure out how to manipulate FSR and FAR
-     * when both MMU_NF and probe are set.  In the meantime,
-     * do not support this use case.
-     */
-    assert(!probe);
-
     address &= TARGET_PAGE_MASK;
     error_code = get_physical_address(env, &full, &access_index,
                                       address, access_type, mmu_idx);
@@ -275,6 +280,17 @@ bool sparc_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                       address, full.phys_addr, vaddr);
         tlb_set_page_full(cs, mmu_idx, vaddr, &full);
         return true;
+    }
+
+    /*
+     * A probe (the idle helpers read kernel variables with
+     * probe_access_flags) finds no mapping: say so, without a trap, a
+     * change to the fault status and address registers, or a no-fault
+     * mapping. It only comes here when the page is not in the TLB, as
+     * after the kernel flushed it.
+     */
+    if (probe) {
+        return false;
     }
 
     /*
