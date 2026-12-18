@@ -24,7 +24,9 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/datadir.h"
 #include "qemu/units.h"
+#include "hw/core/loader.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_ids.h"
 #include "hw/core/qdev-properties.h"
@@ -2577,6 +2579,35 @@ static bool s3_cursor_state(VGACommonState *vga, QemuCursorState *cs)
     return true;
 }
 
+/*
+ * The video BIOS is optional.  Clear a missing ROM before the PCI layer
+ * tries to load it, so an absent vgabios-s3.bin is not a fatal error.
+ */
+static void s3_trio_skip_missing_vgabios(PCIDevice *dev)
+{
+    PCIDeviceClass *pc = PCI_DEVICE_GET_CLASS(dev);
+    const char *romfile = dev->romfile ? dev->romfile : pc->romfile;
+    g_autofree char *path = NULL;
+
+    if (!romfile || !*romfile) {
+        return;
+    }
+
+    path = qemu_find_file(QEMU_FILE_TYPE_BIOS, romfile);
+    if (!path) {
+        path = g_strdup(romfile);
+    }
+    if (get_image_size(path, NULL) < 0) {
+        if (dev->romfile) {
+            /* An explicit ROM must not fall back to the class default. */
+            g_free(dev->romfile);
+            dev->romfile = g_strdup("");
+        } else {
+            pc->romfile = NULL;
+        }
+    }
+}
+
 static void s3_trio_realize(PCIDevice *dev, Error **errp)
 
 {
@@ -2585,6 +2616,8 @@ static void s3_trio_realize(PCIDevice *dev, Error **errp)
     const MemoryRegionPortio *vga_ports, *vbe_ports;
     MemoryRegion* vga_io_memory;
     I2CBus *i2cbus;
+
+    s3_trio_skip_missing_vgabios(dev);
 
     if (s->vga.vram_size_mb == 0) {
         s->vga.vram_size_mb = 8;
@@ -2640,7 +2673,7 @@ static void s3_trio_class_init(ObjectClass *klass, const void *data)
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
 
     k->realize = s3_trio_realize;
-    //k->romfile = "vgabios-s3.bin";
+    k->romfile = "vgabios-s3.bin";
     k->vendor_id = PCI_VENDOR_ID_S3;
     k->device_id = PCI_DEVICE_ID_S3_TRIO;
     k->class_id = PCI_CLASS_DISPLAY_VGA;
