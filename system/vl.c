@@ -1008,7 +1008,7 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
     [VGA_S3] = {
         .opt_name = "s3",
         .name = "S3 Vision864 VGA",
-        .class_names = { "s3-trio" },
+        .class_names = { "s3-v864", "s3-trio" },
     },
     [VGA_VMWARE] = {
         .opt_name = "vmware",

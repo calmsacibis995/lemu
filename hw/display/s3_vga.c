@@ -45,6 +45,7 @@
 #include "system/memory.h"
 
 #define TYPE_S3_TRIO "s3-trio"
+#define TYPE_S3_V864 "s3-v864"
 
 enum {
     REG_DISP_STAT      = 0x00,
@@ -142,18 +143,12 @@ enum {
     PIX_CNTL_MIXSEL_TRANS   = 0x00C0,
 };
 
-typedef enum {
-    S3_MODEL_TRIO,
-    S3_MODEL_VISION864,
-} S3Model;
-
 typedef struct S3TrioState {
     PCIDevice dev;
     VGACommonState vga;
     MemoryRegion mmio_window;
     MemoryRegion linear_fb;
     bool lfb_mapped;
-    uint8_t model;
     uint16_t maj_axis, min_axis;
     PortioList portio;
     bool crtc_seq_shared;
@@ -228,7 +223,12 @@ typedef struct S3TrioState {
     uint8_t unlock_control_registers_2;
 } S3TrioState;
 
-OBJECT_DECLARE_SIMPLE_TYPE(S3TrioState, S3_TRIO)
+typedef struct S3TrioClass {
+    PCIDeviceClass parent_class;
+    bool vision864;
+} S3TrioClass;
+
+OBJECT_DECLARE_TYPE(S3TrioState, S3TrioClass, S3_TRIO)
 
 /* FIXME: remove forward declarations */
 static uint32_t get_color_from_mix(S3TrioState *s, uint16_t mix);
@@ -1714,6 +1714,7 @@ static const MemoryRegionOps s3_mmio_window_ops = {
 static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
 {
     S3TrioState *s = opaque;
+    S3TrioClass *sc = S3_TRIO_GET_CLASS(s);
     uint32_t val;
 
     if (vga_ioport_invalid(&s->vga, addr)) {
@@ -1730,10 +1731,10 @@ static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
             val = 0x88;
             break;
         case 0x2e:
-            val = s->model == S3_MODEL_VISION864 ? 0xc1 : 0x10;
+            val = sc->vision864 ? 0xc1 : 0x10;
             break;
         case 0x30:
-            val = s->model == S3_MODEL_VISION864 ? 0xc1 : 0xe0;
+            val = sc->vision864 ? 0xc1 : 0xe0;
             break;
         case 0x36:
         {
@@ -2280,8 +2281,6 @@ static VMStateDescription vmstate_s3_trio = {
 
 static const Property s3_trio_properties[] = {
     DEFINE_PROP_UINT32("vram_size_mb", S3TrioState, vga.vram_size_mb, 0),
-    /* 0 = Trio (default), 1 = Vision864 */
-    DEFINE_PROP_UINT8("model", S3TrioState, model, S3_MODEL_TRIO),
 };
 
 static void s3_trio_reset(DeviceState *d)
@@ -2304,7 +2303,7 @@ static void s3_trio_reset(DeviceState *d)
     s->last_cursor_addr = 0;
     s->last_cursor_hash = 0;
 
-    s->crtc_seq_shared = s->model == S3_MODEL_VISION864;
+    s->crtc_seq_shared = S3_TRIO_GET_CLASS(s)->vision864;
 
     /*
      * No video BIOS sets the adapter type, and the 40p firmware drives
@@ -2587,23 +2586,10 @@ static void s3_trio_realize(PCIDevice *dev, Error **errp)
     MemoryRegion* vga_io_memory;
     I2CBus *i2cbus;
 
-    switch (s->model) {
-    case S3_MODEL_TRIO:
-        if (s->vga.vram_size_mb == 0) {
-            s->vga.vram_size_mb = 8;
-        }
-        break;
-    case S3_MODEL_VISION864:
-        if (s->vga.vram_size_mb == 0) {
-            s->vga.vram_size_mb = 8;
-        }
-        pci_config_set_device_id(dev->config, PCI_DEVICE_ID_S3_VISION864);
-        break;
-    default:
-        error_setg(errp, "model must be 0 (Trio) or 1 (Vision864)");
-        return;
+    if (s->vga.vram_size_mb == 0) {
+        s->vga.vram_size_mb = 8;
     }
-    s->crtc_seq_shared = s->model == S3_MODEL_VISION864;
+    s->crtc_seq_shared = S3_TRIO_GET_CLASS(s)->vision864;
 
     /* setup VGA */
     if (!vga_common_init(&s->vga, OBJECT(dev), errp)) {
@@ -2665,11 +2651,23 @@ static void s3_trio_class_init(ObjectClass *klass, const void *data)
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
 }
 
+static void s3_v864_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+    S3TrioClass *sc = S3_TRIO_CLASS(klass);
+
+    k->device_id = PCI_DEVICE_ID_S3_VISION864;
+    dc->desc = "S3 Vision864 VGA";
+    sc->vision864 = true;
+}
+
 static const TypeInfo s3_trio_info = {
-    .name          = "s3-trio",
+    .name          = TYPE_S3_TRIO,
     .parent        = TYPE_PCI_DEVICE,
     .instance_size = sizeof(S3TrioState),
     .instance_init = s3_trio_init,
+    .class_size    = sizeof(S3TrioClass),
     .class_init    = s3_trio_class_init,
     .interfaces = (const InterfaceInfo[]) {
         { INTERFACE_CONVENTIONAL_PCI_DEVICE },
@@ -2677,9 +2675,16 @@ static const TypeInfo s3_trio_info = {
     },
 };
 
+static const TypeInfo s3_v864_info = {
+    .name          = TYPE_S3_V864,
+    .parent        = TYPE_S3_TRIO,
+    .class_init    = s3_v864_class_init,
+};
+
 static void s3_register_types(void)
 {
     type_register_static(&s3_trio_info);
+    type_register_static(&s3_v864_info);
 }
 
 type_init(s3_register_types)
