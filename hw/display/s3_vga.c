@@ -166,6 +166,7 @@ typedef struct S3TrioState {
     uint32_t mclk;
 
     bool mmio_window_mapped;
+    bool mmio_window_was_mapped; /* actual mapping before a state load */
 
     uint16_t disp_stat; /* 02e8 */
     uint16_t h_disp; /* 06e8 */
@@ -234,12 +235,13 @@ static uint32_t get_color_from_mix(S3TrioState *s, uint16_t mix);
 static uint32_t get_current_destination_bitmap(S3TrioState *s);
 static uint32_t s3_mix_op(unsigned op, uint32_t src, uint32_t dst,
                           uint32_t mask);
-static uint32_t s3_pixel_data_mix(S3TrioState *s, uint32_t cpu);
+static uint32_t s3_pixel_data_mix(S3TrioState *s, uint32_t cpu,
+                                  uint32_t *src_out);
 static void s3_pixel_data_write(S3TrioState *s, unsigned offset, uint64_t val,
                                 unsigned size);
 static void s3_pixel_data_write32(S3TrioState *s, uint32_t ext);
-static uint32_t raster_op(S3TrioState *s, uint16_t mix);
-static uint32_t get_color(S3TrioState *s);
+static uint32_t raster_op(S3TrioState *s, uint16_t mix, uint32_t *src_out);
+static uint32_t get_color(S3TrioState *s, uint32_t *src_out);
 static bool s3_cursor_enabled(S3TrioState *s);
 static uint32_t s3_cursor_addr(S3TrioState *s);
 static int s3_pixel_bytes(S3TrioState *s);
@@ -397,6 +399,19 @@ static uint32_t s3_pixel_mask(S3TrioState *s)
     }
 }
 
+/* Colour compare tests the source operand, before the ROP is applied. */
+static bool s3_color_compare_reject(S3TrioState *s, uint32_t src)
+{
+    uint32_t cmp;
+
+    if (!(s->color_compare & 0x100)) {
+        return false;
+    }
+    cmp = s->color_cmp & s3_pixel_mask(s);
+    src &= s3_pixel_mask(s);
+    return (s->color_compare & 0x80) ? (src != cmp) : (src == cmp);
+}
+
 /* Display memory holds pixels in the byte order the CPU provides (LE). */
 static uint32_t s3_read_pixel(S3TrioState *s, uint32_t offset)
 {
@@ -410,11 +425,19 @@ static uint32_t s3_read_pixel(S3TrioState *s, uint32_t offset)
     return value;
 }
 
-static void s3_write_pixel(S3TrioState *s, uint32_t offset, uint32_t value)
+/* All engine writes go through here: apply colour compare and WRT_MASK. */
+static void s3_write_pixel(S3TrioState *s, uint32_t offset, uint32_t value,
+                           uint32_t src)
 {
     int bpp = s3_pixel_bytes(s);
+    uint32_t mask = s->wrt_mask & s3_pixel_mask(s);
+    uint32_t dst = s3_read_pixel(s, offset);
     int i;
 
+    if (s3_color_compare_reject(s, src)) {
+        return;
+    }
+    value = (value & mask) | (dst & ~mask);
     for (i = 0; i < bpp; i++) {
         s->vga.vram_ptr[offset + i] = (value >> (8 * i)) & 0xff;
     }
@@ -562,30 +585,21 @@ static void move_to_next_pixel(S3TrioState *s)
         }
         break;
     default:
-        assert(0);
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "s3_trio: invalid command 0x%x\n", s->cmd & CMD_CMD_MASK);
+        do_cmd_done(s);
         break;
     }
 }
 
-static void do_cmd_write_one_pixel(S3TrioState *s, uint32_t value)
+static void do_cmd_write_one_pixel(S3TrioState *s, uint32_t value,
+                                   uint32_t src)
 {
     uint32_t offset;
 
     if (s3_clipped(s, s->cur_x, s->cur_y)) {
         return;
     }
-    if (s->color_compare & 0x100) {
-        uint32_t cmp = s->color_cmp & s3_pixel_mask(s);
-
-        if ((s->color_compare & 0x80) == 0x80 &&
-            cmp != (value & s3_pixel_mask(s))) {
-            return;
-        } else if ((s->color_compare & 0x80) == 0x00 &&
-                   cmp == (value & s3_pixel_mask(s))) {
-            return;
-        }
-    }
-
     if ((s->maj_axis < s->maj_axis_pcnt) ||
         (s->maj_axis == s->maj_axis_pcnt && !(s->cmd & CMD_LASTPIX))) {
         int bpp = s3_pixel_bytes(s);
@@ -605,7 +619,7 @@ static void do_cmd_write_one_pixel(S3TrioState *s, uint32_t value)
             offset + bpp > s->vga.vram_size) {
             return;
         }
-        s3_write_pixel(s, offset, value);
+        s3_write_pixel(s, offset, value, src);
     }
 }
 
@@ -613,7 +627,7 @@ static void do_cmd_write_pixel(S3TrioState *s, uint32_t value, int data_bits)
 {
     int bpp = s3_pixel_bytes(s);
     int i, size;
-    uint32_t color;
+    uint32_t color, src;
 
     if (!(s->gp_stat & (GP_STAT_BUSY | GP_STAT_DATA_AVAIL))) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -641,11 +655,11 @@ static void do_cmd_write_pixel(S3TrioState *s, uint32_t value, int data_bits)
             uint8_t byte = (value >> (8 * byteidx)) & 0xff;
 
             if (byte & (1u << (7 - (i % 8)))) {
-                color = raster_op(s, s->frgd_mix);
+                color = raster_op(s, s->frgd_mix, &src);
             } else {
-                color = raster_op(s, s->bkgd_mix);
+                color = raster_op(s, s->bkgd_mix, &src);
             }
-            do_cmd_write_one_pixel(s, color);
+            do_cmd_write_one_pixel(s, color, src);
             move_to_next_pixel(s);
             if (!(s->gp_stat & (GP_STAT_BUSY | GP_STAT_DATA_AVAIL))) {
                 break;
@@ -668,7 +682,9 @@ static void do_cmd_write_pixel(S3TrioState *s, uint32_t value, int data_bits)
             if (s->xfer_pixel_len < bpp) {
                 continue;
             }
-            do_cmd_write_one_pixel(s, s3_pixel_data_mix(s, s->xfer_pixel));
+            do_cmd_write_one_pixel(s,
+                                   s3_pixel_data_mix(s, s->xfer_pixel, &src),
+                                   src);
             s->xfer_pixel = 0;
             s->xfer_pixel_len = 0;
             move_to_next_pixel(s);
@@ -687,18 +703,25 @@ static void do_cmd_write_pixel(S3TrioState *s, uint32_t value, int data_bits)
 /* Engine-generated pixels: the mix colour is already the memory value. */
 static void do_cmd_write_engine_pixel(S3TrioState *s)
 {
-    uint32_t color;
+    uint32_t color, src = 0;
 
     if (!(s->gp_stat & (GP_STAT_BUSY | GP_STAT_DATA_AVAIL))) {
         return;
     }
+    if (s->cmd & CMD_PCDATA) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "s3_trio: engine pixel with PC data command 0x%x\n",
+                      s->cmd);
+        do_cmd_done(s);
+        return;
+    }
     if (s->cmd & CMD_PLANAR) {
         /* across-the-plane fill with no CPU data: mask bits are all ones */
-        color = raster_op(s, s->frgd_mix);
+        color = raster_op(s, s->frgd_mix, &src);
     } else {
-        color = get_color(s);
+        color = get_color(s, &src);
     }
-    do_cmd_write_one_pixel(s, color);
+    do_cmd_write_one_pixel(s, color, src);
     move_to_next_pixel(s);
 }
 
@@ -789,12 +812,14 @@ static uint32_t s3_mix_pixel(S3TrioState *s, uint16_t mix, uint32_t src,
 }
 
 /* The MIXSEL register supplies the colour source for through-the-plane data
- * (DB008-B 10-13, 10-17). */
-static uint32_t s3_pixel_data_mix(S3TrioState *s, uint32_t cpu)
+ * (DB008-B 10-13, 10-17). Return the source separately so colour compare can
+ * test it before the ROP. */
+static uint32_t s3_pixel_data_source(S3TrioState *s, uint32_t cpu,
+                                     uint16_t *mix_out)
 {
     uint32_t mask = s3_pixel_mask(s);
     uint16_t mix = s->frgd_mix;
-    uint32_t dst, color;
+    uint32_t dst;
 
     if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) == PIX_CNTL_MIXSEL_TRANS) {
         /* The destination's read-enabled planes select the mix register. */
@@ -807,21 +832,30 @@ static uint32_t s3_pixel_data_mix(S3TrioState *s, uint32_t cpu)
                       (s->pix_cntl & PIX_CNTL_MIXSEL_MASK) >> 6);
     }
 
+    *mix_out = mix;
     switch (mix & FRGD_MIX_FSS_MASK) {
     case FRGD_MIX_FSS_BKGD:
-        color = s->bkgd_color;
-        break;
+        return s->bkgd_color;
     case FRGD_MIX_FSS_FRGD:
-        color = s->frgd_color;
-        break;
+        return s->frgd_color;
     case FRGD_MIX_FSS_PIX:
     default:
-        color = cpu;
-        break;
+        return cpu;
     }
+}
 
-    dst = get_current_destination_bitmap(s);
-    return s3_mix_op(mix & 0x0f, color & mask, dst & mask, mask);
+static uint32_t s3_pixel_data_mix(S3TrioState *s, uint32_t cpu,
+                                  uint32_t *src_out)
+{
+    uint32_t mask = s3_pixel_mask(s);
+    uint16_t mix;
+    uint32_t src = s3_pixel_data_source(s, cpu, &mix);
+    uint32_t dst = get_current_destination_bitmap(s);
+
+    if (src_out) {
+        *src_out = src;
+    }
+    return s3_mix_op(mix & 0x0f, src & mask, dst & mask, mask);
 }
 
 static void s3_do_cmd_patblt(S3TrioState *s)
@@ -857,13 +891,15 @@ static void s3_do_cmd_patblt(S3TrioState *s)
             }
             /*
              * The pattern is usually kept in off-screen display memory, so
-             * only screen bounds apply to the destination; the source may be
-             * outside the visible area.
+             * only the destination is clipped to the visible area; the source
+             * just has to be inside display memory.
              */
             src_off = s3_pixel_offset(s, sx, sy, NULL);
             dst_off = s3_pixel_offset(s, px, py, NULL);
-            if (sx < 0 || sx >= res_width || sy < 0 ||
+            if (sx < 0 || sy < 0 ||
+                src_off >= s->vga.vram_size ||
                 src_off + bpp > s->vga.vram_size ||
+                dst_off >= s->vga.vram_size ||
                 dst_off + bpp > s->vga.vram_size) {
                 continue;
             }
@@ -890,7 +926,7 @@ static void s3_do_cmd_patblt(S3TrioState *s)
                 break;
             }
 
-            s3_write_pixel(s, dst_off, out);
+            s3_write_pixel(s, dst_off, out, src);
         }
     }
 }
@@ -931,18 +967,21 @@ static uint32_t get_color_from_mix(S3TrioState *s, uint16_t mix)
     }
 }
 
-static uint32_t raster_op(S3TrioState *s, uint16_t mix)
+static uint32_t raster_op(S3TrioState *s, uint16_t mix, uint32_t *src_out)
 {
     uint32_t src = get_color_from_mix(s, mix);
     uint32_t dst = get_current_destination_bitmap(s);
     uint32_t mask = s3_pixel_mask(s);
 
+    if (src_out) {
+        *src_out = src;
+    }
     return s3_mix_op(mix & 0x0f, src & mask, dst & mask, mask);
 }
 
-static uint32_t get_foreground_color(S3TrioState *s)
+static uint32_t get_foreground_color(S3TrioState *s, uint32_t *src_out)
 {
-    return raster_op(s, s->frgd_mix);
+    return raster_op(s, s->frgd_mix, src_out);
 }
 
 #if 0
@@ -952,17 +991,18 @@ static uint16_t get_background_color(S3TrioState *s)
 }
 #endif
 
-static uint32_t get_color(S3TrioState *s)
+static uint32_t get_color(S3TrioState *s, uint32_t *src_out)
 {
-    assert(!(s->cmd & CMD_PCDATA));
+    *src_out = 0;
 
     if (s->cmd & CMD_PLANAR) {
+        *src_out = 0xffff;
         return 0xffff;
     }
 
     switch (s->pix_cntl & PIX_CNTL_MIXSEL_MASK) {
     case PIX_CNTL_MIXSEL_FOREMIX:
-        return get_foreground_color(s);
+        return get_foreground_color(s, src_out);
     case PIX_CNTL_MIXSEL_PATTERN:
         qemu_log_mask(LOG_UNIMP, "s3_trio: unimplemented mixel PATTERN\n");
         return 0;
@@ -1015,7 +1055,7 @@ static void s3_do_cmd_bitblt(S3TrioState *s)
             }
             src = s3_read_pixel(s, src_off);
             dst = s3_read_pixel(s, dst_off);
-            s3_write_pixel(s, dst_off, s3_mix_pixel(s, mix, src, dst));
+            s3_write_pixel(s, dst_off, s3_mix_pixel(s, mix, src, dst), src);
         }
     }
 }
@@ -2147,10 +2187,46 @@ static void s3_trio_get_resolution(VGACommonState *s, int *pwidth, int *pheight)
     *pheight = h + 1;
 }
 
+/*
+ * Memory regions are not migrated, so remember the real mapping before the
+ * saved flag overwrites it; post_load can then add or remove it once.
+ */
+static int s3_trio_pre_load(void *opaque)
+{
+    S3TrioState *s = S3_TRIO(opaque);
+
+    s->mmio_window_was_mapped = s->mmio_window_mapped;
+    return 0;
+}
+
+static int s3_trio_post_load(void *opaque, int version_id)
+{
+    S3TrioState *s = S3_TRIO(opaque);
+
+    if (s->xfer_pixel_len < 0 || s->xfer_pixel_len > 4) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "s3_trio: invalid pixel transfer length %d\n",
+                      s->xfer_pixel_len);
+        return -EINVAL;
+    }
+    if (s->mmio_window_mapped != s->mmio_window_was_mapped) {
+        if (s->mmio_window_mapped) {
+            memory_region_add_subregion_overlap(s->vga.legacy_address_space,
+                                                0x000a0000, &s->mmio_window, 3);
+        } else {
+            memory_region_del_subregion(s->vga.legacy_address_space,
+                                        &s->mmio_window);
+        }
+    }
+    return 0;
+}
+
 static VMStateDescription vmstate_s3_trio = {
     .name = TYPE_S3_TRIO,
-    .version_id = 2,
+    .version_id = 3,
     .minimum_version_id = 2,
+    .pre_load = s3_trio_pre_load,
+    .post_load = s3_trio_post_load,
     .fields = (VMStateField []) {
         VMSTATE_PCI_DEVICE(dev, S3TrioState),
         VMSTATE_STRUCT(vga, S3TrioState, 0, vmstate_vga_common, VGACommonState),
@@ -2190,6 +2266,14 @@ static VMStateDescription vmstate_s3_trio = {
         VMSTATE_UINT16_ARRAY(mfc, S3TrioState, 16),
         VMSTATE_BOOL_V(read_sel_valid, S3TrioState, 2),
         VMSTATE_UINT16(pix_trans, S3TrioState),
+        VMSTATE_UINT16_V(pix_trans_ext, S3TrioState, 3),
+        VMSTATE_UINT32_V(xfer_pixel, S3TrioState, 3),
+        VMSTATE_INT32_V(xfer_pixel_len, S3TrioState, 3),
+        VMSTATE_UINT16_V(xfer_lo, S3TrioState, 3),
+        VMSTATE_BOOL_V(xfer_lo_valid, S3TrioState, 3),
+        VMSTATE_UINT8_V(origin_x, S3TrioState, 3),
+        VMSTATE_UINT8_V(origin_y, S3TrioState, 3),
+        VMSTATE_BOOL_V(mmio_window_mapped, S3TrioState, 3),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -2511,7 +2595,7 @@ static void s3_trio_realize(PCIDevice *dev, Error **errp)
         break;
     case S3_MODEL_VISION864:
         if (s->vga.vram_size_mb == 0) {
-            s->vga.vram_size_mb = 2;
+            s->vga.vram_size_mb = 8;
         }
         pci_config_set_device_id(dev->config, PCI_DEVICE_ID_S3_VISION864);
         break;
