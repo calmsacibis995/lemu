@@ -56,14 +56,19 @@ The disk holds three partitions:
   monitor (it senses none), so the card is the only screen. Mac OS 7.5.3
   and A/UX 3.1.1 run on it. The kit's run-hires.sh starts it at 1600x1200
   with millions of colours.
-- The card is a multiple-scan display: Monitors > Options lists 640x480,
-  800x600, 832x624, 1024x768, 1152x870, 1280x960, 1280x1024, 1600x1200,
-  1920x1080 and 2560x1440, and W x H if it is not one of them, each with
-  the depths that fit. The change is live (the Display Manager calls
-  cscSwitchMode) and the QEMU window follows; the Mac starts in it again
-  next time. `modes=WxH:WxH...` gives another list (`modes=` for W x H
-  only). W x H is the start size: after a change of W, H or modes, the Mac
-  starts in it again.
+- The card is a multiple-scan display: Monitors > Options lists 512x342,
+  512x384, 640x480, 640x870, 800x600, 832x624, 1024x768, 1152x864,
+  1152x870, 1280x720, 1280x800, 1280x960, 1280x1024, 1360x768, 1440x900,
+  1600x900, 1600x1200, 1680x1050, 1920x1080, 1920x1200, 2048x1152,
+  2560x1080, 2560x1440, 2560x1600, 3440x1440 and 3840x2160, and W x H if
+  it is not one of them, each with the depths that fit: millions of colours
+  up to 2560x1440, thousands at 2560x1600 and 3440x1440, 256 at 3840x2160.
+  The change is live (the Display Manager calls cscSwitchMode) and the
+  QEMU window follows; the Mac starts in it again next time.
+  `modes=WxH:WxH...` gives another list (`modes=` for W x H only). W x H
+  is the start size: after a change of W, H or modes, the Mac starts in it
+  again. A size chosen before the list grew still comes back: new sizes
+  only go at the end of the card's list.
 - The card keeps its depth and size in slot C's PRAM, bytes 94-98: `4C 46`
   (its board id, 'LF'), the depth, 0x80 (1 bit) to 0x85 (32 bits), the
   size's sResource (0x80 is W x H, or 0 for it) and the id of the list it
@@ -86,6 +91,10 @@ The disk holds three partitions:
   nothing until the guest has set up ADB after a reset, and only while
   low memory looks like Mac OS's (ROMBase, CrsrPin, JCrsrTask). A system
   that sets up ADB with other things there gets the relative mouse.
+- It reads and writes Mac OS's memory as the 68040 sees it in supervisor
+  mode, as Mac OS runs. MachTen runs its UNIX processes in user mode,
+  with page tables of their own, where address 0 is the process's: the
+  mouse stays absolute while they run, and XMachTen (X11) follows it too.
 - With two screens, a window's pointer goes to that screen; a screen is
   found by its size among Mac OS's screens, so give them different sizes.
 - Clicks sent fast, one after another (a batch of mouse-click steps with
@@ -166,6 +175,9 @@ Mac program, on Mac OS 7.5.3.
   address 192.168.1.23, so the kit gives slirp that network, as for A/UX.
 - Mac OS 7.5.3 starts MachTen from Startup Items. `halt` as root quits
   MachTen and shuts Mac OS down, and QEMU exits.
+- The mouse is seamless: `-M q800,abs-mouse=on` (see Mouse), also in
+  MachTen's windows and in XMachTen. `./run.sh -M abs-mouse=off` gives
+  the relative mouse.
 - X11: log in on the MachTen Console, then press Cmd-T in the MachTen
   window system (wind). `xinit` from a telnet session refuses to start.
 - Memory control panel: 32-bit addressing must stay on.
@@ -179,6 +191,56 @@ Mac program, on Mac OS 7.5.3.
 - To copy files in, the kit's network reaches a LAN host through a route
   by the slirp gateway: `route add HOST 192.168.1.1 1` (HOST is in slirp's
   192.168.1.0/24, so the guest would otherwise look for it on the wire).
+
+## Mac OS 7.5.3 kit
+
+[macos753/run.sh](macos753/run.sh) and [run.cmd](macos753/run.cmd) start
+the kit `macos753q800-lemu` (see [README.txt](macos753/README.txt)):
+Mac OS 7.5.3 with many 68k programs, on LEMU's NuBus card at 1920x1080
+with millions of colours and the seamless mouse (`abs-mouse=on`).
+
+    sh release/mkrelease.sh macos753 VMDIR STAGE/m68k macos753q800-lemu.tar.lz
+
+`VMDIR` holds the disks `macos.img` (Macintosh HD) and `extra.img`
+(Extra HD), both raw with one HFS volume, the PRAM `pram.img` and
+`Quadra800.rom`. The kit gets them as `macos753.qcow2` and `extra.qcow2`.
+
+- Open Transport uses DHCP, so slirp works as it is. The empty CD-ROM
+  drive at SCSI ID 3 takes a disc from the monitor (`change cd0 FILE`).
+- Making the kit: the Mac keeps the card's size in PRAM, so set 1920x1080
+  in Monitors on the copy. Archaic Options on Extra HD names WRP's host:
+  10.0.2.2:8080 for slirp. Empty Recent Applications and Recent
+  Documents. Shut down, then zero the free HFS blocks of both disks with
+  `release/hfszero.py`, and scan the raw images for the LAN's addresses.
+
+## MacMinix 1.5 kit
+
+[macminix/run.sh](macminix/run.sh) and [run.cmd](macminix/run.cmd) start
+the kit `macminix15q800-lemu` (see [README.txt](macminix/README.txt)):
+MacMinix 1.5.10.7, MINIX 1.5 as a Mac program, on Mac OS 7.5.3.
+
+    sh release/mkrelease.sh macminix VMDIR STAGE/m68k macminix15q800-lemu.tar.lz
+
+`VMDIR` holds the disk `macminix.img` (raw, one HFS volume), the PRAM
+`pram.img` and `Quadra800.rom`.
+
+- Mac OS runs in 24-bit mode (Memory control panel, 32-bit addressing
+  off: PRAM byte 0x8A is 0x40, 0x45 with it on), so the kit has `-m 8`,
+  the most 24-bit mode uses. In 32-bit mode MacMinix stops at the first
+  fork with a bus error: kernel `cp_mess()` adds
+  `(phys_bytes) (p_shadow - mem_phys) << 8` to a message address, and the
+  16-bit click difference is zero-extended, so a negative one gives an
+  address such as 0x01B6748E. 24-bit mode ignores the top byte. With more
+  than 16 MB of RAM in 32-bit mode the same write lands in other memory.
+- Screen: `builtin-video=off` and `nubus-lemufb` at 640x480. The TTY
+  window (Monaco 9) is 520x330.
+- MacBoot (the MacMinix program) has a 4096K partition and an alias in
+  Startup Items. `/` is a RAM disk from the file ROOT; `/usr` is the file
+  USR. Logins: root / Geheim, ast / Wachtwoord.
+- `sync`, Ctrl-D, File > Quit, then Special > Shut Down: QEMU exits.
+- Making the kit: MINIX writes only `/usr/adm/wtmp` (boot records, no
+  names). Shut down, then zero the free HFS blocks on a raw copy:
+  `python3 -I release/hfszero.py macminix.img --write`.
 
 ## Sony MD DATA drive
 
