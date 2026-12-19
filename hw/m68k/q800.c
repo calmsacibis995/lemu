@@ -103,14 +103,20 @@
 #define Q800_MACHINE_ID    0xa55a2bad
 
 
+/*
+ * At reset the Quadra maps its ROM at address 0, so the CPU takes its
+ * stack pointer and PC from the ROM, not from RAM, which the guest has
+ * written over by then. They are kept here, so a system reset starts
+ * the ROM again like the first start.
+ */
 static void main_cpu_reset(void *opaque)
 {
-    M68kCPU *cpu = opaque;
-    CPUState *cs = CPU(cpu);
+    Q800MachineState *m = opaque;
+    M68kCPU *cpu = &m->cpu;
 
-    cpu_reset(cs);
-    cpu->env.aregs[7] = ldl_phys(cs->as, 0);
-    cpu->env.pc = ldl_phys(cs->as, 4);
+    cpu_reset(CPU(cpu));
+    cpu->env.aregs[7] = m->reset_sp;
+    cpu->env.pc = m->reset_pc;
 }
 
 static void rerandomize_rng_seed(void *opaque)
@@ -248,16 +254,19 @@ static const MemoryRegionOps ramio_ops = {
  * NuBus /RESET line does. The ROM runs it at every start, also when a
  * guest restarts without a power cycle, so a card stops its interrupts
  * before its driver is loaded again. The built-in video (slot 9) is left
- * alone: the ROM sets it up itself.
+ * alone: the ROM sets it up itself. The absolute Mac OS mouse writes
+ * nothing while the ROM tests RAM.
  */
 static void q800_reset_insn(void *opaque, int n, int level)
 {
-    NubusBus *nubus = opaque;
+    Q800MachineState *m = opaque;
+    NubusBus *nubus = m->nubus;
     BusChild *kid;
 
     if (!level) {
         return;
     }
+    adb_mouse_guest_reset(m->adb_mouse);
     QTAILQ_FOREACH(kid, &BUS(nubus)->children, sibling) {
         if (NUBUS_DEVICE(kid->child)->slot != 9) {
             device_cold_reset(kid->child);
@@ -307,7 +316,7 @@ static void q800_machine_init(MachineState *machine)
     /* init CPUs */
     object_initialize_child(OBJECT(machine), "cpu", &m->cpu, machine->cpu_type);
     qdev_realize(DEVICE(&m->cpu), NULL, &error_fatal);
-    qemu_register_reset(main_cpu_reset, &m->cpu);
+    qemu_register_reset(main_cpu_reset, m);
 
     /* RAM */
     memory_region_init_io(&m->ramio, OBJECT(machine), &ramio_ops, &m->ramio,
@@ -380,7 +389,9 @@ static void q800_machine_init(MachineState *machine)
     dev = qdev_new(TYPE_ADB_KEYBOARD);
     qdev_realize_and_unref(dev, adb_bus, &error_fatal);
     dev = qdev_new(TYPE_ADB_MOUSE);
+    qdev_prop_set_bit(dev, "macos-abs", m->abs_mouse);
     qdev_realize_and_unref(dev, adb_bus, &error_fatal);
+    m->adb_mouse = dev;
 
     /* VIA 2 */
     object_initialize_child(OBJECT(machine), "via2", &m->via2,
@@ -598,8 +609,9 @@ static void q800_machine_init(MachineState *machine)
                                                  VIA2_NUBUS_IRQ_9));
 
     nubus = NUBUS_BUS(qdev_get_child_bus(dev, "nubus-bus.0"));
+    m->nubus = nubus;
     qdev_connect_gpio_out_named(DEVICE(&m->cpu), "reset-out", 0,
-                                qemu_allocate_irq(q800_reset_insn, nubus, 0));
+                                qemu_allocate_irq(q800_reset_insn, m, 0));
 
     /* framebuffer in nubus slot #9 */
 
@@ -635,7 +647,7 @@ static void q800_machine_init(MachineState *machine)
             error_report("could not load kernel '%s'", kernel_filename);
             exit(1);
         }
-        stl_phys(cs->as, 4, elf_entry); /* reset initial PC */
+        m->reset_pc = elf_entry;
         parameters_base = (high + 1) & ~1;
         param_ptr = param_blob;
 
@@ -722,18 +734,15 @@ static void q800_machine_init(MachineState *machine)
             bios_size = -1;
         }
 
-        /* Remove qtest_enabled() check once firmware files are in the tree */
-        if (!qtest_enabled()) {
-            if (bios_size <= 0 || bios_size > MACROM_SIZE) {
-                error_report("could not load MacROM '%s'", bios_name);
-                exit(1);
-            }
-
+        if (bios_size > 0 && bios_size <= MACROM_SIZE) {
             ptr = rom_ptr(MACROM_ADDR, bios_size);
             assert(ptr != NULL);
-            stl_phys(cs->as, 0, ldl_be_p(ptr));    /* reset initial SP */
-            stl_phys(cs->as, 4,
-                     MACROM_ADDR + ldl_be_p(ptr + 4)); /* reset initial PC */
+            m->reset_sp = ldl_be_p(ptr);
+            m->reset_pc = MACROM_ADDR + ldl_be_p(ptr + 4);
+        } else if (!qtest_enabled()) {
+            /* qtest runs without a ROM until firmware files are in the tree */
+            error_report("could not load MacROM '%s'", bios_name);
+            exit(1);
         }
     }
 }
@@ -760,6 +769,16 @@ static bool q800_get_builtin_video(Object *obj, Error **errp)
 static void q800_set_builtin_video(Object *obj, bool value, Error **errp)
 {
     Q800_MACHINE(obj)->builtin_video = value;
+}
+
+static bool q800_get_abs_mouse(Object *obj, Error **errp)
+{
+    return Q800_MACHINE(obj)->abs_mouse;
+}
+
+static void q800_set_abs_mouse(Object *obj, bool value, Error **errp)
+{
+    Q800_MACHINE(obj)->abs_mouse = value;
 }
 
 static void q800_init(Object *obj)
@@ -815,6 +834,12 @@ static void q800_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "builtin-video",
         "Set to off for no monitor on the built-in video port: then a NuBus "
         "video card is the only screen");
+    object_class_property_add_bool(oc, "abs-mouse", q800_get_abs_mouse,
+                                   q800_set_abs_mouse);
+    object_class_property_set_description(oc, "abs-mouse",
+        "Set to on for a seamless mouse in classic Mac OS: the host pointer "
+        "moves the Mac pointer to the same place, through Mac OS's low "
+        "memory. Only for Mac OS: leave it off for A/UX, NetBSD and Linux");
 }
 
 static const TypeInfo q800_machine_typeinfo = {

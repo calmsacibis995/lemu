@@ -2,7 +2,7 @@
 
 <!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
 
-These scripts build QEMU once for all the kits: the ten binaries the
+These scripts build QEMU once for all the kits: the thirteen binaries the
 kits use, for macOS, Linux and Windows, each on x86-64 and on ARM64.
 Each machine's own `release/`
 folder then packs its kits from that one build. Without them, each of
@@ -11,7 +11,7 @@ compiles the same code 15 times, with slightly different features.
 
 | Binary | Kits (`<name>-lemu.tar.lz`) | Pack script |
 |---|---|---|
-| qemu-system-ppc | aix415rs6k, aix433rs6k, aix51rs6k, nt351powerpc, nt40powerpc, os2powerpc, sol251powerpc | `../40p/release/mkrelease.sh` |
+| qemu-system-ppc | aix415rs6k, aix433rs6k, aix51rs6k, nt351powerpc, nt40powerpc, os2powerpc, os2powerpc-beta1, sol251powerpc | `../40p/release/mkrelease.sh` |
 | qemu-system-ppc | aix325rs6000 | `../7006/release/mkrelease.sh` |
 | qemu-system-ppc | aos40amigaone | `../amigaone/release/mkrelease.sh` |
 | qemu-system-ppc | aos41sam440ep | `../sam440ep/release/mkrelease.sh` |
@@ -31,7 +31,9 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | hpux910-hp9k370 | `../hp300/release/mkrelease.sh` |
 | qemu-system-m68k | ataritt-asv1106-ultimate | `../ataritt/release/mkrelease.sh` |
 | qemu-system-m68k | ns08computer, ns09computer, ns10computer, ns10acomputer, ns20cube, ns21color, ns22computer, ns30station, ns31turbo, ns32cube, ns33station, ns33turbocolor, os40cubeturbo, os42color | `../next/release/mkrelease.sh` |
+| qemu-system-m68k | lisaos-1.0-lisa, lisaos-1.2-lisa, lisaos-2.0-lisa2, lisaos-3.1-lisa2, lisaos-3.0-lisa210, lisabasic-2.0-lisa2, lisaworkshop-2.0-lisa210, lisaworkshop-3.0-lisa210, uniplus-1.4-lisa210, xenix-3.0-lisa210, macworksxl-3.0-macxl | `../lisa/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
+| qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86 | `../pc/release/pack.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew, Rosetta and Docker. The
@@ -73,8 +75,8 @@ commit.
 - Each binary has every feature that any of the five machine builds had,
   and the RDP server (`-rdp`, see `ui/rdp/README.md`).
   qemu-system-hppa, qemu-system-i386, qemu-system-sparc,
-  qemu-system-sparc64, qemu-system-m68k, qemu-system-ia64 and
-  qemu-system-x86_64 get the same set.
+  qemu-system-sparc64, qemu-system-m68k, qemu-system-ia64,
+  qemu-system-x86_64 and qemu-system-arm get the same set.
 - `build-mac.sh` prints the oldest macOS the binaries run on
   (`needs macOS ... (arm64)`, `needs macOS ... (x86_64)`). The kit
   READMEs must say the same.
@@ -118,6 +120,8 @@ from Rosetta. Check both macOS lists against the macOS baseline.
   (and `linux` with the Linux lists) checks what the NeXT kits need.
 - BeBox: `sh ../bebox/release/check.sh macos OUT/macos-arm64-qemu-system-ppc.features`
   (and `linux` with the Linux lists) checks what the BeBox kits need.
+- Lisa and Mac XL: `sh ../lisa/release/check.sh macos OUT/macos-qemu-system-m68k.features`
+  (and `linux` with the Linux lists) checks what the Lisa kits need.
 - The other PowerPC kits have no saved lists yet. Run `features.sh` on
   the binaries of the last kits and compare: `comm -23 OLD NEW` must
   print nothing.
@@ -130,7 +134,7 @@ from Rosetta. Check both macOS lists against the macOS baseline.
     sh stage.sh OUT STAGE
 
 `stage.sh` makes `STAGE` new. `STAGE/i386`, `STAGE/ppc`, `STAGE/ppc64`, `STAGE/alpha`,
-`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/ia64` and `STAGE/x86_64` each hold only their own binary, in the six
+`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/ia64`, `STAGE/x86_64` and `STAGE/arm` each hold only their own binary, in the six
 platform folders. `STAGE/mips` links to the six platform folders of
 `OUT`. Give the pack scripts
 these folders in place of their own build, for example:
@@ -177,6 +181,7 @@ these folders in place of their own build, for example:
     sh ../macii/release/mkrelease.sh aux07 VMDIR STAGE/m68k aux07macii-lemu.tar.lz
     sh ../mac99/release/mkrelease.sh machten414 VMDIR STAGE/ppc machten414mac99-lemu.tar.lz
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
+    sh ../lisa/release/mkrelease.sh los31 VMDIR STAGE/m68k lisaos-3.1-lisa2-lemu.tar.lz
     sh ../ataritt/release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1120 VMDIR STAGE/ia64 hpux1120i2000-lemu.tar.lz

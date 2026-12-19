@@ -4,6 +4,7 @@ system_ss.add(files(
   'hd-geometry.c'
 ))
 system_ss.add(when: 'CONFIG_FDC', if_true: files('fdc.c'))
+system_ss.add(when: 'CONFIG_LISA', if_true: files('lisa_fdc.c', 'lisa_profile.c'))
 system_ss.add(when: 'CONFIG_FDC_ISA', if_true: files('fdc-isa.c'))
 system_ss.add(when: 'CONFIG_FDC_SYSBUS', if_true: files('fdc-sysbus.c'))
 system_ss.add(when: 'CONFIG_XT_HDC', if_true: files('xt-hdc.c'))
@@ -13,6 +14,9 @@ system_ss.add(when: 'CONFIG_SUN4V_VDISK', if_true: files('sun4v_vdisk.c'))
 system_ss.add(when: 'CONFIG_SSI_M25P80', if_true: files('m25p80.c'))
 system_ss.add(when: 'CONFIG_SSI_M25P80', if_true: files('m25p80_sfdp.c'))
 system_ss.add(when: 'CONFIG_SWIM', if_true: files('swim.c', 'swim-track.c'))
+system_ss.add(when: 'CONFIG_WD1772', if_true: files('wd1772.c'))
+system_ss.add(when: 'CONFIG_HD63463', if_true: files('hd63463.c'))
+system_ss.add(when: 'CONFIG_UPD72065', if_true: files('upd72065.c'))
 system_ss.add(when: 'CONFIG_XEN_BUS', if_true: files('xen-block.c'))
 
 system_ss.add(when: 'CONFIG_VIRTIO_BLK', if_true: files('virtio-blk.c'))
