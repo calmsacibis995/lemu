@@ -1487,6 +1487,10 @@ static void s3_do_cmd_bitblt(S3TrioState *s)
                     mix = use_fg ? s->frgd_mix : s->bkgd_mix;
                     out = s3_mix_pixel(s, mix, src, dst);
                 } else {
+                    if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) ==
+                        PIX_CNTL_MIXSEL_TRANS) {
+                        mix = (src & s->rd_mask) ? s->frgd_mix : s->bkgd_mix;
+                    }
                     out = s3_mix_pixel(s, mix, src, dst);
                 }
                 s3_write_pixel(s, dst_off, out, src);
