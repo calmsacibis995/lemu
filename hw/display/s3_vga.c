@@ -98,7 +98,7 @@ enum {
     SUBSYS_STAT_GE_BUSY  = 0x02,
     SUBSYS_STAT_FIFO_OVR = 0x04,
     SUBSYS_STAT_FIFO_EMP = 0x08,
-    SUBSYS_STAT_IRQ_MASK = 0x0f,
+    SUBSYS_STAT_IRQ_MASK = 0x0e,
 };
 
 enum {
@@ -2237,6 +2237,21 @@ static uint64_t s3_mmio_window_read(void *opaque, hwaddr addr, unsigned size)
             return s3_read_register_data(s);
         }
 
+        if (address_to_reg(addr & ~0x1) == REG_GP_STAT) {
+            uint16_t stat = s->gp_stat | GP_STAT_FIFO_EMPTY;
+
+            if (size == 1) {
+                val = (stat >> ((addr & 1) * 8)) & 0xff;
+                if (addr & 1) {
+                    s->gp_stat &= ~GP_STAT_DATA_AVAIL;
+                }
+            } else {
+                val = stat;
+                s->gp_stat &= ~GP_STAT_DATA_AVAIL;
+            }
+            return val;
+        }
+
         uint16_t *p = s3_trio_get_register(s, address_to_reg(addr & ~0x1), 0,
                                            NULL);
         uint32_t *wp = s3_trio_wide_register(s, address_to_reg(addr & ~0x1));
@@ -2826,6 +2841,7 @@ static int s3_trio_post_load(void *opaque, int version_id)
         }
     }
     s3_trio_update_lfb(s);
+    s3_trio_update_irq(s);
     return 0;
 }
 
