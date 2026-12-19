@@ -243,6 +243,7 @@ static const struct {
     { .driver = "ati-vga",              .flag = &default_vga       },
     { .driver = "nvidia-quadro2",       .flag = &default_vga       },
     { .driver = "s3-trio",              .flag = &default_vga       },
+    { .driver = "s3-v864",              .flag = &default_vga       },
     { .driver = "vhost-user-vga",       .flag = &default_vga       },
     { .driver = "virtio-vga-gl",        .flag = &default_vga       },
     { .driver = "virtio-vga-rutabaga",  .flag = &default_vga       },
