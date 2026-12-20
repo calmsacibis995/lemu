@@ -1050,7 +1050,22 @@ static uint32_t s3_mix_pixel(S3TrioState *s, uint16_t mix, uint32_t src,
 static uint32_t s3_pixel_data_source(S3TrioState *s, uint32_t cpu,
                                      uint16_t *mix_out)
 {
+    uint32_t mask = s3_pixel_mask(s);
     uint16_t mix = s->frgd_mix;
+    uint32_t dst;
+
+    if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) == PIX_CNTL_MIXSEL_TRANS) {
+        /* The destination's read-enabled planes select the mix register. */
+        uint32_t rd = s->rd_mask & mask;
+
+        dst = get_current_destination_bitmap(s);
+        if ((dst & rd) != rd) {
+            mix = s->bkgd_mix;
+        }
+    } else if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) != PIX_CNTL_MIXSEL_FOREMIX) {
+        qemu_log_mask(LOG_UNIMP, "s3_trio: pixel transfer MIXSEL 0x%x\n",
+                      (s->pix_cntl & PIX_CNTL_MIXSEL_MASK) >> 6);
+    }
 
     *mix_out = mix;
     switch (mix & FRGD_MIX_FSS_MASK) {
@@ -1089,7 +1104,10 @@ static void s3_do_cmd_patblt(S3TrioState *s)
     int src_y = s->cur_y;
     int dst_x = s->destx_diastp;
     int dst_y = s->desty_axstep;
+    int res_width, res_height;
     int x, y;
+
+    s->vga.get_resolution(&s->vga, &res_width, &res_height);
 
     for (y = 0; y < height; y++) {
         for (x = 0; x < width; x++) {
@@ -1101,7 +1119,7 @@ static void s3_do_cmd_patblt(S3TrioState *s)
             uint32_t src, dst, out;
             int mixsel = s->pix_cntl & PIX_CNTL_MIXSEL_MASK;
 
-            if (px < 0 || py < 0) {
+            if (px < 0 || py < 0 || px >= res_width || py >= res_height) {
                 continue;
             }
             if (s3_clipped(s, px, py)) {
@@ -1122,8 +1140,10 @@ static void s3_do_cmd_patblt(S3TrioState *s)
 
             if (mixsel == PIX_CNTL_MIXSEL_TRANS ||
                 mixsel == PIX_CNTL_MIXSEL_PATTERN) {
+                uint32_t rd = s->rd_mask & s3_pixel_mask(s);
+
                 out = s3_mix_pixel(s,
-                                   (src & s->rd_mask) ? s->frgd_mix
+                                   ((src & rd) == rd) ? s->frgd_mix
                                                       : s->bkgd_mix,
                                    src, dst);
             } else {
@@ -1456,6 +1476,7 @@ static void s3_do_cmd_bitblt(S3TrioState *s)
     int y2 = s->desty_axstep;
     int width = s->maj_axis_pcnt + 1;
     int height = s->min_axis_pcnt + 1;
+    uint32_t rd = s->rd_mask & s3_pixel_mask(s);
     int x, y;
 
     for (y = 0; y < height; y++) {
@@ -1487,7 +1508,7 @@ static void s3_do_cmd_bitblt(S3TrioState *s)
 
                 if (mixsel == PIX_CNTL_MIXSEL_TRANS ||
                     mixsel == PIX_CNTL_MIXSEL_PATTERN) {
-                    mix = (src & s->rd_mask) ? s->frgd_mix : s->bkgd_mix;
+                    mix = ((src & rd) == rd) ? s->frgd_mix : s->bkgd_mix;
                 }
                 out = s3_mix_pixel(s, mix, src, dst);
                 s3_write_pixel(s, dst_off, out, src);
@@ -1498,9 +1519,10 @@ static void s3_do_cmd_bitblt(S3TrioState *s)
 
 static void do_cmd_init(S3TrioState *s)
 {
-    s->gp_stat = GP_STAT_FIFO_EMPTY;
+    /* BUSY stays set while a CPU data command waits for its data; the
+     * GP_STAT read hides it for PCDATA commands (see s3_gp_stat). */
+    s->gp_stat = GP_STAT_FIFO_EMPTY | GP_STAT_BUSY;
     if (!(s->cmd & CMD_PCDATA)) {
-        s->gp_stat |= GP_STAT_BUSY;
         s->subsys_stat |= SUBSYS_STAT_GE_BUSY;
     }
     s->maj_axis = 0;
@@ -1808,6 +1830,21 @@ static uint16_t s3_read_register_data(S3TrioState *s)
     return (index[sel] << 12) | (s->mfc[index[sel]] & 0xfff);
 }
 
+/*
+ * The engine reads as idle while it waits for CPU pixel data: the OS/2
+ * 864 GRADD starts fully clipped transfers, sends nothing, then waits
+ * for idle.  DATA_AVAIL is acknowledge-on-read.
+ */
+static uint16_t s3_gp_stat(S3TrioState *s)
+{
+    uint16_t stat = (s->gp_stat & ~GP_STAT_DATA_AVAIL) | GP_STAT_FIFO_EMPTY;
+
+    if (s->cmd & CMD_PCDATA) {
+        stat &= ~GP_STAT_BUSY;
+    }
+    return stat;
+}
+
 static uint32_t s3_trio_ioport_readb(void *opaque, uint32_t addr)
 {
     S3TrioState *s = opaque;
@@ -1816,10 +1853,12 @@ static uint32_t s3_trio_ioport_readb(void *opaque, uint32_t addr)
     uint32_t *w;
 
     if (address_to_reg(addr & ~0x1) == REG_GP_STAT) {
-        uint16_t stat = (s->gp_stat & ~GP_STAT_DATA_AVAIL) |
-                        GP_STAT_FIFO_EMPTY;
+        uint16_t stat = s3_gp_stat(s);
 
         val = (stat >> ((addr & 1) * 8)) & 0xff;
+        if (addr & 1) {
+            s->gp_stat &= ~GP_STAT_DATA_AVAIL;
+        }
         trace_s3_vga_io_readb(addr, val);
         return val;
     }
@@ -1858,7 +1897,8 @@ static uint32_t s3_trio_ioport_readw(void *opaque, uint32_t addr)
     uint32_t *w;
 
     if (address_to_reg(addr) == REG_GP_STAT) {
-        val = (s->gp_stat & ~GP_STAT_DATA_AVAIL) | GP_STAT_FIFO_EMPTY;
+        val = s3_gp_stat(s);
+        s->gp_stat &= ~GP_STAT_DATA_AVAIL;
         trace_s3_vga_io_readw(addr, val);
         return val;
     }
@@ -2126,6 +2166,13 @@ static void s3_trio_ioport_writel(void *opaque, uint32_t addr, uint32_t val)
     uint32_t *w = s3_trio_wide_register(s, address_to_reg(addr));
 
     trace_s3_vga_io_writel(addr, val);
+    if (address_to_reg(addr) == REG_PIX_TRANS) {
+        s->pix_trans = val & 0xffff;
+        if (s->gp_stat & (GP_STAT_BUSY | GP_STAT_DATA_AVAIL)) {
+            s3_pixel_data_write(s, 0, val, 4);
+        }
+        return;
+    }
     if (w) {
         s3_trio_wide_write32(s, w, val);
     }
@@ -2232,13 +2279,16 @@ static uint64_t s3_mmio_window_read(void *opaque, hwaddr addr, unsigned size)
         }
 
         if (address_to_reg(addr & ~0x1) == REG_GP_STAT) {
-            uint16_t stat = (s->gp_stat & ~GP_STAT_DATA_AVAIL) |
-                            GP_STAT_FIFO_EMPTY;
+            uint16_t stat = s3_gp_stat(s);
 
             if (size == 1) {
                 val = (stat >> ((addr & 1) * 8)) & 0xff;
+                if (addr & 1) {
+                    s->gp_stat &= ~GP_STAT_DATA_AVAIL;
+                }
             } else {
                 val = stat;
+                s->gp_stat &= ~GP_STAT_DATA_AVAIL;
             }
             return val;
         }
@@ -2489,7 +2539,7 @@ static void s3_trio_vga_ioport_write(void *opaque, uint32_t addr, uint32_t val)
             s->unlock_control_registers_1 = (val == 0x48);
             break;
         case 0x39:
-            s->unlock_control_registers_2 = (val == 0xa5);
+            s->unlock_control_registers_2 = ((val & 0xf0) == 0xa0);
             break;
         case 0x45:
             vga_ioport_write(&s->vga, addr, val);
@@ -2655,6 +2705,7 @@ static const MemoryRegionPortio s3_trio_portio_list[] = {
     { 0xbae8, 2, 1, .read = s3_trio_ioport_readb, .write = s3_trio_ioport_writeb, },
     { 0xbee8, 1, 2, .read = s3_trio_ioport_readw, .write = s3_trio_ioport_writew, },
     { 0xbee8, 2, 1, .read = s3_trio_ioport_readb, .write = s3_trio_ioport_writeb, },
+    { 0xe2e8, 1, 4, .write = s3_trio_ioport_writel, },
     { 0xe2e8, 1, 2, .read = s3_trio_ioport_readw, .write = s3_trio_ioport_writew, },
     { 0xe2e8, 2, 1, .read = s3_trio_ioport_readb, .write = s3_trio_ioport_writeb, },
     { 0xe2ea, 1, 2, .read = s3_trio_ioport_readw, .write = s3_trio_ioport_writew, },
