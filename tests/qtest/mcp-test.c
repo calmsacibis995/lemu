@@ -22,7 +22,7 @@
  * or alone once binary is on, as QEMU's -serial telnet server asks.
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
- * the text.
+ * the text, also when the telnetd sends a greeting before its options.
  *
  * The steps test runs several tools in one call over MCP: it must stop
  * at the first wait that is not met or the first error, and run nothing
@@ -325,6 +325,57 @@ static void test_screen_change(void)
     rsp = screen_wait_reply(&s);
     ret = qdict_get_qdict(rsp, "return");
     g_assert(!qdict_get_bool(qdict_get_qdict(ret, "wait"), "matched"));
+    qobject_unref(rsp);
+
+    screen_free(&s);
+}
+
+/*
+ * A wait for a change that came just before it: it times out, as it
+ * should, but says when the screen last changed, so the agent can look
+ * instead of waiting again
+ */
+static void test_screen_change_before(void)
+{
+    Screen s;
+    QDict *rsp, *ret, *wait;
+
+    screen_init(&s);
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    screen_fill(&s, 100, 50, 40, 20, 0xffffff);
+    /* the box is seen, then a while later the agent waits */
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    g_usleep(400 * 1000);
+
+    rsp = qtest_qmp(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                    " {'until': 'change-then-stable', 'timeout-ms': 300,"
+                    " 'screenshot': false}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    wait = qdict_get_qdict(ret, "wait");
+    g_assert(!qdict_get_bool(wait, "matched"));
+    g_assert_cmpint(qdict_get_int(wait, "changed-before-ms"), >=, 400);
+    g_assert_cmpint(qdict_get_int(wait, "changed-before-ms"), <, 60000);
+    g_assert(strstr(qdict_get_str(ret, "summary"), "; the screen last changed"
+                    " "));
+    g_assert(strstr(qdict_get_str(ret, "summary"), " ms before the wait"
+                    " began"));
+    qobject_unref(rsp);
+
+    /* a wait that saw a change does not say it */
+    qtest_qmp_send(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                   " {'until': 'change', 'timeout-ms': 5000,"
+                   " 'screenshot': false}}");
+    g_usleep(300 * 1000);
+    screen_fill(&s, 100, 50, 40, 20, 0x000000);
+    rsp = screen_wait_reply(&s);
+    wait = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "wait");
+    g_assert(qdict_get_bool(wait, "matched"));
+    g_assert(!qdict_haskey(wait, "changed-before-ms"));
     qobject_unref(rsp);
 
     screen_free(&s);
@@ -1764,6 +1815,25 @@ static void test_pointer_edge(void)
 }
 
 /*
+ * The root window's X just left of a window's frame: a wiggle down and
+ * right takes it onto the frame, where X shows the resize pointer, then
+ * the window's arrow, so no image moved with the mouse.  pointer-locate
+ * must wiggle the other way and find the middle of the X.
+ */
+static void test_pointer_turn(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.frame = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 120, 110, 0, NULL);
+    fake_locate_at(&g, FRAME_X - 4, 250, "the middle of the pointer image",
+                   1, 1);
+    screen_free(&g.s);
+}
+
+/*
  * When the user tells where the pointer is (the guest moved it, and
  * nothing could find it), lemu takes that, and moves from there
  */
@@ -2492,13 +2562,14 @@ static char *uart_gets(QTestState *qts)
 
 /*
  * Be the shell for one serial-run: echo the line it types, then print
- * @answer, in which each "@" stands for the start of the end marker.
+ * @answer, in which each @mark stands for the start of the end marker.
  * Returns the line.
  */
-static char *shell_answer(QTestState *qts, const char *answer)
+static char *shell_answer_mark(QTestState *qts, const char *answer,
+                               char mark)
 {
     char *line = uart_gets(qts);
-    const char *m = strstr(line, "echo __lemu");
+    const char *m = g_strrstr(line, "echo __lemu");
     g_autoptr(GString) out = g_string_new(NULL);
     g_autofree char *marker = NULL;
     const char *p;
@@ -2508,7 +2579,7 @@ static char *shell_answer(QTestState *qts, const char *answer)
         marker = g_strndup(m, strchr(m, '$') - m);
     }
     for (p = answer; *p; p++) {
-        if (*p == '@') {
+        if (*p == mark) {
             g_assert(marker);
             g_string_append(out, marker);
         } else {
@@ -2517,6 +2588,12 @@ static char *shell_answer(QTestState *qts, const char *answer)
     }
     uart_puts(qts, out->str);
     return line;
+}
+
+/* The same, with "@" for the end marker */
+static char *shell_answer(QTestState *qts, const char *answer)
+{
+    return shell_answer_mark(qts, answer, '@');
 }
 
 /* serial-run with @args, the shell answering @answer; the line to @line */
@@ -2755,6 +2832,85 @@ static void test_serial_run(void)
     g_assert(qdict_haskey(rsp, "error"));
     qobject_unref(rsp);
     g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+
+    qtest_quit(qts);
+}
+
+/*
+ * A command with '#' or '@': serial-run first types a line that shows
+ * what the tty does with them.  Old Unix takes them as the erase and kill
+ * keys, and a '\' before one makes it an ordinary character.  In the
+ * answers "%" stands for the end marker.
+ */
+static QDict *run_tty(QTestState *qts, const char *args, const char *probe,
+                      const char *answer, char **line)
+{
+    char *typed;
+
+    qtest_qmp_send(qts, "{'execute': 'serial-run', 'arguments': %p}",
+                   qobject_from_json(args, &error_abort));
+    typed = shell_answer_mark(qts, probe, '%');
+    g_assert(g_str_has_prefix(typed, "echo __lemuk_@echo __lemue_"));
+    g_free(typed);
+    if (answer) {
+        *line = shell_answer_mark(qts, answer, '%');
+    }
+    return wait_reply(qts);
+}
+
+static void test_serial_run_tty(void)
+{
+    QTestState *qts = serial_init();
+    QDict *rsp, *ret;
+    char *line;
+
+    /* a modern tty: the command goes as it is */
+    rsp = run_tty(qts, "{'command': \"grep -c '^#' f; echo u@h\"}",
+                  "__lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__\r\n"
+                  "%0__\r\n$ ", "3\r\nu@h\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "grep -c '^#' f; echo u@h; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "the tty takes"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
+    qobject_unref(rsp);
+
+    /* System V's own keys: a '\' before each, also after the user's '\' */
+    rsp = run_tty(qts, "{'command': \"echo u@h 'a\\\\#b'\"}",
+                  "__lemue_#@ echo __lemuf_y__\r\n%0__\r\n$ ",
+                  "u@h a\\#b\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "echo u\\@h 'a\\\\#b'; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "the tty takes # and @ as its erase and kill keys"));
+    qobject_unref(rsp);
+
+    /* only '#' is special: '@' stays as it is */
+    rsp = run_tty(qts, "{'command': 'echo a#b c@d'}",
+                  "__lemuk_@echo __lemue_#\\@ echo __lemuf_y__\r\n"
+                  "%0__\r\n$ ", "a#b c@d\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "echo a\\#b c@d; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(strstr(qdict_get_str(ret, "summary"), "# as its erase key"));
+    qobject_unref(rsp);
+
+    /* the '\' does not help: the command is not typed at all */
+    rsp = run_tty(qts, "{'command': 'echo a#b'}",
+                  "__lemuf_y__\r\n%0__\r\n$ ", NULL, NULL);
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "stty erase"));
+    qobject_unref(rsp);
+    g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+
+    /* not a Unix shell: no test line */
+    rsp = run(qts, "{'command': 'x #1', 'shell': 'none', 'prompt': '^ok $'}",
+              "ok ", &line);
+    g_assert_cmpstr(line, ==, "x #1");
+    g_free(line);
+    qobject_unref(rsp);
 
     qtest_quit(qts);
 }
@@ -7363,6 +7519,70 @@ out:
 }
 
 /*
+ * SVR4 in.telnetd (UnixWare, ICL DRS/NX) sends its greeting before its
+ * first option, and the login prompt only after the terminal type.
+ */
+static gpointer telnet_greet_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd = telnet_accept(ts->fd);
+
+    TN_SEND(fd, "\r\n\r\nUnix(r) System V Release 4.2 (svr4)\r\n\r\n"
+                TN_IAC TN_DO TN_TTYPE);
+    if (!TN_EXPECT(ts, fd, "option answer", TN_IAC TN_WILL TN_TTYPE)) {
+        goto out;
+    }
+    TN_SEND(fd, TN_IAC TN_SB TN_TTYPE "\x01" TN_IAC TN_SE);
+    if (!TN_EXPECT(ts, fd, "terminal type",
+                   TN_IAC TN_SB TN_TTYPE "\x00" "VT100" TN_IAC TN_SE)) {
+        goto out;
+    }
+    TN_SEND(fd, "svr4 Login: ");
+    telnet_drain(ts, fd);
+out:
+    close(fd);
+    return NULL;
+}
+
+static void test_bridge_wait_telnet_greet(void)
+{
+    TelnetServer ts = { 0 };
+    Bridge b;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    QDict *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", telnet_greet_server, &ts);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"until\":"
+                           " \"port\", \"port\": %d, \"expect\": \"Login:\","
+                           " \"timeout-ms\": 20000}}}", ts.port);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    g_assert(qdict_get_bool(json, "done"));
+    g_assert(qdict_get_bool(json, "telnet"));
+    g_assert_cmpint(qdict_get_int(json, "tries"), ==, 1);
+    g_assert(strstr(qdict_get_str(json, "answer"), "System V Release 4.2"));
+    g_assert(strstr(qdict_get_str(json, "answer"), "svr4 Login: "));
+    qobject_unref(ret);
+
+    bridge_stop(&b);
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+}
+
+/*
  * vm-wait until port with expect on a telnet port: it must answer the
  * options, or the server never shows the text expect waits for
  */
@@ -7435,9 +7655,12 @@ int main(int argc, char **argv)
 
     qtest_add_func("/mcp/bridge", test_bridge);
     qtest_add_func("/mcp/bridge/wait-telnet", test_bridge_wait_telnet);
+    qtest_add_func("/mcp/bridge/wait-telnet-greet",
+                   test_bridge_wait_telnet_greet);
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
+    qtest_add_func("/mcp/screen/change-before", test_screen_change_before);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);
     qtest_add_func("/mcp/screen/layout", test_screen_layout);
     qtest_add_func("/mcp/screen/none", test_screen_none);
@@ -7462,6 +7685,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
     qtest_add_func("/mcp/pointer/side", test_pointer_side);
     qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
+    qtest_add_func("/mcp/pointer/turn", test_pointer_turn);
     qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
     qtest_add_func("/mcp/pointer/first", test_pointer_first);
     qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
@@ -7497,6 +7721,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
+    qtest_add_func("/mcp/serial/run-tty", test_serial_run_tty);
     qtest_add_func("/mcp/serial/telnet", test_serial_telnet);
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);

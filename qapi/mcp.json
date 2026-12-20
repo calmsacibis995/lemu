@@ -184,6 +184,10 @@
 #
 # @frame: frame number at the end
 #
+# @changed-before-ms: on a wait that counted no change: how long
+#     before it began the screen last changed (a change the wait does
+#     not count, which may be the one waited for)
+#
 # @animations: areas that kept changing on their own during the wait,
 #     such as a clock or a graph
 #
@@ -196,7 +200,8 @@
             '*changed-after-ms': 'int', '*stable-after-ms': 'int',
             'changed-pixels': 'int', '*box': 'ScreenRegion',
             '*changes': 'int', '*last-box': 'ScreenRegion',
-            'frame': 'int', '*animations': [ 'ScreenRegion' ],
+            'frame': 'int', '*changed-before-ms': 'int',
+            '*animations': [ 'ScreenRegion' ],
             '*found': 'McpTextMatch' } }
 
 ##
@@ -572,7 +577,10 @@
 #     Wait until the screen changes, becomes stable, a pixel has a
 #     colour, or a text-mode screen shows some text.  Use it instead
 #     of sleeping.  change-then-stable waits for something to happen,
-#     then for it to settle.  Changes smaller than @min-pixels and
+#     then for it to settle; a change before the call does not count
+#     (if none comes, the answer says when the screen last changed:
+#     it may already show what you waited for, so give an input its
+#     own "then").  Changes smaller than @min-pixels and
 #     blinking text cursors are not counted.  One call can wait up to
 #     25 minutes; for a longer install, call it again.  If a clock or
 #     a graph keeps the screen from settling, use @ignore-animation.
@@ -770,7 +778,9 @@
 #     mouse-drag), never homing or measuring there.  On such a guest
 #     a look nudges the mouse in steps the guest does not speed up,
 #     so the pointer ends where it was; with a button held it nudges
-#     sideways only, so the pointer stays on its menu row.
+#     sideways only, so the pointer stays on its menu row.  Where a
+#     nudge changes the pointer's shape, as from an I-beam onto a
+#     window's frame, a look nudges another way, half as far.
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -1356,7 +1366,12 @@
 #     (Ctrl-C) with serial-write.  Calls on one port take turns, and
 #     wait for the end of a command that an earlier call left running
 #     (after its timeout or a cancel), unless serial-write was used
-#     since.
+#     since.  Old Unix ttys take # as the erase key and @ as the kill
+#     key until stty changes them, so for a command with # or @ in a
+#     Unix shell lemu first types a test line, then puts a \ before
+#     each # or @ that the tty would eat (the summary says so).  If a
+#     \ does not help there, it types nothing and says so: run stty
+#     erase '^h' kill '^u' first.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
@@ -1502,7 +1517,9 @@
 #     corner, the tip of an arrow, or its top-right corner for X's own
 #     arrow, which points up and to the right, as in X's menus.
 #     When it sees only a part of the pointer, it fits the image it
-#     last saw whole to the screen.  A busy guest may draw the
+#     last saw whole to the screen.  Where the nudge changes the
+#     pointer's shape (an I-beam that goes onto a window's frame), it
+#     nudges another way, half as far.  A busy guest may draw the
 #     pointer late; it waits up to a second
 #     for that.  Use it when clicks land in the wrong place.  When it
 #     cannot find the pointer (a shape it does not know), find the
