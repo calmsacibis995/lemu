@@ -2716,6 +2716,26 @@ static void test_serial_run(void)
                               ", 1 line:\nls: /nope: No such file"));
     qobject_unref(rsp);
 
+    /* a progress meter's line shows once, as the terminal shows it */
+    rsp = run(qts, "{'command': 'pkg update'}",
+              "Fetching 1%\rFetching 50%\rFetching 100%\r\n"
+              "Done\r\n@0__\r\n$ ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
+                              ", 2 lines:\nFetching 100%\nDone"));
+    qobject_unref(rsp);
+
+    /* one drawn over with backspaces, as pkg does on a console */
+    rsp = run(qts, "{'command': 'pkg refresh'}",
+              "Refreshing 1 kB\b\b\b\b2 kB\b\b\b\b10 MB\r\n"
+              "abc\b\bX\r\n@0__\r\n$ ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
+                              ", 2 lines:\nRefreshing 10 MB\naXc"));
+    qobject_unref(rsp);
+
     /* output with no newline at its end */
     rsp = run(qts, "{'command': 'printf foo'}", "foo@0__\r\n$ ", NULL);
     ret = qdict_get_qdict(rsp, "return");
