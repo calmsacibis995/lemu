@@ -158,6 +158,11 @@ enum {
     PIX_CNTL_MIXSEL_TRANS   = 0x00C0,
 };
 
+typedef enum {
+    S3_MODEL_TRIO,
+    S3_MODEL_VISION864,
+} S3Model;
+
 typedef struct S3PolyEdge {
     int x;
     int y;
@@ -174,6 +179,7 @@ typedef struct S3PolyEdge {
 typedef struct S3TrioState {
     PCIDevice dev;
     VGACommonState vga;
+    uint8_t model;
     MemoryRegion mmio_window;
     MemoryRegion linear_fb;
     bool lfb_mapped;
@@ -275,6 +281,12 @@ typedef struct S3TrioClass {
 
 OBJECT_DECLARE_TYPE(S3TrioState, S3TrioClass, S3_TRIO)
 
+static inline bool s3_is_vision864(S3TrioState *s)
+{
+    return s->model == S3_MODEL_VISION864 ||
+           S3_TRIO_GET_CLASS(s)->vision864;
+}
+
 /* FIXME: remove forward declarations */
 static uint32_t get_color_from_mix(S3TrioState *s, uint16_t mix);
 static uint32_t get_current_destination_bitmap(S3TrioState *s);
@@ -314,7 +326,7 @@ static void s3_trio_update_lfb(S3TrioState *s)
     uint32_t base = (s->vga.cr[0x59] << 24) | (s->vga.cr[0x5a] << 16);
     unsigned code = s->vga.cr[0x58] & 0x03;
     uint64_t size = code < 3 ? law_size[code] :
-                    (S3_TRIO_GET_CLASS(s)->vision864 ? 8 * MiB : 4 * MiB);
+                    (s3_is_vision864(s) ? 8 * MiB : 4 * MiB);
     bool enable = (s->vga.cr[0x58] & 0x10) || (s->advfunc_cntl & 0x10);
 
     if (size > memory_region_size(&s->vga.vram)) {
@@ -433,7 +445,7 @@ static int s3_pixel_depth(S3TrioState *s)
 {
     unsigned fmt = (s->vga.cr[0x67] >> 4) & 0xf;
 
-    if (S3_TRIO_GET_CLASS(s)->vision864) {
+    if (s3_is_vision864(s)) {
         switch (fmt) {
         case 2:
         case 3:
@@ -619,6 +631,34 @@ static bool s3_clipped(S3TrioState *s, int x, int y)
     return (s->color_compare & 0x20) ? inside : !inside;
 }
 
+static uint32_t s3_mono_pixel(S3TrioState *s, bool fg, uint8_t cpu,
+                              uint32_t *src_out)
+{
+    uint16_t mix = fg ? s->frgd_mix : s->bkgd_mix;
+    uint32_t mask = s3_pixel_mask(s);
+    uint32_t src;
+    uint32_t dst = get_current_destination_bitmap(s);
+
+    switch (mix & FRGD_MIX_FSS_MASK) {
+    case FRGD_MIX_FSS_BKGD:
+        src = s->bkgd_color;
+        break;
+    case FRGD_MIX_FSS_FRGD:
+        src = s->frgd_color;
+        break;
+    case FRGD_MIX_FSS_PIX:
+        src = cpu;
+        break;
+    default:
+        src = 0;
+        break;
+    }
+    if (src_out) {
+        *src_out = src & mask;
+    }
+    return s3_mix_op(mix & 0x0f, src & mask, dst & mask, mask);
+}
+
 /* Eight-direction step used by radial lines and short strokes. */
 static const int s3_step_x[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
 static const int s3_step_y[8] = { 0, -1, -1, -1, 0, 1, 1, 1 };
@@ -771,11 +811,29 @@ static void do_cmd_write_pixel(S3TrioState *s, uint32_t value, int data_bits)
                 (i / 8) : (nbytes - 1 - i / 8);
             uint8_t byte = (value >> (8 * byteidx)) & 0xff;
 
-            if (byte & (1u << (7 - (i % 8)))) {
-                color = raster_op(s, s->frgd_mix, &src);
-            } else {
-                color = raster_op(s, s->bkgd_mix, &src);
+            color = s3_mono_pixel(s, byte & (1u << (7 - (i % 8))),
+                                  byte, &src);
+            do_cmd_write_one_pixel(s, color, src);
+            move_to_next_pixel(s);
+            if (!(s->gp_stat & (GP_STAT_BUSY | GP_STAT_DATA_AVAIL))) {
+                break;
             }
+            if (s->min_axis != min_axis) {
+                break;
+            }
+        }
+    } else if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) == PIX_CNTL_MIXSEL_VAR) {
+        /* Monochrome mask bits select the foreground or background mix. */
+        size = data_bits;
+        for (i = 0; i < size; i++) {
+            int min_axis = s->min_axis;
+            unsigned nbytes = size / 8;
+            unsigned byteidx = (s->cmd & CMD_BYTSEQ) ?
+                (i / 8) : (nbytes - 1 - i / 8);
+            uint8_t byte = (value >> (8 * byteidx)) & 0xff;
+
+            color = s3_mono_pixel(s, byte & (1u << (7 - (i % 8))),
+                                  byte, &src);
             do_cmd_write_one_pixel(s, color, src);
             move_to_next_pixel(s);
             if (!(s->gp_stat & (GP_STAT_BUSY | GP_STAT_DATA_AVAIL))) {
@@ -955,16 +1013,6 @@ static uint32_t s3_mix_op(unsigned op, uint32_t src, uint32_t dst,
     }
 }
 
-/*
- * VRAM-mask mode (PIX_CNTL FSS bits 11b) collapses a source pixel to a
- * boolean against RD_MASK, which then selects the foreground/background mix
- * (86Box s3_accel_start()).
- */
-static bool s3_vram_mask(S3TrioState *s)
-{
-    return (s->pix_cntl & 0xc0) == 0xc0;
-}
-
 /* Select the source operand of a mix register before the ROP. */
 static uint32_t s3_select_mix_source(S3TrioState *s, uint16_t mix,
                                      uint32_t src)
@@ -979,13 +1027,7 @@ static uint32_t s3_select_mix_source(S3TrioState *s, uint16_t mix,
     case FRGD_MIX_FSS_PIX:
         return s->pix_trans & mask;
     case FRGD_MIX_FSS_BMP:
-        src &= mask;
-        if (s3_vram_mask(s) && (s->cmd & CMD_DRAW)) {
-            uint32_t rd = s->rd_mask & mask;
-
-            src = (src & rd) == rd;
-        }
-        return src;
+        return src & mask;
     default:
         return src & mask;
     }
@@ -1008,22 +1050,7 @@ static uint32_t s3_mix_pixel(S3TrioState *s, uint16_t mix, uint32_t src,
 static uint32_t s3_pixel_data_source(S3TrioState *s, uint32_t cpu,
                                      uint16_t *mix_out)
 {
-    uint32_t mask = s3_pixel_mask(s);
     uint16_t mix = s->frgd_mix;
-    uint32_t dst;
-
-    if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) == PIX_CNTL_MIXSEL_TRANS) {
-        /* The destination's read-enabled planes select the mix register. */
-        uint32_t rd = s->rd_mask & mask;
-
-        dst = get_current_destination_bitmap(s);
-        if ((dst & rd) != rd) {
-            mix = s->bkgd_mix;
-        }
-    } else if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) != PIX_CNTL_MIXSEL_FOREMIX) {
-        qemu_log_mask(LOG_UNIMP, "s3_trio: pixel transfer MIXSEL 0x%x\n",
-                      (s->pix_cntl & PIX_CNTL_MIXSEL_MASK) >> 6);
-    }
 
     *mix_out = mix;
     switch (mix & FRGD_MIX_FSS_MASK) {
@@ -1062,10 +1089,7 @@ static void s3_do_cmd_patblt(S3TrioState *s)
     int src_y = s->cur_y;
     int dst_x = s->destx_diastp;
     int dst_y = s->desty_axstep;
-    int res_width, res_height;
     int x, y;
-
-    s->vga.get_resolution(&s->vga, &res_width, &res_height);
 
     for (y = 0; y < height; y++) {
         for (x = 0; x < width; x++) {
@@ -1075,18 +1099,15 @@ static void s3_do_cmd_patblt(S3TrioState *s)
             int sy = src_y + ((dst_y + dy * y) & 7);
             uint32_t src_off, dst_off;
             uint32_t src, dst, out;
+            int mixsel = s->pix_cntl & PIX_CNTL_MIXSEL_MASK;
 
-            if (px < 0 || py < 0 || px >= res_width || py >= res_height) {
+            if (px < 0 || py < 0) {
                 continue;
             }
             if (s3_clipped(s, px, py)) {
                 continue;
             }
-            /*
-             * The pattern is usually kept in off-screen display memory, so
-             * only the destination is clipped to the visible area; the source
-             * just has to be inside display memory.
-             */
+            /* The pattern may be off-screen; only memory bounds apply. */
             src_off = s3_pixel_offset(s, sx, sy, NULL);
             dst_off = s3_pixel_offset(s, px, py, NULL);
             if (sx < 0 || sy < 0 ||
@@ -1099,27 +1120,15 @@ static void s3_do_cmd_patblt(S3TrioState *s)
             src = s3_read_pixel(s, src_off);
             dst = s3_read_pixel(s, dst_off);
 
-            switch (s->pix_cntl & PIX_CNTL_MIXSEL_MASK) {
-            case PIX_CNTL_MIXSEL_TRANS: {
-                uint32_t mask = s3_pixel_mask(s);
-                uint32_t rd = s->rd_mask & mask;
-                bool use_fg = ((src & rd) == rd);
-
-                out = s3_mix_pixel(s, use_fg ? s->frgd_mix : s->bkgd_mix,
+            if (mixsel == PIX_CNTL_MIXSEL_TRANS ||
+                mixsel == PIX_CNTL_MIXSEL_PATTERN) {
+                out = s3_mix_pixel(s,
+                                   (src & s->rd_mask) ? s->frgd_mix
+                                                      : s->bkgd_mix,
                                    src, dst);
-                break;
-            }
-            case PIX_CNTL_MIXSEL_FOREMIX:
+            } else {
                 out = s3_mix_pixel(s, s->frgd_mix, src, dst);
-                break;
-            default:
-                qemu_log_mask(LOG_UNIMP,
-                              "s3_trio: PatBLT MIXSEL 0x%x unimplemented\n",
-                              (s->pix_cntl & PIX_CNTL_MIXSEL_MASK) >> 6);
-                out = s3_mix_pixel(s, s->frgd_mix, src, dst);
-                break;
             }
-
             if (s->cmd & CMD_DRAW) {
                 s3_write_pixel(s, dst_off, out, src);
             }
@@ -1389,7 +1398,7 @@ static void s3_do_cmd_polygon(S3TrioState *s, int cmd)
     int bpp = s3_pixel_bytes(s);
     int x_count;
 
-    if (!S3_TRIO_GET_CLASS(s)->vision864) {
+    if (!s3_is_vision864(s)) {
         qemu_log_mask(LOG_UNIMP,
                       "s3_trio: polygon/trapezoid only on vision864 path\n");
         do_cmd_done(s);
@@ -1473,26 +1482,14 @@ static void s3_do_cmd_bitblt(S3TrioState *s)
             src = s3_read_pixel(s, src_off);
             dst = s3_read_pixel(s, dst_off);
             if (s->cmd & CMD_DRAW) {
+                int mixsel = s->pix_cntl & PIX_CNTL_MIXSEL_MASK;
                 uint32_t out;
 
-                /*
-                 * 86Box: in VRAM-mask mode the source pixel is collapsed by
-                 * RD_MASK and also selects the foreground/background mix.
-                 */
-                if (s3_vram_mask(s)) {
-                    uint32_t mask = s3_pixel_mask(s);
-                    uint32_t rd = s->rd_mask & mask;
-                    bool use_fg = ((src & rd) == rd);
-
-                    mix = use_fg ? s->frgd_mix : s->bkgd_mix;
-                    out = s3_mix_pixel(s, mix, src, dst);
-                } else {
-                    if ((s->pix_cntl & PIX_CNTL_MIXSEL_MASK) ==
-                        PIX_CNTL_MIXSEL_TRANS) {
-                        mix = (src & s->rd_mask) ? s->frgd_mix : s->bkgd_mix;
-                    }
-                    out = s3_mix_pixel(s, mix, src, dst);
+                if (mixsel == PIX_CNTL_MIXSEL_TRANS ||
+                    mixsel == PIX_CNTL_MIXSEL_PATTERN) {
+                    mix = (src & s->rd_mask) ? s->frgd_mix : s->bkgd_mix;
                 }
+                out = s3_mix_pixel(s, mix, src, dst);
                 s3_write_pixel(s, dst_off, out, src);
             }
         }
@@ -1819,12 +1816,10 @@ static uint32_t s3_trio_ioport_readb(void *opaque, uint32_t addr)
     uint32_t *w;
 
     if (address_to_reg(addr & ~0x1) == REG_GP_STAT) {
-        uint16_t stat = s->gp_stat | GP_STAT_FIFO_EMPTY;
+        uint16_t stat = (s->gp_stat & ~GP_STAT_DATA_AVAIL) |
+                        GP_STAT_FIFO_EMPTY;
 
         val = (stat >> ((addr & 1) * 8)) & 0xff;
-        if (addr & 1) {
-            s->gp_stat &= ~GP_STAT_DATA_AVAIL;
-        }
         trace_s3_vga_io_readb(addr, val);
         return val;
     }
@@ -1863,8 +1858,7 @@ static uint32_t s3_trio_ioport_readw(void *opaque, uint32_t addr)
     uint32_t *w;
 
     if (address_to_reg(addr) == REG_GP_STAT) {
-        val = s->gp_stat | GP_STAT_FIFO_EMPTY;
-        s->gp_stat &= ~GP_STAT_DATA_AVAIL;
+        val = (s->gp_stat & ~GP_STAT_DATA_AVAIL) | GP_STAT_FIFO_EMPTY;
         trace_s3_vga_io_readw(addr, val);
         return val;
     }
@@ -2238,16 +2232,13 @@ static uint64_t s3_mmio_window_read(void *opaque, hwaddr addr, unsigned size)
         }
 
         if (address_to_reg(addr & ~0x1) == REG_GP_STAT) {
-            uint16_t stat = s->gp_stat | GP_STAT_FIFO_EMPTY;
+            uint16_t stat = (s->gp_stat & ~GP_STAT_DATA_AVAIL) |
+                            GP_STAT_FIFO_EMPTY;
 
             if (size == 1) {
                 val = (stat >> ((addr & 1) * 8)) & 0xff;
-                if (addr & 1) {
-                    s->gp_stat &= ~GP_STAT_DATA_AVAIL;
-                }
             } else {
                 val = stat;
-                s->gp_stat &= ~GP_STAT_DATA_AVAIL;
             }
             return val;
         }
@@ -2293,7 +2284,6 @@ static const MemoryRegionOps s3_mmio_window_ops = {
 static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
 {
     S3TrioState *s = opaque;
-    S3TrioClass *sc = S3_TRIO_GET_CLASS(s);
     uint32_t val;
 
     if (vga_ioport_invalid(&s->vga, addr)) {
@@ -2310,10 +2300,10 @@ static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
             val = 0x88;
             break;
         case 0x2e:
-            val = sc->vision864 ? 0xc1 : 0x10;
+            val = s3_is_vision864(s) ? 0xc1 : 0x10;
             break;
         case 0x30:
-            val = sc->vision864 ? 0xc1 : 0xe0;
+            val = s3_is_vision864(s) ? 0xc1 : 0xe0;
             break;
         case 0x36:
         {
@@ -2765,7 +2755,7 @@ static void s3_trio_get_resolution(VGACommonState *s, int *pwidth, int *pheight)
             break;
         case 24:
             /* Vision864 counts two thirds of the 24 bpp width. */
-            if (S3_TRIO_GET_CLASS(st)->vision864) {
+            if (s3_is_vision864(st)) {
                 w = (w << 1) / 3;
             } else {
                 w /= 3;
@@ -2939,6 +2929,8 @@ static VMStateDescription vmstate_s3_trio = {
 
 static const Property s3_trio_properties[] = {
     DEFINE_PROP_UINT32("vram_size_mb", S3TrioState, vga.vram_size_mb, 0),
+    /* 0 = Trio (default), 1 = Vision864 */
+    DEFINE_PROP_UINT8("model", S3TrioState, model, S3_MODEL_TRIO),
 };
 
 static void s3_trio_reset(DeviceState *d)
@@ -2962,7 +2954,7 @@ static void s3_trio_reset(DeviceState *d)
     s->last_cursor_addr = 0;
     s->last_cursor_hash = 0;
 
-    s->crtc_seq_shared = S3_TRIO_GET_CLASS(s)->vision864;
+    s->crtc_seq_shared = s3_is_vision864(s);
 
     /* Power-on strap values, as in 86Box s3_init(). */
     s->vga.cr[0x37] = 0xe5; /* PCI configuration register 2 */
@@ -3318,13 +3310,21 @@ static void s3_trio_realize(PCIDevice *dev, Error **errp)
     MemoryRegion* vga_io_memory;
     I2CBus *i2cbus;
 
+    if (s->model > S3_MODEL_VISION864) {
+        error_setg(errp, "model must be 0 (Trio) or 1 (Vision864)");
+        return;
+    }
+    if (s3_is_vision864(s)) {
+        pci_config_set_device_id(dev->config, PCI_DEVICE_ID_S3_VISION864);
+    }
+
     s3_trio_skip_missing_vgabios(dev);
 
     if (s->vga.vram_size_mb == 0) {
         /* The Vision864 board has at most 4 MB of video memory. */
-        s->vga.vram_size_mb = S3_TRIO_GET_CLASS(s)->vision864 ? 4 : 8;
+        s->vga.vram_size_mb = s3_is_vision864(s) ? 4 : 8;
     }
-    s->crtc_seq_shared = S3_TRIO_GET_CLASS(s)->vision864;
+    s->crtc_seq_shared = s3_is_vision864(s);
 
     /* setup VGA */
     if (!vga_common_init(&s->vga, OBJECT(dev), errp)) {
