@@ -11,6 +11,7 @@ system_ss.add(when: 'CONFIG_FW_CFG_DMA', if_true: files('ramfb-standalone.c'))
 system_ss.add(when: 'CONFIG_VGA_CIRRUS', if_true: files('cirrus_vga.c'))
 system_ss.add(when: ['CONFIG_VGA_CIRRUS', 'CONFIG_VGA_ISA'], if_true: files('cirrus_vga_isa.c'))
 system_ss.add(when: 'CONFIG_G364FB', if_true: files('g364fb.c'))
+system_ss.add(when: 'CONFIG_G300FB', if_true: files('g300fb.c'))
 system_ss.add(when: 'CONFIG_JAZZ_LED', if_true: files('jazz_led.c'))
 system_ss.add(when: 'CONFIG_PL110', if_true: files('pl110.c'))
 system_ss.add(when: 'CONFIG_IMX6UL_LCDIF', if_true: files('imx6ul_lcdif.c'))
@@ -37,8 +38,14 @@ system_ss.add(when: 'CONFIG_SM501', if_true: files('sm501.c'))
 system_ss.add(when: 'CONFIG_TCX', if_true: files('tcx.c'))
 system_ss.add(when: 'CONFIG_CG3', if_true: files('cg3.c'))
 system_ss.add(when: 'CONFIG_P9100', if_true: files('p9100.c'))
-system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c'))
+system_ss.add(when: 'CONFIG_CG14', if_true: files('cg14.c', 'sun-sx.c'))
+system_ss.add(when: 'CONFIG_CG6', if_true: files('cg6.c'))
+system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c', 'nubus-lemufb.c', 'nubus-mdc824.c',
+                                                   'nubus-toby.c'))
 system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c'))
+system_ss.add(when: 'CONFIG_ACORN_ARCHIMEDES', if_true: files('acorn_vidc.c'))
+system_ss.add(when: 'CONFIG_ACORN_RISCPC', if_true: files('acorn_vidc20.c'))
+system_ss.add(when: 'CONFIG_LISA', if_true: files('lisa_video.c'))
 
 system_ss.add(when: 'CONFIG_VGA', if_true: files('vga.c'))
 system_ss.add(when: 'CONFIG_VIRTIO', if_true: files('virtio-dmabuf.c'))
@@ -79,6 +86,7 @@ system_ss.add(when: 'CONFIG_ATI_VGA', if_true: [files('radeon.c', 'radeon_2d.c',
                                                      'radeon_3d.c',
                                                      'radeon_cp.c'),
                                                pixman])
+system_ss.add(when: 'CONFIG_ATI_RAGE_PRO', if_true: files('ati_rage_pro.c'))
 system_ss.add(when: 'CONFIG_S3_VGA', if_true: [files('s3_vga.c'), pixman])
 system_ss.add(when: 'CONFIG_NVIDIA_QUADRO2', if_true: files('nvidia_quadro2.c'))
 

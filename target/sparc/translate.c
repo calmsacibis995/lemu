@@ -196,11 +196,14 @@ typedef struct DisasContext {
 #ifdef TARGET_SPARC64
     bool hypervisor;
     bool idle_halt;
+    bool hv_native;     /* the sun4v-ldom machine: QEMU is the hypervisor */
 #else
     bool fsr_qne;
+    bool fp_pending;
     bool sunos_idle;
     bool solaris_idle;
     bool solaris_idle_mp;
+    bool linux_idle;
 #endif
 #endif
 
@@ -1505,8 +1508,35 @@ static bool gen_trap_ifnofpu(DisasContext *dc)
     return false;
 }
 
+/*
+ * In fp_exception_pending state, any floating-point instruction (FPop,
+ * FBfcc, floating-point load or store including STFSR and STDFQ) takes
+ * the deferred fp_exception trap.  addr and align are for the alignment
+ * check of a load or store, which has the higher trap priority.  That
+ * check follows V8: a doubleword access must be 8-byte aligned (the
+ * accesses themselves only check 4 bytes, MO_ALIGN_4).
+ */
+static bool gen_trap_iffppending(DisasContext *dc, TCGv addr, int align)
+{
+#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    if (dc->fp_pending) {
+        finishing_insn(dc);
+        save_state(dc);
+        gen_helper_fp_deferred_trap(tcg_env,
+                                    addr ? addr : tcg_constant_tl(0),
+                                    tcg_constant_i32(align));
+        dc->base.is_jmp = DISAS_NORETURN;
+        return true;
+    }
+#endif
+    return false;
+}
+
 static bool gen_trap_iffpexception(DisasContext *dc)
 {
+    if (gen_trap_iffppending(dc, NULL, 0)) {
+        return true;
+    }
 #if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
     /*
      * There are 3 states for the sparc32 fpu:
@@ -1520,10 +1550,10 @@ static bool gen_trap_iffpexception(DisasContext *dc)
      * return to fp_exception_pending state, set FSR.FTT to sequence_error,
      * and the insn will not be entered into the FQ.
      *
-     * In QEMU, we do not model the fp_exception_pending state and
-     * instead populate FQ and raise the exception immediately.
-     * But we can still honor fp_exception state by noticing when
-     * the FQ is not empty.
+     * In QEMU, an IEEE 754 exception enters fp_exception_pending
+     * (gen_trap_iffppending above).  Other exceptions populate FQ and
+     * raise the exception immediately.  fp_exception state is noticed
+     * by the FQ not being empty.
      */
     if (dc->fsr_qne) {
         gen_op_fpexception_im(dc, FSR_FTT_SEQ_ERROR);
@@ -1549,6 +1579,7 @@ typedef enum {
     GET_ASI_SHORT,
     GET_ASI_BCOPY,
     GET_ASI_BFILL,
+    GET_ASI_PST,
 } ASIType;
 
 typedef struct {
@@ -1697,6 +1728,12 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_S:
         case ASI_FL16_SL:
         case ASI_MON_S:
+        case ASI_PST8_S:
+        case ASI_PST8_SL:
+        case ASI_PST16_S:
+        case ASI_PST16_SL:
+        case ASI_PST32_S:
+        case ASI_PST32_SL:
             if (mem_idx == MMU_USER_IDX) {
                 mem_idx = MMU_USER_SECONDARY_IDX;
             } else if (mem_idx == MMU_KERNEL_IDX) {
@@ -1785,6 +1822,21 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_PL:
             memop = MO_BEUW;
             type = GET_ASI_SHORT;
+            break;
+        case ASI_PST8_P:
+        case ASI_PST8_S:
+        case ASI_PST8_PL:
+        case ASI_PST8_SL:
+        case ASI_PST16_P:
+        case ASI_PST16_S:
+        case ASI_PST16_PL:
+        case ASI_PST16_SL:
+        case ASI_PST32_P:
+        case ASI_PST32_S:
+        case ASI_PST32_PL:
+        case ASI_PST32_SL:
+            memop = MO_BEUQ;
+            type = GET_ASI_PST;
             break;
         }
         /* The little-endian asis all have bit 3 set.  */
@@ -1965,6 +2017,50 @@ static void gen_st_asi(DisasContext *dc, DisasASI *da, TCGv src, TCGv addr)
     }
 }
 
+/*
+ * Native sun4v hypervisor: tell the MMU fill that the memory access that
+ * follows is an atomic, which faults on a non-cacheable page (hv_translate()).
+ * The generated code costs two stores to env, and only on that machine.
+ */
+static void gen_hv_atomic(DisasContext *dc, bool on)
+{
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    if (dc->hv_native) {
+        tcg_gen_st_i32(tcg_constant_i32(on), tcg_env,
+                       offsetof(CPUSPARCState, hv_atomic));
+    }
+#endif
+}
+
+/*
+ * An atomic (swapa, casa, casxa) with an ASI that cannot do atomics.  A
+ * hyperprivileged ASI (0x30-0x7f) used from privileged mode is a
+ * privileged_action first: the T2 RTL (lsu_dcc_ctl.v priv_action) covers every
+ * alternate-space load and store, atomics included, and it outranks the
+ * access exception.  Anything else is an invalid ASI: data_access_exception
+ * with fault type 10 for the native hypervisor machine (the hardware's
+ * DAE_invalid_asi); the other machines keep what they always raised.
+ */
+static void gen_atomic_bad_asi(DisasContext *dc, DisasASI *da, TCGv addr)
+{
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    if (da->asi >= 0x30 && da->asi < 0x80 && !dc->hypervisor &&
+        (dc->def->features & CPU_FEATURE_HYPV)) {
+        gen_exception(dc, TT_PRIV_ACT);
+        return;
+    }
+    if (dc->hv_native) {
+        finishing_insn(dc);
+        save_state(dc);
+        gen_helper_atomic_bad_asi(tcg_env, addr);
+        dc->base.is_jmp = DISAS_NORETURN;
+        return;
+    }
+#endif
+    /* ??? Should be DAE_invalid_asi.  */
+    gen_exception(dc, TT_DATA_ACCESS);
+}
+
 static void gen_swap_asi(DisasContext *dc, DisasASI *da,
                          TCGv dst, TCGv src, TCGv addr)
 {
@@ -1972,12 +2068,13 @@ static void gen_swap_asi(DisasContext *dc, DisasASI *da,
     case GET_ASI_EXCP:
         break;
     case GET_ASI_DIRECT:
+        gen_hv_atomic(dc, true);
         tcg_gen_atomic_xchg_tl(dst, addr, src,
                                da->mem_idx, da->memop | MO_ALIGN);
+        gen_hv_atomic(dc, false);
         break;
     default:
-        /* ??? Should be DAE_invalid_asi.  */
-        gen_exception(dc, TT_DATA_ACCESS);
+        gen_atomic_bad_asi(dc, da, addr);
         break;
     }
 }
@@ -1989,12 +2086,13 @@ static void gen_cas_asi(DisasContext *dc, DisasASI *da,
     case GET_ASI_EXCP:
         return;
     case GET_ASI_DIRECT:
+        gen_hv_atomic(dc, true);
         tcg_gen_atomic_cmpxchg_tl(oldv, addr, cmpv, newv,
                                   da->mem_idx, da->memop | MO_ALIGN);
+        gen_hv_atomic(dc, false);
         break;
     default:
-        /* ??? Should be DAE_invalid_asi.  */
-        gen_exception(dc, TT_DATA_ACCESS);
+        gen_atomic_bad_asi(dc, da, addr);
         break;
     }
 }
@@ -2005,8 +2103,10 @@ static void gen_ldstub_asi(DisasContext *dc, DisasASI *da, TCGv dst, TCGv addr)
     case GET_ASI_EXCP:
         break;
     case GET_ASI_DIRECT:
+        gen_hv_atomic(dc, true);
         tcg_gen_atomic_xchg_tl(dst, addr, tcg_constant_tl(0xff),
                                da->mem_idx, MO_UB);
+        gen_hv_atomic(dc, false);
         break;
     default:
         /* ??? In theory, this should be raise DAE_invalid_asi.
@@ -3031,6 +3131,19 @@ static TCGv do_rdfprs(DisasContext *dc, TCGv dst)
 
 TRANS(RDFPRS, 64, do_rd_special, true, a->rd, do_rdfprs)
 
+/*
+ * The UltraSPARC Dispatch Control Register (%asr18): branch and return
+ * prediction, single issue. Nothing to do for TCG; it reads back as
+ * written. Sun's OpenBoot sets it at power-on.
+ */
+static TCGv do_rddcr(DisasContext *dc, TCGv dst)
+{
+    tcg_gen_ld_tl(dst, tcg_env, env64_field_offsetof(dcr));
+    return dst;
+}
+
+TRANS(RDDCR, 64, do_rd_special, supervisor(dc), a->rd, do_rddcr)
+
 static TCGv do_rdgsr(DisasContext *dc, TCGv dst)
 {
     gen_trap_ifnofpu(dc);
@@ -3446,6 +3559,13 @@ static void do_wrgsr(DisasContext *dc, TCGv src)
 }
 
 TRANS(WRGSR, 64, do_wr_special, a, true, do_wrgsr)
+
+static void do_wrdcr(DisasContext *dc, TCGv src)
+{
+    tcg_gen_st_tl(src, tcg_env, env64_field_offsetof(dcr));
+}
+
+TRANS(WRDCR, 64, do_wr_special, a, supervisor(dc), do_wrdcr)
 
 static void do_wrsoftint_set(DisasContext *dc, TCGv src)
 {
@@ -4231,10 +4351,12 @@ static bool do_shift_r(DisasContext *dc, arg_shiftr *a, bool l, bool u)
     dst = gen_dest_gpr(dc, a->rd);
 
     if (l) {
+        /*
+         * V9: SLL shifts all 64 bits, as SLLX does, with a 5-bit count.
+         * Sun's OpenBoot builds 64-bit numbers with it (the year of its
+         * version) and printed 0/07/25 for 2001/07/25 when it was cut.
+         */
         tcg_gen_shl_tl(dst, src1, src2);
-        if (!a->x) {
-            tcg_gen_ext32u_tl(dst, dst);
-        }
     } else if (u) {
         if (!a->x) {
             tcg_gen_ext32u_tl(dst, src1);
@@ -4278,7 +4400,8 @@ static bool do_shift_i(DisasContext *dc, arg_shifti *a, bool l, bool u)
         }
     } else {
         if (l) {
-            tcg_gen_deposit_z_tl(dst, src1, a->i, 32 - a->i);
+            /* V9: all 64 bits, see do_shift_r */
+            tcg_gen_shli_tl(dst, src1, a->i);
         } else if (u) {
             tcg_gen_extract_tl(dst, src1, a->i, 32 - a->i);
         } else {
@@ -4643,7 +4766,9 @@ static bool do_ld_fpr(DisasContext *dc, arg_r_r_ri_asi *a, MemOp sz)
     if (addr == NULL) {
         return false;
     }
-    if (gen_trap_if_nofpu_fpexception(dc)) {
+    if (gen_trap_ifnofpu(dc) ||
+        gen_trap_iffppending(dc, addr, memop_size(sz) - 1) ||
+        gen_trap_iffpexception(dc)) {
         return true;
     }
     if (sz == MO_128 && gen_trap_float128(dc)) {
@@ -4663,16 +4788,70 @@ TRANS(LDFA, 64, do_ld_fpr, a, MO_32)
 TRANS(LDDFA, 64, do_ld_fpr, a, MO_64)
 TRANS(LDQFA, 64, do_ld_fpr, a, MO_128)
 
+#ifdef TARGET_SPARC64
+static bool asi_is_pst(int asi)
+{
+    return (asi & 0xf0) == 0xc0 && (asi & 7) <= 5;
+}
+
+/*
+ * VIS partial store: stda %fN, [rs1] rs2, ASI_PST*.  The address is
+ * R[rs1] alone; R[rs2] holds the mask of the elements to write.  The
+ * Ultra 5 has one CPU, so a read, a merge and a write of the doubleword
+ * do the job.  Little-endian ASIs store the merged doubleword swapped.
+ */
+static bool do_st_pst(DisasContext *dc, arg_r_r_ri_asi *a, int asi)
+{
+    static const uint8_t esize[3] = { 1, 2, 4 };
+    TCGv addr = gen_ldst_addr(dc, a->rs1, true, 0);
+    TCGv_i64 bm, old, d;
+    DisasASI da;
+
+    if (gen_trap_ifnofpu(dc) || gen_trap_iffppending(dc, addr, 7)) {
+        return true;
+    }
+    da = resolve_asi(dc, asi, MO_BEUQ);
+    if (da.type == GET_ASI_EXCP) {
+        return advance_pc(dc);
+    }
+    bm = tcg_temp_new_i64();
+    gen_helper_pst_mask(bm, gen_load_gpr(dc, a->rs2_or_imm & 31),
+                        tcg_constant_i32(esize[(asi >> 1) & 3]));
+    old = tcg_temp_new_i64();
+    tcg_gen_qemu_ld_i64(old, addr, da.mem_idx, da.memop | MO_ALIGN);
+    d = tcg_temp_new_i64();
+    tcg_gen_and_i64(d, gen_load_fpr_D(dc, a->rd), bm);
+    tcg_gen_andc_i64(old, old, bm);
+    tcg_gen_or_i64(d, d, old);
+    tcg_gen_qemu_st_i64(d, addr, da.mem_idx, da.memop | MO_ALIGN);
+    return advance_pc(dc);
+}
+#endif
+
 static bool do_st_fpr(DisasContext *dc, arg_r_r_ri_asi *a, MemOp sz)
 {
-    TCGv addr = gen_ldst_addr(dc, a->rs1, a->imm, a->rs2_or_imm);
+    TCGv addr;
     DisasASI da;
+
+#ifdef TARGET_SPARC64
+    if (sz == MO_64 && a->asi != -1) {
+        int asi = a->asi < 0 ? dc->asi : a->asi;
+        if (asi_is_pst(asi)) {
+            return do_st_pst(dc, a, asi);
+        }
+    }
+#endif
+    addr = gen_ldst_addr(dc, a->rs1, a->imm, a->rs2_or_imm);
 
     if (addr == NULL) {
         return false;
     }
-    /* Store insns are ok in fp_exception_pending state. */
-    if (gen_trap_ifnofpu(dc)) {
+    /*
+     * Store insns are ok in fp_exception state, but take the trap in
+     * fp_exception_pending.
+     */
+    if (gen_trap_ifnofpu(dc) ||
+        gen_trap_iffppending(dc, addr, memop_size(sz) - 1)) {
         return true;
     }
     if (sz == MO_128 && gen_trap_float128(dc)) {
@@ -4706,7 +4885,7 @@ static bool trans_STDFQ(DisasContext *dc, arg_STDFQ *a)
         return raise_priv(dc);
     }
 #if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
-    if (gen_trap_ifnofpu(dc)) {
+    if (gen_trap_ifnofpu(dc) || gen_trap_iffppending(dc, addr, 7)) {
         return true;
     }
     if (!dc->fsr_qne) {
@@ -4753,7 +4932,8 @@ static bool trans_LDFSR(DisasContext *dc, arg_r_r_ri *a)
     if (addr == NULL) {
         return false;
     }
-    if (gen_trap_if_nofpu_fpexception(dc)) {
+    if (gen_trap_ifnofpu(dc) || gen_trap_iffppending(dc, addr, 3) ||
+        gen_trap_iffpexception(dc)) {
         return true;
     }
 
@@ -4814,8 +4994,9 @@ static bool do_stfsr(DisasContext *dc, arg_r_r_ri *a, MemOp mop)
     if (addr == NULL) {
         return false;
     }
-    /* Store insns are ok in fp_exception_pending state. */
-    if (gen_trap_ifnofpu(dc)) {
+    /* Ok in fp_exception state, but takes the trap in _pending. */
+    if (gen_trap_ifnofpu(dc) ||
+        gen_trap_iffppending(dc, addr, memop_size(mop) - 1)) {
         return true;
     }
 
@@ -5855,14 +6036,18 @@ static void sparc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     dc->hypervisor = (dc->base.tb->flags & TB_FLAG_HYPER) != 0;
     dc->idle_halt = cpu_env(cs)->idle_halt && dc->supervisor &&
                     !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
+    dc->hv_native = cpu_env(cs)->hv_native;
 # else
     dc->fsr_qne = (dc->base.tb->flags & TB_FLAG_FSR_QNE) != 0;
+    dc->fp_pending = (dc->base.tb->flags & TB_FLAG_FP_PENDING) != 0;
     dc->sunos_idle = cpu_env(cs)->sunos_idle && dc->supervisor &&
                      !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
     dc->solaris_idle = cpu_env(cs)->solaris_idle && dc->supervisor &&
                        !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
     dc->solaris_idle_mp = cpu_env(cs)->solaris_idle_mp && dc->supervisor &&
                           !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
+    dc->linux_idle = cpu_env(cs)->linux_idle && dc->supervisor &&
+                     !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
 # endif
 #endif
 #ifdef TARGET_SPARC64
@@ -6264,6 +6449,529 @@ static void gen_solaris_idle_mp(DisasContext *dc, CPUSPARCState *env,
         gen_helper_solaris_idle_mp(tcg_env, tcg_constant_tl(dc->pc), addr);
         return;
     }
+}
+
+/*
+ * Solaris 2.1 and 2.2 have no idle_cpu: their idle loop spins on the
+ * dispatcher's own state; see solaris_idle.c. Each loop ends with an
+ * annulled branch back to its top. These are the branches, and the
+ * number of words from the top of the loop to the branch's delay slot.
+ */
+#define SOL21_IDLE_BRANCH       0x22bffffb  /* be,a top (5 words back) */
+#define SOL21_IDLE_LEN          7
+#define SOL22_IDLE_BRANCH       0x22bffff8  /* be,a top (8 words back) */
+#define SOL22_IDLE_LEN          10
+
+/* The address that the sethi in hi and the load with simm13 in lo make */
+static target_ulong sol_early_addr(uint32_t hi, uint32_t lo)
+{
+    return (extract32(hi, 0, 22) << 10) + sextract32(lo, 0, 13);
+}
+
+/*
+ * At the branch back to the top of the idle loop of Solaris 2.1 or 2.2,
+ * let helper_solaris_early_idle() halt the CPU
+ */
+static void gen_solaris_early_idle(DisasContext *dc, CPUSPARCState *env,
+                                   uint32_t insn)
+{
+    int len = insn == SOL21_IDLE_BRANCH ? SOL21_IDLE_LEN : SOL22_IDLE_LEN;
+    target_ulong top = dc->pc + 4 * sextract32(insn, 0, 22);
+    target_ulong ncpus = 0;
+    uint32_t w[SOL22_IDLE_LEN];
+    TCGv work, mask;
+    int i;
+
+    /* The branch is not in a delay slot */
+    if (dc->npc != dc->pc + 4) {
+        return;
+    }
+    /* Off RAM, translator_ldl_end() would record these words as code */
+    if (tb_page_addr0(dc->base.tb) == -1 ||
+        !translator_is_same_page(&dc->base, top) ||
+        !translator_is_same_page(&dc->base, dc->pc + 4)) {
+        return;
+    }
+    for (i = 0; i < len; i++) {
+        w[i] = top + 4 * i == dc->pc ? insn :
+               translator_ldl_end(env, &dc->base, top + 4 * i, MO_BE);
+    }
+
+    if (insn == SOL21_IDLE_BRANCH) {
+        /*
+         * top:  ldub  [%a], %b          CPU->cpu_id
+         *       ld    [%c + lo], %c     dqactmap
+         *       mov   1, %d
+         *       sll   %d, %b, %d
+         *       btst  %c, %d
+         *       be,a  top               no thread for this CPU
+         *        sethi %hi(dqactmap), %c
+         */
+        int b = extract32(w[0], 25, 5), c = extract32(w[1], 25, 5);
+        int d = extract32(w[2], 25, 5);
+
+        if ((w[0] & 0xc1f83fff) != 0xc0080000 ||
+            (w[1] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[1], 14, 5) != c ||
+            (w[2] & 0xc1ffffff) != 0x80102001 ||
+            (w[3] & 0xc1f83fe0) != 0x81280000 ||
+            extract32(w[3], 25, 5) != d || extract32(w[3], 14, 5) != d ||
+            extract32(w[3], 0, 5) != b ||
+            (w[4] & 0xfff83fe0) != 0x80880000 ||
+            !((extract32(w[4], 14, 5) == c && extract32(w[4], 0, 5) == d) ||
+              (extract32(w[4], 14, 5) == d && extract32(w[4], 0, 5) == c)) ||
+            (w[6] & 0xc1c00000) != 0x01000000 ||
+            extract32(w[6], 25, 5) != c) {
+            return;
+        }
+        work = tcg_constant_tl(sol_early_addr(w[6], w[1]));
+        mask = gen_load_gpr(dc, d);
+        trace_sparc_solaris_early_idle_match("2.1", dc->pc, -1, 0,
+                                             sol_early_addr(w[6], w[1]));
+    } else {
+        /*
+         * top:  tst   %x                CPU->cpu_disp.disp_nrunnable
+         *       be,a  idle
+         *        sethi %hi(ncpus), %y
+         *       call  swtch
+         *        nop
+         *       sethi %hi(ncpus), %y
+         * idle: ld    [%y + lo], %y
+         *       cmp   %y, 1
+         *       be,a  top               still one CPU
+         *        ld    [%z + off], %x
+         * The call keeps only the local and in registers: %z is one.
+         */
+        int x = extract32(w[0], 0, 5), y = extract32(w[5], 25, 5);
+        int z = extract32(w[9], 14, 5);
+        int32_t off = sextract32(w[9], 0, 13);
+
+        if ((w[0] & 0xffffffe0) != 0x80900000 ||
+            w[1] != 0x22800005 || w[2] != w[5] ||
+            (w[3] & 0xc0000000) != 0x40000000 || w[4] != 0x01000000 ||
+            (w[5] & 0xc1c00000) != 0x01000000 ||
+            (w[6] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[6], 25, 5) != y || extract32(w[6], 14, 5) != y ||
+            w[7] != (0x80a02001 | (y << 14)) ||
+            (w[9] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[9], 25, 5) != x || z < 16 || z == x || z == y) {
+            return;
+        }
+        ncpus = sol_early_addr(w[5], w[6]);
+        trace_sparc_solaris_early_idle_match("2.2", dc->pc, z, off, 0);
+        work = tcg_temp_new();
+        tcg_gen_addi_tl(work, gen_load_gpr(dc, z), off);
+        mask = tcg_constant_tl(0xffffffff);
+    }
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_solaris_early_idle(tcg_env, tcg_constant_tl(dc->pc), work,
+                                  mask, tcg_constant_tl(ncpus));
+}
+
+/*
+ * Linux 2.2 calls schedule() from its idle loop in sys_idle() with one CPU;
+ * see linux_idle.c. These are the words of that loop from the call of
+ * check_pgt_cache() to the branch back to its top, and the three at the
+ * top, as gcc lays them out in Red Hat 6.2's 2.2.14 kernels (the installed
+ * one, its BOOT kernel and the install CD's) and in Debian's 2.2.19 and
+ * 2.2.20:
+ *
+ *  top:   cmp   %o0, 1               sparc_cpu_model == sun4c
+ *         bne   idle
+ *          nop
+ *         ...                        the sun4c fault-rate check
+ *  idle:  call  check_pgt_cache
+ *          nop
+ *         call  schedule             <- here (w[LINUX_IDLE_CALL])
+ *          nop
+ *         b     top
+ *          ld   [%r + lo], %o0       sparc_cpu_model again
+ *
+ * Addresses and the register of the load are left out. In Red Hat 6.2's
+ * kernel the top is on the page before the call, so its words are read as
+ * schedule()'s are, outside the TB (sparc_linux_idle_code()): kernel text
+ * doesn't change while the kernel runs.
+ */
+static const uint32_t linux_idle_loop[][2] = {
+    { 0x40000000, 0xc0000000 },     /* idle:  call  check_pgt_cache */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x40000000, 0xc0000000 },     /*        call  schedule */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x10a00000, 0xffe00000 },     /*        b     top (backwards) */
+    { 0xd0002000, 0xfff82000 },     /*         ld   [%r + lo], %o0 */
+};
+#define LINUX_IDLE_CALL         2
+#define LINUX_IDLE_BRANCH       4
+
+static const uint32_t linux_idle_top[][2] = {
+    { 0x80a22001, 0xffffffff },     /* top:   cmp   %o0, 1 */
+    { 0x12800000, 0xffc00000 },     /*        bne   idle */
+    { 0x01000000, 0xffffffff },     /*         nop */
+};
+
+/*
+ * Linux 2.4 and 2.6.8 call schedule() from cpu_idle() when need_resched is
+ * set or pm_idle is NULL (no APC: SS-10, SS-20); gcc 3.3 (Debian 3.1's
+ * 2.4.27 and 2.6.8) lays the loop out as:
+ *
+ *  top:   cmp   %r, 1                sparc_cpu_model == sun4c
+ *         be    sun4c
+ *          nop
+ *  test:  ld    [%g6 + off], %t      2.4: current->need_resched
+ *         cmp   %t, 0                2.6: andcc %t, bit, %g0 (TIF_NEED_RESCHED)
+ *         bne   sched
+ *          nop
+ *         ...                        while (pm_idle) (*pm_idle)();
+ *  sched: call  schedule             <- here (w[0])
+ *          nop
+ *         call  check_pgt_cache
+ *          nop
+ *         b     top
+ *          ...
+ *
+ * The test is looked for between the top and the call (within
+ * LINUX_RESCHED_WORDS words), the first that branches to the call.
+ */
+static const uint32_t linux_resched_loop[][2] = {
+    { 0x40000000, 0xc0000000 },     /* sched: call  schedule */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x40000000, 0xc0000000 },     /*        call  check_pgt_cache */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x10a00000, 0xffe00000 },     /*        b     top (backwards) */
+};
+#define LINUX_RESCHED_BRANCH    4
+#define LINUX_RESCHED_WORDS     32
+
+static const uint32_t linux_resched_top[][2] = {
+    { 0x80a02001, 0xfff83fff },     /* top:   cmp   %r, 1 */
+    { 0x02800000, 0xffc00000 },     /*        be    sun4c */
+    { 0x01000000, 0xffffffff },     /*         nop */
+};
+
+/* ld [%g6 + simm13], %rd */
+#define LINUX_LD_G6             0xc001a000
+#define LINUX_LD_G6_MASK        0xc1ffe000
+/* cmp %rs1, 0 */
+#define LINUX_CMP0              0x80a02000
+#define LINUX_CMP0_MASK         0xfff83fff
+/* andcc %rs1, simm13, %g0 (btst) */
+#define LINUX_BTST              0x80882000
+#define LINUX_BTST_MASK         0xfff82000
+#define LINUX_BNE               0x12800000
+#define LINUX_BE                0x02800000
+#define LINUX_BCC_MASK          0xffc00000
+
+/*
+ * The need_resched test at w (at addr): ld [%g6 + off], %t; cmp %t, 0 or
+ * andcc %t, bit, %g0; the branch bcc (bne or be); nop. Its offset and the
+ * bits it tests, and the address its branch goes to; false if w is not such
+ * a test.
+ */
+static bool linux_resched_test(const uint32_t *w, target_ulong addr,
+                               uint32_t bcc, target_ulong *off,
+                               target_ulong *mask, target_ulong *to)
+{
+    int t = extract32(w[0], 25, 5);
+
+    if ((w[0] & LINUX_LD_G6_MASK) != LINUX_LD_G6 || t == 0 || t == 6 ||
+        extract32(w[1], 14, 5) != t ||
+        (w[2] & LINUX_BCC_MASK) != bcc || w[3] != 0x01000000) {
+        return false;
+    }
+    if ((w[1] & LINUX_CMP0_MASK) == LINUX_CMP0) {
+        *mask = 0xffffffff;
+    } else if ((w[1] & LINUX_BTST_MASK) == LINUX_BTST &&
+               sextract32(w[1], 0, 13) > 0) {
+        *mask = sextract32(w[1], 0, 13);
+    } else {
+        return false;
+    }
+    *off = sextract32(w[0], 0, 13);
+    *to = addr + 8 + 4 * sextract32(w[2], 0, 22);
+    return true;
+}
+
+/* Linux 2.2: the call of schedule() in sys_idle() at dc->pc? */
+static bool gen_linux_idle_22(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    enum { LEN = ARRAY_SIZE(linux_idle_loop) };
+    enum { TOP_LEN = ARRAY_SIZE(linux_idle_top) };
+    target_ulong start = dc->pc - 4 * LINUX_IDLE_CALL;
+    target_ulong branch = dc->pc + 4 * (LINUX_IDLE_BRANCH - LINUX_IDLE_CALL);
+    target_ulong top, schedule, vars[3];
+    uint32_t w[LEN], t[TOP_LEN];
+    int i;
+
+    /* Off RAM, translator_ldl_end() would record these words as code */
+    if (!translator_is_same_page(&dc->base, start) ||
+        !translator_is_same_page(&dc->base, start + 4 * (LEN - 1))) {
+        return false;
+    }
+    for (i = 0; i < LEN; i++) {
+        w[i] = i == LINUX_IDLE_CALL ? insn :
+               translator_ldl_end(env, &dc->base, start + 4 * i, MO_BE);
+        if ((w[i] & linux_idle_loop[i][1]) != linux_idle_loop[i][0]) {
+            return false;
+        }
+    }
+
+    /* b top: the top, before the loop's end, says bne to the first call */
+    top = branch + 4 * sextract32(w[LINUX_IDLE_BRANCH], 0, 22);
+    if (top >= start || start - top > TARGET_PAGE_SIZE) {
+        return false;
+    }
+    for (i = 0; i < TOP_LEN; i++) {
+        if (!sparc_linux_idle_code(env, top + 4 * i, &t[i]) ||
+            (t[i] & linux_idle_top[i][1]) != linux_idle_top[i][0]) {
+            return false;
+        }
+    }
+    if (top + 4 + 4 * sextract32(t[1], 0, 22) != start) {
+        return false;
+    }
+
+    /* schedule(): where tq_scheduler and the bottom half words are */
+    schedule = dc->pc + 4 * sextract32(insn, 0, 30);
+    if (!sparc_linux_idle_schedule(env, schedule, vars)) {
+        trace_sparc_linux_idle_unknown(dc->pc, schedule);
+        return true;
+    }
+    trace_sparc_linux_idle_match(dc->pc, schedule, vars[0], vars[1], vars[2]);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle(tcg_env, tcg_constant_tl(dc->pc),
+                          gen_load_gpr(dc, 6), tcg_constant_tl(vars[0]),
+                          tcg_constant_tl(vars[1]), tcg_constant_tl(vars[2]));
+    return true;
+}
+
+/*
+ * Linux 2.0 calls schedule() alone from its idle loop in sys_idle() with
+ * one CPU; see linux_idle.c. gcc 2.7.2 (Red Hat 5.1's 2.0.33 and 5.2's
+ * 2.0.35, the installed kernels and the installers') lays the loop out as:
+ *
+ *  top:   ld    [%r + lo], %o0       sparc_cpu_model
+ *         cmp   %o0, 1               == sun4c
+ *         bne   idle
+ *          nop
+ *         ...                        the sun4c fault-rate check
+ *  idle:  call  schedule             <- here (w[0])
+ *          nop
+ *         b     top
+ *          sethi %hi(sparc_cpu_model), %r
+ *
+ * Addresses and registers are left out; the top is read as in 2.2.
+ */
+static const uint32_t linux20_idle_loop[][2] = {
+    { 0x40000000, 0xc0000000 },     /* idle:  call  schedule */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x10a00000, 0xffe00000 },     /*        b     top (backwards) */
+    { 0x01000000, 0xc1c00000 },     /*         sethi %hi(x), %r */
+};
+#define LINUX20_IDLE_BRANCH     2
+
+static const uint32_t linux20_idle_top[][2] = {
+    { 0xc0002000, 0xc1f82000 },     /* top:   ld    [%r + lo], %x */
+    { 0x80a02001, 0xfff83fff },     /*        cmp   %x, 1 */
+    { 0x12800000, 0xffc00000 },     /*        bne   idle */
+    { 0x01000000, 0xffffffff },     /*         nop */
+};
+
+/* Linux 2.0: the call of schedule() in sys_idle() at dc->pc? */
+static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    enum { LEN = ARRAY_SIZE(linux20_idle_loop) };
+    enum { TOP_LEN = ARRAY_SIZE(linux20_idle_top) };
+    target_ulong branch = dc->pc + 4 * LINUX20_IDLE_BRANCH;
+    target_ulong top, schedule, vars[4];
+    uint32_t w[LEN], t[TOP_LEN];
+    int i, r;
+
+    if (!translator_is_same_page(&dc->base, dc->pc + 4 * (LEN - 1))) {
+        return false;
+    }
+    for (i = 0; i < LEN; i++) {
+        w[i] = i == 0 ? insn :
+               translator_ldl_end(env, &dc->base, dc->pc + 4 * i, MO_BE);
+        if ((w[i] & linux20_idle_loop[i][1]) != linux20_idle_loop[i][0]) {
+            return false;
+        }
+    }
+    r = extract32(w[LEN - 1], 25, 5);
+    if (r == 0) {
+        return false;
+    }
+
+    /*
+     * b top: the top, before the call, loads through the sethi's register
+     * and says bne to the call
+     */
+    top = branch + 4 * sextract32(w[LINUX20_IDLE_BRANCH], 0, 22);
+    if (top >= dc->pc || dc->pc - top > TARGET_PAGE_SIZE) {
+        return false;
+    }
+    for (i = 0; i < TOP_LEN; i++) {
+        if (!sparc_linux_idle_code(env, top + 4 * i, &t[i]) ||
+            (t[i] & linux20_idle_top[i][1]) != linux20_idle_top[i][0]) {
+            return false;
+        }
+    }
+    if (extract32(t[0], 14, 5) != r ||
+        extract32(t[1], 14, 5) != extract32(t[0], 25, 5) ||
+        top + 8 + 4 * sextract32(t[2], 0, 22) != dc->pc) {
+        return false;
+    }
+
+    /* schedule(): where the variables it tests and clears are */
+    schedule = dc->pc + 4 * sextract32(insn, 0, 30);
+    if (!sparc_linux_idle_schedule_20(env, schedule, vars)) {
+        trace_sparc_linux_idle_unknown_20(dc->pc, schedule);
+        return true;
+    }
+    trace_sparc_linux_idle_match_20(dc->pc, schedule, vars[3], vars[0],
+                                    vars[1], vars[2]);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle_20(tcg_env, tcg_constant_tl(dc->pc),
+                             tcg_constant_tl(vars[3]),
+                             tcg_constant_tl(vars[0]),
+                             tcg_constant_tl(vars[1]),
+                             tcg_constant_tl(vars[2]));
+    return true;
+}
+
+/* Linux 2.4 and 2.6.8: the call of schedule() in cpu_idle() at dc->pc? */
+static void gen_linux_idle_24(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    enum { LEN = ARRAY_SIZE(linux_resched_loop) };
+    enum { TOP_LEN = ARRAY_SIZE(linux_resched_top) };
+    target_ulong branch = dc->pc + 4 * LINUX_RESCHED_BRANCH;
+    target_ulong top, a, off, mask, to;
+    uint32_t w[LEN], t[LINUX_RESCHED_WORDS + 4];
+    int i, n;
+
+    if (!translator_is_same_page(&dc->base, dc->pc + 4 * (LEN - 1))) {
+        return;
+    }
+    for (i = 0; i < LEN; i++) {
+        w[i] = i == 0 ? insn :
+               translator_ldl_end(env, &dc->base, dc->pc + 4 * i, MO_BE);
+        if ((w[i] & linux_resched_loop[i][1]) != linux_resched_loop[i][0]) {
+            return;
+        }
+    }
+
+    /* b top: the top, before the call, tests for sun4c */
+    top = branch + 4 * sextract32(w[LINUX_RESCHED_BRANCH], 0, 22);
+    if (top >= dc->pc) {
+        return;
+    }
+    n = (dc->pc - top) / 4;
+    if (n < TOP_LEN + 4 || n > LINUX_RESCHED_WORDS + 4) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        if (!sparc_linux_idle_code(env, top + 4 * i, &t[i])) {
+            return;
+        }
+        if (i < TOP_LEN &&
+            (t[i] & linux_resched_top[i][1]) != linux_resched_top[i][0]) {
+            return;
+        }
+    }
+
+    /* The need_resched test that branches to the call */
+    for (i = TOP_LEN; i + 4 <= n; i++) {
+        a = top + 4 * i;
+        if (linux_resched_test(&t[i], a, LINUX_BNE, &off, &mask, &to) &&
+            to == dc->pc) {
+            break;
+        }
+    }
+    if (i + 4 > n) {
+        return;
+    }
+    trace_sparc_linux_idle_match_resched("2.4/2.6.8 idle loop: schedule() call",
+                                         dc->pc, off, mask);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle_resched(tcg_env, tcg_constant_tl(dc->pc),
+                                  gen_load_gpr(dc, 6), tcg_constant_tl(off),
+                                  tcg_constant_tl(mask));
+}
+
+/*
+ * At a call, if it is the call of schedule() in the idle loop of Linux 2.0,
+ * 2.2, 2.4 or 2.6.8, let helper_linux_idle_20(), helper_linux_idle() or
+ * helper_linux_idle_resched() halt the CPU
+ */
+static void gen_linux_idle(DisasContext *dc, CPUSPARCState *env,
+                           uint32_t insn)
+{
+    /* The call is not in a delay slot */
+    if (dc->npc != dc->pc + 4) {
+        return;
+    }
+    /* Off RAM, translator_ldl_end() would record these words as code */
+    if (tb_page_addr0(dc->base.tb) == -1) {
+        return;
+    }
+    if (!gen_linux_idle_22(dc, env, insn) &&
+        !gen_linux_idle_20(dc, env, insn)) {
+        gen_linux_idle_24(dc, env, insn);
+    }
+}
+
+/*
+ * Linux 2.6.18 waits for need_resched in cpu_idle() without calling
+ * anything when pm_idle is NULL (no APC: SS-10, SS-20), as gcc 4.1 (Debian
+ * 4.0) lays it out:
+ *
+ *  wait:  ld    [%g6 + off], %t      <- here: current_thread_info()->flags
+ *         andcc %t, bit, %g0         TIF_NEED_RESCHED (or cmp %t, 0)
+ *         be    wait
+ *          nop
+ *
+ * The loop only reads that word, so halting it until the next interrupt
+ * when the bit is 0 changes nothing but the time the host spends in it: on
+ * one CPU only an interrupt handler can set it.
+ */
+static void gen_linux_idle_spin(DisasContext *dc, CPUSPARCState *env,
+                                uint32_t insn)
+{
+    target_ulong off, mask, to;
+    uint32_t w[4];
+    int i;
+
+    if (dc->npc != dc->pc + 4 || tb_page_addr0(dc->base.tb) == -1 ||
+        !translator_is_same_page(&dc->base, dc->pc + 12)) {
+        return;
+    }
+    w[0] = insn;
+    for (i = 1; i < 4; i++) {
+        w[i] = translator_ldl_end(env, &dc->base, dc->pc + 4 * i, MO_BE);
+    }
+    /* ld; andcc or cmp; be wait; nop */
+    if (!linux_resched_test(w, dc->pc, LINUX_BE, &off, &mask, &to) ||
+        to != dc->pc) {
+        return;
+    }
+    trace_sparc_linux_idle_match_resched("2.6.18 idle loop: need_resched wait",
+                                         dc->pc, off, mask);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle_resched(tcg_env, tcg_constant_tl(dc->pc),
+                                  gen_load_gpr(dc, 6), tcg_constant_tl(off),
+                                  tcg_constant_tl(mask));
 }
 #endif
 
@@ -6957,6 +7665,17 @@ static void sparc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     if ((insn & SOLARIS_CALL_DISP_MASK) == SOLARIS_CALL_DISP &&
         dc->solaris_idle_mp) {
         gen_solaris_idle_mp(dc, cpu_env(cs), insn);
+    }
+    if ((insn == SOL21_IDLE_BRANCH || insn == SOL22_IDLE_BRANCH) &&
+        dc->solaris_idle) {
+        gen_solaris_early_idle(dc, cpu_env(cs), insn);
+    }
+    if ((insn & SOLARIS_CALL_DISP_MASK) == SOLARIS_CALL_DISP &&
+        dc->linux_idle) {
+        gen_linux_idle(dc, cpu_env(cs), insn);
+    }
+    if ((insn & LINUX_LD_G6_MASK) == LINUX_LD_G6 && dc->linux_idle) {
+        gen_linux_idle_spin(dc, cpu_env(cs), insn);
     }
 #endif
 #if !defined(CONFIG_USER_ONLY) && defined(TARGET_SPARC64)

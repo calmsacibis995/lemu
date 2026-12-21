@@ -62,6 +62,7 @@ static int query_error_class(const char *cmd)
         { "pointer-locate", ERROR_CLASS_GENERIC_ERROR },
         { "screen-text", ERROR_CLASS_GENERIC_ERROR },
         { "frames", ERROR_CLASS_GENERIC_ERROR },
+        { "screen-layout", ERROR_CLASS_GENERIC_ERROR },
         /* -machine none has no serial ports */
         { "serial-read", ERROR_CLASS_GENERIC_ERROR },
         /* need TCG and a CPU, and the test runs with -accel qtest */
@@ -399,8 +400,7 @@ static void test_qapi_type(void)
 
             if (qapi_type) {
                 g_assert_nonnull(qmp_schema_lookup(&schema, qapi_type));
-            } else if (!g_str_has_prefix(ty, "child<") &&
-                       !g_str_has_prefix(ty, "link<")) {
+            } else {
                 g_test_message("%s.%s %s has no associated qapi-type",
                                name, propname, ty);
             }

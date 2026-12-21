@@ -78,6 +78,7 @@ static void sdl2_2d_present(struct sdl2_console *scon)
 
     SDL_RenderClear(scon->real_renderer);
     SDL_RenderCopy(scon->real_renderer, scon->texture, NULL, NULL);
+    sdl2_draw_cursor(scon);
     SDL_RenderPresent(scon->real_renderer);
 }
 
@@ -109,6 +110,7 @@ void sdl2_2d_switch(DisplayChangeListener *dcl,
                 (surface_height(old_surface) != surface_height(new_surface)))) {
         sdl2_window_resize(scon);
     }
+    sdl_update_caption(scon);
 
     SDL_RenderSetLogicalSize(scon->real_renderer,
                              surface_width(new_surface),

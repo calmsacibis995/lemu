@@ -2294,7 +2294,7 @@ DEF("display", HAS_ARG, QEMU_OPTION_display,
 #endif
 #if defined(CONFIG_SDL)
     "-display sdl[,gl=on|core|es|off][,grab-mod=<mod>][,show-cursor=on|off]\n"
-    "            [,window-close=on|off]\n"
+    "            [,window-close=on|off][,zoom-to-fit=on|off]\n"
 #endif
 #if defined(CONFIG_GTK)
     "-display gtk[,clipboard=on|off][,full-screen=on|off][,gl=on|off]\n"
@@ -2377,6 +2377,11 @@ SRST
         ``show-cursor=on|off`` :  Force showing the mouse cursor
 
         ``window-close=on|off`` : Allow to quit qemu with window close button
+
+        ``zoom-to-fit=on|off`` : Let the user resize the window and scale
+        the video output to it. Off: the window keeps the guest's size
+        and follows the guest's mode changes. Defaults to "on" when the
+        display device can follow the window size (virtio-gpu), else "off"
 
     ``gtk``
         Display video output in a GTK window. This interface provides
@@ -2601,7 +2606,7 @@ SRST
 ERST
 
 DEF("vga", HAS_ARG, QEMU_OPTION_vga,
-    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|virtio|ati|quadro2|none]\n"
+    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|none]\n"
     "                select video card type\n", QEMU_ARCH_ALL)
 SRST
 ``-vga type``
@@ -2647,6 +2652,21 @@ SRST
         framebuffer for sun4m machines, aimed at people wishing to run
         SunOS 4 and older Solaris versions. Its resolution is 1024x768
         unless ``-g`` gives another one.
+
+    ``cg14``
+        (SS-10/20 only) Sun cgfourteen framebuffer on a VSIMM, with a
+        register-level SX accelerator. The resolution follows the size
+        of the video RAM, as it does on real boards: 1280x1024 with the
+        default 8 MB and 1152x900 with ``-global sun-cg14.vram-size=4194304``.
+        ``-g`` can select 1024x768, 1152x900, 1280x1024 or 1600x1280.
+        It needs a Sun boot ROM (``-bios``): OpenBIOS has no FCode for it.
+
+    ``cg6``
+        (sun4m only) Sun cgsix (GX) SBus framebuffer: 8-bit colour with a
+        hardware cursor and the FBC blitter, rectangle fill and glyph
+        operations, for guests such as SunOS 4 that know neither the TCX
+        nor the cg14. 1152x900 by default; ``-g`` can select 1024x768,
+        1152x900, 1280x1024 or 1600x1200.
 
     ``virtio``
         Virtio VGA card.
@@ -5127,7 +5147,8 @@ SRST
     look at the screen and drive the keyboard and mouse.  By default
     lemu opens ``/tmp/lemu-$UID/<pid>.sock`` and describes the VM in
     ``/tmp/lemu-$UID/<pid>.json``; the directory is only open to the
-    user.  ``-mcp off`` turns this off.  ``-mcp dev`` uses the given
+    user.  On Windows the directory is ``%LOCALAPPDATA%\lemu``.
+    ``-mcp off`` turns this off.  ``-mcp dev`` uses the given
     character device instead of the default socket, for example::
 
         -mcp unix:vm.mcp,server=on,wait=off
@@ -5137,7 +5158,7 @@ SRST
 ``-mcp-bridge``
     As the first option, this runs the ``lemu-mcp`` bridge instead of a
     VM: one MCP server on stdin and stdout for all running VMs, the
-    program an agent starts.  Not on Windows.
+    program an agent starts.
 ERST
 
 DEF("mon", HAS_ARG, QEMU_OPTION_mon, \
@@ -5494,7 +5515,7 @@ DEF("icount", HAS_ARG, QEMU_OPTION_icount, \
 SRST
 ``-icount [shift=N|auto][,align=on|off][,sleep=on|off][,rr=record|replay,rrfile=filename[,rrsnapshot=snapshot]]``
     Enable virtual instruction counter. The virtual cpu will execute one
-    instruction every 2^N ns of virtual time. If ``auto`` is specified
+    instruction every 2^N ns of virtual time, N from 0 to 11. If ``auto`` is specified
     then the virtual cpu speed will be automatically adjusted to keep
     virtual time within a few seconds of real time.
 

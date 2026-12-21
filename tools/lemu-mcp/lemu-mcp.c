@@ -2,16 +2,19 @@
  * lemu-mcp: the one MCP server an agent starts for all lemu VMs
  *
  * It speaks MCP on stdin and stdout, finds the running VMs through
- * the registry in /tmp/lemu-$UID, and forwards each tool call to the
- * VM named in its "vm" argument.  It answers initialize and tools/list
- * at once, and it never exits because a VM went away.
+ * the registry in /tmp/lemu-$UID (%LOCALAPPDATA%\lemu on Windows), and
+ * forwards each tool call to the VM named in its "vm" argument.  It
+ * answers initialize and tools/list at once, and it never exits because
+ * a VM went away.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
+#ifndef _WIN32
 #include <glib-unix.h>
 #include <netdb.h>
+#endif
 #ifdef CONFIG_DARWIN
 #include <libproc.h>
 #include <sys/proc.h>
@@ -64,7 +67,9 @@ static const char vm_wait_tool[] =
     "\"description\":\"Wait for a VM to start or end, or for a TCP port to"
     " answer, instead of a sleep or pgrep loop in a shell. until up: the"
     " VM runs and its tools answer (give the name from -name, or the"
-    " PID); then wait for the guest with wait-screen or serial-expect."
+    " PID; the PID that \\\"run.sh &\\\" gives works too when run.sh"
+    " starts QEMU without exec, and the result gives QEMU's own PID);"
+    " then wait for the guest with wait-screen or serial-expect."
     " With restarted, only a new process of that VM counts, so the call"
     " can begin before a restart. A VM started with -S waits before its"
     " first instruction: to catch a boot prompt that shows only for"
@@ -75,7 +80,12 @@ static const char vm_wait_tool[] =
     " host sends an answer, such as a port that hostfwd forwards to the"
     " guest; for a server that waits for the client to talk first (rsh,"
     " http), give send. It connects from a source port below 1024 when"
-    " this host allows it, as rshd wants.\","
+    " this host allows it, as rshd wants. A telnet server (it sends"
+    " telnet options, at once or after a greeting as SVR4 telnetd does)"
+    " gets its options answered as serial-connect does"
+    " (terminal type VT100), so that it goes on to its banner; expect"
+    " then matches the text that follows, without the telnet commands,"
+    " such as a login prompt.\","
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{"
     "\"vm\":{\"type\":\"string\",\"description\":\"until up and gone: the"
     " VM, a name or PID\"},"
@@ -92,8 +102,8 @@ static const char vm_wait_tool[] =
     " send once connected; \\\\r, \\\\n, \\\\t, \\\\\\\\ and \\\\xHH are"
     " escapes\"},"
     "\"expect\":{\"type\":\"string\",\"description\":\"until port: a"
-    " regular expression that the answer must match (default: any"
-    " answer)\"},"
+    " regular expression that the answer must match; from a telnet"
+    " server, the text after its options (default: any answer)\"},"
     "\"timeout-ms\":{\"type\":\"integer\",\"description\":\"give up after"
     " this long, at most 1500000, 25 minutes (default: 30000)\"}}},"
     "\"annotations\":{\"destructiveHint\":false,\"openWorldHint\":true}}";
@@ -174,6 +184,211 @@ static bool write_all(int fd, const char *buf, size_t len)
     }
     return true;
 }
+
+/*
+ * Sockets: on Windows they are not C runtime files, so read() and
+ * write() don't work on them, and GLib cannot watch them as fds.
+ */
+typedef gboolean (*FdFunc)(int fd, GIOCondition cond, gpointer opaque);
+
+#ifdef _WIN32
+
+/*
+ * A watch on a socket, from WSAEventSelect.  Its events are edge
+ * triggered: FD_READ comes again after a recv() that left data, but
+ * FD_CLOSE comes once, so after it the watch fires until it is
+ * removed.  A watch for G_IO_IN also fires once at the start, in case
+ * the data or the close came before the watch.
+ */
+typedef struct SockSource {
+    GSource source;
+    GPollFD pfd;                /* the event */
+    int fd;
+    GIOCondition cond;
+    FdFunc func;
+    gpointer opaque;
+    bool kick;                  /* fire once without an event */
+    bool closed;                /* FD_CLOSE came */
+} SockSource;
+
+/* Why the last connect on a watched socket failed, as an errno */
+static int sock_connect_errno;
+
+/* Note the WSA error code @wsa of a connect as an errno */
+static void sock_connect_failed(int wsa)
+{
+    switch (wsa) {
+    case WSAECONNREFUSED:
+        sock_connect_errno = ECONNREFUSED;
+        break;
+    case WSAETIMEDOUT:
+        sock_connect_errno = ETIMEDOUT;
+        break;
+    case WSAENETUNREACH:
+        sock_connect_errno = ENETUNREACH;
+        break;
+    case WSAEHOSTUNREACH:
+        sock_connect_errno = EHOSTUNREACH;
+        break;
+    default:
+        sock_connect_errno = EIO;
+        break;
+    }
+}
+
+static gboolean sock_prepare(GSource *source, gint *timeout)
+{
+    SockSource *ss = (SockSource *)source;
+
+    *timeout = -1;
+    return ss->kick || ss->closed;
+}
+
+static gboolean sock_check(GSource *source)
+{
+    SockSource *ss = (SockSource *)source;
+
+    return ss->kick || ss->closed || ss->pfd.revents;
+}
+
+static gboolean sock_dispatch(GSource *source, GSourceFunc unused,
+                              gpointer unused2)
+{
+    SockSource *ss = (SockSource *)source;
+    WSANETWORKEVENTS ne = { 0 };
+    GIOCondition cond = ss->kick ? G_IO_IN : 0;
+
+    ss->kick = false;
+    ss->pfd.revents = 0;
+    sock_connect_errno = 0;
+    if (WSAEnumNetworkEvents((SOCKET)_get_osfhandle(ss->fd),
+                             (WSAEVENT)ss->pfd.fd, &ne)) {
+        cond |= G_IO_ERR;
+    }
+    if (ne.lNetworkEvents & FD_READ) {
+        cond |= G_IO_IN;
+    }
+    if (ne.lNetworkEvents & FD_WRITE) {
+        cond |= G_IO_OUT;
+    }
+    if (ne.lNetworkEvents & FD_CONNECT) {
+        int err = ne.iErrorCode[FD_CONNECT_BIT];
+
+        if (err) {
+            sock_connect_failed(err);
+            cond |= G_IO_ERR;
+        } else {
+            cond |= G_IO_OUT;
+        }
+    }
+    if (ne.lNetworkEvents & FD_CLOSE) {
+        ss->closed = true;
+    }
+    if (ss->closed) {
+        cond |= G_IO_IN | G_IO_HUP;
+    }
+    cond &= ss->cond | G_IO_HUP | G_IO_ERR;
+    if (!cond) {
+        return G_SOURCE_CONTINUE;
+    }
+    return ss->func(ss->fd, cond, ss->opaque);
+}
+
+static void sock_finalize(GSource *source)
+{
+    /*
+     * Not WSAEventSelect(NULL): a new watch may have taken the socket,
+     * and the socket may be closed already
+     */
+    WSACloseEvent((WSAEVENT)((SockSource *)source)->pfd.fd);
+}
+
+static GSourceFuncs sock_source_funcs = {
+    .prepare = sock_prepare,
+    .check = sock_check,
+    .dispatch = sock_dispatch,
+    .finalize = sock_finalize,
+};
+
+static guint sock_watch(int fd, GIOCondition cond, FdFunc func,
+                        gpointer opaque)
+{
+    SockSource *ss = (SockSource *)g_source_new(&sock_source_funcs,
+                                                sizeof(SockSource));
+    WSAEVENT ev = WSACreateEvent();
+    long events = FD_CLOSE;
+    guint id;
+
+    if (cond & G_IO_IN) {
+        events |= FD_READ;
+    }
+    if (cond & G_IO_OUT) {
+        events |= FD_WRITE | FD_CONNECT;
+    }
+    ss->fd = fd;
+    ss->cond = cond;
+    ss->func = func;
+    ss->opaque = opaque;
+    ss->kick = cond & G_IO_IN;
+    ss->pfd.fd = (gintptr)ev;
+    ss->pfd.events = G_IO_IN;
+    g_source_add_poll(&ss->source, &ss->pfd);
+    qemu_socket_select_nofail(fd, ev, events);
+    id = g_source_attach(&ss->source, NULL);
+    g_source_unref(&ss->source);
+    return id;
+}
+
+static ssize_t sock_read(int fd, void *buf, size_t len)
+{
+    return recv(fd, buf, len, 0);
+}
+
+/* A watched socket does not block: wait until it takes more */
+static bool sock_write_all(int fd, const char *buf, size_t len)
+{
+    while (len) {
+        ssize_t n = send(fd, buf, len, 0);
+
+        if (n < 0) {
+            if (errno == EAGAIN) {
+                fd_set set;
+
+                FD_ZERO(&set);
+                FD_SET((SOCKET)_get_osfhandle(fd), &set);
+                select(0, NULL, &set, NULL, NULL);
+                continue;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        buf += n;
+        len -= n;
+    }
+    return true;
+}
+
+#else
+
+static guint sock_watch(int fd, GIOCondition cond, FdFunc func,
+                        gpointer opaque)
+{
+    return g_unix_fd_add(fd, cond, func, opaque);
+}
+
+static ssize_t sock_read(int fd, void *buf, size_t len)
+{
+    return read(fd, buf, len);
+}
+
+static bool sock_write_all(int fd, const char *buf, size_t len)
+{
+    return write_all(fd, buf, len);
+}
+
+#endif
 
 static char *message_line(QDict *msg)
 {
@@ -375,6 +590,23 @@ static char *registry_endpoint(QDict *d)
     return NULL;
 }
 
+#ifdef _WIN32
+
+static bool registry_dir_ok(void)
+{
+    if (!g_file_test(registry_dir, G_FILE_TEST_EXISTS)) {
+        return false;           /* no VM has run yet */
+    }
+    if (g_file_test(registry_dir, G_FILE_TEST_IS_SYMLINK) ||
+        !g_file_test(registry_dir, G_FILE_TEST_IS_DIR)) {
+        error_report("%s is not a folder; ignoring it", registry_dir);
+        return false;
+    }
+    return true;
+}
+
+#else
+
 static bool registry_dir_ok(void)
 {
     struct stat st;
@@ -391,6 +623,8 @@ static bool registry_dir_ok(void)
     return true;
 }
 
+#endif
+
 static void registry_read_one(int pid, const char *path)
 {
     g_autofree char *text = NULL;
@@ -398,7 +632,7 @@ static void registry_read_one(int pid, const char *path)
     Vm *vm;
     char *endpoint;
 
-    if (kill(pid, 0) < 0 && errno == ESRCH) {
+    if (!mcp_pid_exists(pid)) {
         return;                 /* stale; QEMU removes these */
     }
     if (!g_file_get_contents(path, &text, NULL, NULL)) {
@@ -487,7 +721,7 @@ static GPtrArray *registry_scan(void)
 
 static bool vm_write(Vm *vm, const char *line)
 {
-    if (!write_all(vm->fd, line, strlen(line))) {
+    if (!sock_write_all(vm->fd, line, strlen(line))) {
         g_autofree char *why = g_strdup_printf("write failed: %s",
                                                strerror(errno));
 
@@ -631,7 +865,7 @@ static gboolean vm_readable(int fd, GIOCondition cond, gpointer opaque)
     ssize_t n;
     char *nl;
 
-    n = read(fd, buf, sizeof(buf));
+    n = sock_read(fd, buf, sizeof(buf));
     if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
         return G_SOURCE_CONTINUE;
     }
@@ -706,8 +940,8 @@ static bool vm_connect(Vm *vm, Error **errp)
         return false;
     }
     vm->fd = fd;
-    vm->watch = g_unix_fd_add(fd, G_IO_IN | G_IO_HUP | G_IO_ERR,
-                              vm_readable, vm);
+    vm->watch = sock_watch(fd, G_IO_IN | G_IO_HUP | G_IO_ERR,
+                           vm_readable, vm);
 
     params = qdict_new();
     caps = qdict_new();
@@ -934,6 +1168,73 @@ static void client_vm_list(QObject *id)
     client_tool_result(id, s->str, QOBJECT(json), false);
 }
 
+/* The parent of process @pid, or -1 */
+static int64_t pid_parent(int64_t pid)
+{
+#ifdef CONFIG_DARWIN
+    struct proc_bsdinfo bi;
+
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) ==
+        sizeof(bi)) {
+        return bi.pbi_ppid;
+    }
+#elif defined(CONFIG_LINUX)
+    g_autofree char *path = g_strdup_printf("/proc/%" PRId64 "/stat", pid);
+    g_autofree char *stat = NULL;
+    const char *p = NULL;
+    int64_t ppid;
+
+    /* "pid (name) S ppid ...": the parent follows the state */
+    if (g_file_get_contents(path, &stat, NULL, NULL)) {
+        p = strrchr(stat, ')');
+    }
+    if (p && p[1] == ' ' && p[2] && p[3] == ' ' &&
+        qemu_strtoi64(p + 4, NULL, 10, &ppid) == 0) {
+        return ppid;
+    }
+#endif
+    return -1;
+}
+
+/*
+ * The VMs of @list that @pid names: the one with that PID, or else those
+ * that process @pid started, up to three levels down, as a script does
+ * that runs QEMU without exec (the PID that "cmd &" gives is the shell's).
+ * Sets *@child when they are its children.
+ */
+static GPtrArray *vms_of_pid(GPtrArray *list, int64_t pid, bool *child)
+{
+    GPtrArray *found = g_ptr_array_new();
+    guint i;
+
+    *child = false;
+    for (i = 0; i < list->len; i++) {
+        Vm *vm = g_ptr_array_index(list, i);
+
+        if (vm->pid == pid) {
+            g_ptr_array_add(found, vm);
+        }
+    }
+    if (found->len || pid <= 1) {
+        return found;
+    }
+    for (i = 0; i < list->len; i++) {
+        Vm *vm = g_ptr_array_index(list, i);
+        int64_t p = vm->pid;
+        int up;
+
+        for (up = 0; up < 3 && p > 1; up++) {
+            p = pid_parent(p);
+            if (p == pid) {
+                g_ptr_array_add(found, vm);
+                break;
+            }
+        }
+    }
+    *child = found->len > 0;
+    return found;
+}
+
 static void vm_choice_error(QObject *id, GPtrArray *list, const char *why)
 {
     g_autoptr(GString) s = g_string_new(why);
@@ -957,6 +1258,7 @@ static Vm *vm_choose(QObject *id, QObject *arg)
     const char *name = qs ? qstring_get_str(qs) : NULL;
     int64_t pid = -1;
     Vm *found = NULL;
+    bool child = false;
     guint i, n = 0;
 
     if (!arg) {
@@ -989,22 +1291,33 @@ static Vm *vm_choose(QObject *id, QObject *arg)
         return NULL;
     }
 
-    for (i = 0; i < list->len; i++) {
-        Vm *vm = g_ptr_array_index(list, i);
+    if (pid >= 0) {
+        g_autoptr(GPtrArray) of = vms_of_pid(list, pid, &child);
 
-        if (pid >= 0 ? vm->pid == pid : !strcmp(vm->name, name)) {
-            found = vm;
-            n++;
+        n = of->len;
+        found = n ? g_ptr_array_index(of, 0) : NULL;
+    } else {
+        for (i = 0; i < list->len; i++) {
+            Vm *vm = g_ptr_array_index(list, i);
+
+            if (!strcmp(vm->name, name)) {
+                found = vm;
+                n++;
+            }
         }
     }
     if (n == 1) {
         return found;
     }
     {
-        g_autofree char *why = n
-            ? g_strdup_printf("several VMs are named '%s'; use the PID",
-                              name)
-            : pid >= 0 ? g_strdup_printf("no lemu VM has PID %" PRId64, pid)
+        g_autofree char *why = n && child
+            ? g_strdup_printf("process %" PRId64 " started several VMs;"
+                              " use the PID of one", pid)
+            : n ? g_strdup_printf("several VMs are named '%s'; use the PID",
+                                  name)
+            : pid >= 0 ? g_strdup_printf("no lemu VM has PID %" PRId64
+                                         ", and process %" PRId64 " started"
+                                         " none", pid, pid)
                        : g_strdup_printf("no lemu VM is named '%s'", name);
 
         vm_choice_error(id, list, why);
@@ -1047,7 +1360,10 @@ typedef struct Wait {
     guint fd_watch;
     bool connected;
     bool reserved;              /* from a source port below 1024 */
-    GString *answer;
+    GString *answer;            /* without telnet commands */
+    size_t got;                 /* bytes this try got, telnet commands too */
+    bool telnet;                /* this try's server speaks telnet */
+    McpTelnetRx telnet_rx;
     int tries;
     char *last;                 /* what the last try saw */
     char *heard;                /* the last answer that did not match */
@@ -1066,10 +1382,7 @@ static int64_t now_ms(void)
 /* @pid runs, and is not a zombie that nobody has reaped yet */
 static bool pid_alive(int64_t pid)
 {
-    if (pid <= 0 || pid > INT_MAX) {
-        return false;
-    }
-    if (kill(pid, 0) < 0 && errno == ESRCH) {
+    if (!mcp_pid_exists(pid)) {
         return false;
     }
 #ifdef CONFIG_DARWIN
@@ -1221,18 +1534,30 @@ static bool wait_check_up(Wait *w)
     g_autoptr(GPtrArray) list = registry_scan();
     g_autofree char *text = NULL;
     Vm *found = NULL;
+    bool child = false;
     guint i, n = 0;
 
-    for (i = 0; i < list->len; i++) {
+    if (w->pid >= 0) {
+        g_autoptr(GPtrArray) of = vms_of_pid(list, w->pid, &child);
+
+        n = of->len;
+        found = n ? g_ptr_array_index(of, 0) : NULL;
+    }
+    for (i = 0; w->pid < 0 && i < list->len; i++) {
         Vm *vm = g_ptr_array_index(list, i);
 
         if (w->restarted && vm->pid == w->old_pid) {
             continue;           /* the process we wait to be replaced */
         }
-        if (w->pid >= 0 ? vm->pid == w->pid : !strcmp(vm->name, w->name)) {
+        if (!strcmp(vm->name, w->name)) {
             found = vm;
             n++;
         }
+    }
+    if (n > 1 && child) {
+        wait_error(w, "process %" PRId64 " started several VMs; use the PID"
+                   " of one", w->pid);
+        return true;
     }
     if (n > 1) {
         wait_error(w, "several VMs are named '%s'%s", w->name,
@@ -1263,6 +1588,11 @@ static bool wait_check_up(Wait *w)
                                " (it was pid %" PRId64 "): %s in %s",
                                found->name, wait_secs(w), found->pid,
                                w->old_pid, found->machine, found->cwd);
+    } else if (child) {
+        text = g_strdup_printf("VM %s (pid %d, started by process %" PRId64
+                               ": use pid %d) is up after %.1f s: %s in %s",
+                               found->name, found->pid, w->pid, found->pid,
+                               wait_secs(w), found->machine, found->cwd);
     } else {
         text = g_strdup_printf("VM %s (pid %d) is up after %.1f s: %s in %s",
                                found->name, found->pid, wait_secs(w),
@@ -1317,30 +1647,85 @@ static char *port_no_answer(Wait *w)
 {
     g_autofree char *shown = NULL;
 
-    if (!w->answer->len) {
+    if (!w->got) {
         return g_strdup_printf("it took the connection but sent nothing in"
                                " %.1f s: the guest may not answer yet, or"
                                " the server waits for the client to talk"
                                " first (give send)",
                                (now_ms() - w->try_start_ms) / 1000.0);
     }
+    if (!w->answer->len) {
+        return g_strdup_printf("it is a telnet server; vm-wait answered its"
+                               " options, but no text came after them in"
+                               " %.1f s: the guest may not be ready yet",
+                               (now_ms() - w->try_start_ms) / 1000.0);
+    }
     shown = show_bytes(w->answer->str, w->answer->len, PORT_SHOW_MAX);
-    return g_strdup_printf("it answered \"%s\", which does not match"
-                           " expect", shown);
+    return g_strdup_printf("it answered \"%s\"%s, which does not match"
+                           " expect", shown,
+                           w->telnet ? " after its telnet options" : "");
 }
 
 static void port_succeed(Wait *w)
 {
     g_autofree char *shown = show_bytes(w->answer->str, w->answer->len,
                                         PORT_SHOW_MAX);
-    g_autofree char *text = g_strdup_printf("%s answered after %.1f s (try"
-                                            " %d): \"%s\"", w->target,
-                                            wait_secs(w), w->tries, shown);
+    g_autofree char *text = NULL;
     QDict *json = qdict_new();
 
+    if (!w->telnet) {
+        text = g_strdup_printf("%s answered after %.1f s (try %d): \"%s\"",
+                               w->target, wait_secs(w), w->tries, shown);
+    } else if (w->answer->len) {
+        text = g_strdup_printf("%s answered after %.1f s (try %d): \"%s\""
+                               " (a telnet server: vm-wait answered its"
+                               " options and took them out)", w->target,
+                               wait_secs(w), w->tries, shown);
+    } else {
+        text = g_strdup_printf("%s answered after %.1f s (try %d) with"
+                               " telnet options: a telnet server listens",
+                               w->target, wait_secs(w), w->tries);
+    }
     qdict_put_str(json, "answer", shown);
     qdict_put_int(json, "tries", w->tries);
+    if (w->telnet) {
+        qdict_put_bool(json, "telnet", true);
+    }
     wait_done(w, true, text, json);
+}
+
+/*
+ * Telnet: IAC with WILL, WONT, DO or DONT.  Most servers begin with it;
+ * SVR4 in.telnetd (UnixWare, ICL DRS/NX) sends its "Unix(r) System V"
+ * greeting first.  No text protocol sends these bytes.
+ */
+static bool port_is_telnet(const char *buf, size_t len)
+{
+    for (size_t i = 0; i + 1 < len; i++) {
+        uint8_t c = buf[i + 1];
+
+        if ((uint8_t)buf[i] == MCP_TELNET_IAC && c >= 251 && c <= 254) {
+            return true;
+        }
+    }
+    return len && (uint8_t)buf[0] == MCP_TELNET_IAC;
+}
+
+/*
+ * A telnet server waits for answers to its options before it shows its
+ * banner: answer them, and keep only the text.  False if the answer
+ * could not be sent.
+ */
+static bool port_telnet(Wait *w, int fd, const char *buf, size_t len)
+{
+    g_autofree uint8_t *text = g_malloc(len);
+    g_autoptr(GByteArray) reply = g_byte_array_new();
+    size_t n = mcp_telnet_rx(&w->telnet_rx, (const uint8_t *)buf, len, text,
+                             reply);
+
+    g_string_append_len(w->answer, (const char *)text, n);
+    return !reply->len ||
+           sock_write_all(fd, (const char *)reply->data, reply->len);
 }
 
 static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
@@ -1351,11 +1736,18 @@ static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
 
     if (!w->connected) {
         int err = 0;
+#ifdef _WIN32
+        /* SO_ERROR would be a WSA code, if it is kept at all */
+        if (cond & G_IO_ERR) {
+            err = sock_connect_errno ? sock_connect_errno : EIO;
+        }
+#else
         socklen_t len = sizeof(err);
 
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0) {
             err = errno;
         }
+#endif
         w->fd_watch = 0;
         if (err) {
             port_try_end(w, port_connect_error(w, err));
@@ -1363,36 +1755,49 @@ static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
         }
         w->connected = true;
         if (w->send && w->send->len &&
-            !write_all(fd, w->send->str, w->send->len)) {
+            !sock_write_all(fd, w->send->str, w->send->len)) {
             port_try_end(w, g_strdup_printf("the connection closed while"
                                             " sending: %s",
                                             strerror(errno)));
             return G_SOURCE_REMOVE;
         }
-        w->fd_watch = g_unix_fd_add(fd, G_IO_IN | G_IO_HUP | G_IO_ERR,
-                                    port_io, w);
+        w->fd_watch = sock_watch(fd, G_IO_IN | G_IO_HUP | G_IO_ERR,
+                                 port_io, w);
         return G_SOURCE_REMOVE;
     }
 
-    n = read(fd, buf, MIN(sizeof(buf), PORT_ANSWER_MAX - w->answer->len));
+    n = sock_read(fd, buf, MIN(sizeof(buf), PORT_ANSWER_MAX - w->got));
     if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
         return G_SOURCE_CONTINUE;
     }
     if (n > 0) {
-        g_string_append_len(w->answer, buf, n);
+        if (!w->telnet && port_is_telnet(buf, n)) {
+            w->telnet = true;   /* the text before it stays in answer */
+        }
+        w->got += n;
+        if (!w->telnet) {
+            g_string_append_len(w->answer, buf, n);
+        } else if (!port_telnet(w, fd, buf, n)) {
+            w->fd_watch = 0;
+            port_try_end(w, g_strdup_printf("the connection closed while"
+                                            " answering its telnet options:"
+                                            " %s", strerror(errno)));
+            return G_SOURCE_REMOVE;
+        }
         if (!w->expect ||
-            g_regex_match_full(w->expect, w->answer->str, w->answer->len, 0,
-                               0, NULL, NULL)) {
+            (w->answer->len &&
+             g_regex_match_full(w->expect, w->answer->str, w->answer->len, 0,
+                                0, NULL, NULL))) {
             w->fd_watch = 0;
             port_succeed(w);
             return G_SOURCE_REMOVE;
         }
-        if (w->answer->len < PORT_ANSWER_MAX) {
+        if (w->got < PORT_ANSWER_MAX) {
             return G_SOURCE_CONTINUE;
         }
     }
     w->fd_watch = 0;
-    if (!w->answer->len) {
+    if (!w->got) {
         port_try_end(w, g_strdup_printf("it took the connection and closed it"
                                         " after %" PRId64 " ms without a"
                                         " word: with QEMU user networking"
@@ -1451,23 +1856,32 @@ static void port_try_start(Wait *w)
     w->tries++;
     w->try_start_ms = now_ms();
     g_string_truncate(w->answer, 0);
+    w->got = 0;
+    w->telnet = false;
+    mcp_telnet_rx_reset(&w->telnet_rx);
     fd = qemu_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0) {
         port_try_end(w, g_strdup_printf("cannot make a socket: %s",
                                         strerror(errno)));
         return;
     }
-    g_unix_set_fd_nonblocking(fd, true, NULL);
+    qemu_set_blocking(fd, false, NULL);
     w->fd = fd;
     w->reserved = port_bind_reserved(fd, ai);
+#ifdef _WIN32
+    /* before connect: an FD_CONNECT that came before it would be lost */
+    w->fd_watch = sock_watch(fd, G_IO_OUT | G_IO_HUP | G_IO_ERR, port_io, w);
+#endif
     if (connect(fd, ai->ai_addr, ai->ai_addrlen) < 0 &&
         errno != EINPROGRESS && errno != EINTR) {
         port_try_end(w, port_connect_error(w, errno));
         return;
     }
+#ifndef _WIN32
     /* writable once connected, or failed */
     w->fd_watch = g_unix_fd_add(fd, G_IO_OUT | G_IO_HUP | G_IO_ERR,
                                 port_io, w);
+#endif
 }
 
 static void wait_timeout(Wait *w)
@@ -1483,9 +1897,9 @@ static void wait_timeout(Wait *w)
                                    w->label, wait_secs(w));
         } else if (w->pid >= 0) {
             text = g_strdup_printf("process %" PRId64 " runs, but no lemu VM"
-                                   " with that PID came up in %.1f s; was it"
-                                   " started with -mcp off?", w->pid,
-                                   wait_secs(w));
+                                   " with that PID, or started by it, came"
+                                   " up in %.1f s; was QEMU started with"
+                                   " -mcp off?", w->pid, wait_secs(w));
         } else if (w->old_pid >= 0) {
             text = g_strdup_printf("no new process of VM '%s' came up in"
                                    " %.1f s; the old one (pid %" PRId64 ")"
@@ -1504,7 +1918,7 @@ static void wait_timeout(Wait *w)
         break;
     case WAIT_PORT:
         /* a try still going says more, unless it only just began */
-        if (w->fd >= 0 && (w->answer->len || !w->last)) {
+        if (w->fd >= 0 && (w->got || !w->last)) {
             port_try_end(w, w->connected ? port_no_answer(w)
                             : g_strdup_printf("connecting to %s did not"
                                               " finish", w->target));
@@ -1656,18 +2070,31 @@ static bool wait_vm_init(Wait *w, QObject *arg)
         g_autoptr(GPtrArray) list = registry_scan();
         g_autofree char *path = NULL;
         Vm *found = NULL;
+        bool child = false;
         guint i, n = 0;
 
-        for (i = 0; i < list->len; i++) {
+        if (pid >= 0) {
+            g_autoptr(GPtrArray) of = vms_of_pid(list, pid, &child);
+
+            n = of->len;
+            found = n ? g_ptr_array_index(of, 0) : NULL;
+        }
+        for (i = 0; pid < 0 && i < list->len; i++) {
             Vm *vm = g_ptr_array_index(list, i);
 
-            if (pid >= 0 ? vm->pid == pid : !strcmp(vm->name, name)) {
+            if (!strcmp(vm->name, name)) {
                 found = vm;
                 n++;
             }
         }
         if (n > 1) {
-            wait_error(w, "several VMs are named '%s'; use the PID", name);
+            if (child) {
+                wait_error(w, "process %" PRId64 " started several VMs; use"
+                           " the PID of one", pid);
+            } else {
+                wait_error(w, "several VMs are named '%s'; use the PID",
+                           name);
+            }
             return false;
         }
         if (!found && pid < 0) {
@@ -1681,7 +2108,8 @@ static bool wait_vm_init(Wait *w, QObject *arg)
             w->pid = found->pid;
             w->label = g_strdup_printf("VM %s (pid %d)", found->name,
                                        found->pid);
-            path = g_strdup_printf("%s/%d.json", registry_dir, found->pid);
+            path = g_strdup_printf("%s" G_DIR_SEPARATOR_S "%d.json",
+                                   registry_dir, found->pid);
             if (g_file_test(path, G_FILE_TEST_EXISTS)) {
                 w->file = g_steal_pointer(&path);
             }
@@ -1963,20 +2391,15 @@ static void client_message_in(const char *line)
     }
 }
 
-static gboolean client_readable(int fd, GIOCondition cond, gpointer opaque)
+/* @n bytes from stdin; false at its end */
+static bool client_input(const char *buf, ssize_t n)
 {
-    char buf[65536];
-    ssize_t n;
     char *nl;
 
-    n = read(fd, buf, sizeof(buf));
-    if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
-        return G_SOURCE_CONTINUE;
-    }
     if (n <= 0) {
         /* the client closed stdin: it is done with us */
         g_main_loop_quit(loop);
-        return G_SOURCE_REMOVE;
+        return false;
     }
     g_string_append_len(client_in, buf, n);
     while ((nl = memchr(client_in->str, '\n', client_in->len))) {
@@ -1992,8 +2415,57 @@ static gboolean client_readable(int fd, GIOCondition cond, gpointer opaque)
         g_string_truncate(client_in, 0);
         client_reply_error(NULL, MCP_PARSE_ERROR, "message too long", NULL);
     }
-    return G_SOURCE_CONTINUE;
+    return true;
 }
+
+#ifdef _WIN32
+
+/*
+ * Windows cannot wait for a pipe in GLib's main loop, so a thread
+ * reads stdin and passes each piece on to it, in order
+ */
+static gboolean client_piece(gpointer opaque)
+{
+    GBytes *piece = opaque;
+    gsize n;
+    const char *buf = g_bytes_get_data(piece, &n);
+
+    client_input(buf, n);
+    g_bytes_unref(piece);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer client_reader(gpointer opaque)
+{
+    char buf[65536];
+    int n;
+
+    do {
+        n = read(STDIN_FILENO, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        g_idle_add_full(G_PRIORITY_DEFAULT, client_piece,
+                        g_bytes_new(buf, MAX(n, 0)), NULL);
+    } while (n > 0);
+    return NULL;
+}
+
+#else
+
+static gboolean client_readable(int fd, GIOCondition cond, gpointer opaque)
+{
+    char buf[65536];
+    ssize_t n;
+
+    n = read(fd, buf, sizeof(buf));
+    if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
+        return G_SOURCE_CONTINUE;
+    }
+    return client_input(buf, n) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+#endif
 
 int lemu_mcp_main(int argc, char **argv, const char *cmd)
 {
@@ -2008,17 +2480,29 @@ int lemu_mcp_main(int argc, char **argv, const char *cmd)
     }
 
     error_init(argv[0]);
+#ifdef _WIN32
+    /* JSON lines go through as they are, without \r */
+    _setmode(STDIN_FILENO, _O_BINARY);
+    _setmode(STDOUT_FILENO, _O_BINARY);
+#else
     signal(SIGPIPE, SIG_IGN);
+#endif
+    if (socket_init() < 0) {
+        return 1;
+    }
 
-    /* QEMU uses /tmp itself, not $TMPDIR */
-    registry_dir = g_strdup_printf("/tmp/lemu-%u", (unsigned)getuid());
+    registry_dir = mcp_registry_dir();
     my_session = g_getenv("CLAUDE_CODE_SESSION_ID");
     vms = g_hash_table_new_full(NULL, NULL, NULL, vm_free);
     client_in = g_string_new(NULL);
     loop = g_main_loop_new(NULL, false);
 
+#ifdef _WIN32
+    g_thread_unref(g_thread_new("lemu-mcp-stdin", client_reader, NULL));
+#else
     g_unix_fd_add(STDIN_FILENO, G_IO_IN | G_IO_HUP | G_IO_ERR,
                   client_readable, NULL);
+#endif
     g_main_loop_run(loop);
     return 0;
 }

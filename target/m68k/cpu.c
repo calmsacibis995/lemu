@@ -72,6 +72,7 @@ static void m68k_restore_state_to_opc(CPUState *cs,
     int cc_op = data[1];
 
     cpu->env.pc = data[0];
+    cpu->env.insn_ir = data[2];
     if (cc_op != CC_OP_DYNAMIC) {
         cpu->env.cc_op = cc_op;
     }
@@ -80,6 +81,10 @@ static void m68k_restore_state_to_opc(CPUState *cs,
 #ifndef CONFIG_USER_ONLY
 static bool m68k_cpu_has_work(CPUState *cs)
 {
+    /* after a double fault, only a reset starts the CPU again */
+    if (cpu_env(cs)->g0.halted) {
+        return false;
+    }
     return cpu_test_interrupt(cs, CPU_INTERRUPT_HARD);
 }
 #endif /* !CONFIG_USER_ONLY */
@@ -189,7 +194,37 @@ static void m68k_cpu_disas_set_info(const CPUState *cs, disassemble_info *info)
 
     info->print_insn = print_insn_m68k;
     info->endian = BFD_ENDIAN_BIG;
-    info->mach = 0;
+
+    /*
+     * Decode only the opcodes of this CPU's family. With all of them,
+     * a 680x0's A-line traps (0xAxxx, Mac OS calls) show as ColdFire
+     * MAC instructions.
+     */
+    if (m68k_feature(env, M68K_FEATURE_M68K)) {
+        if (m68k_feature(env, M68K_FEATURE_M68060)) {
+            info->mach = bfd_mach_m68060;
+        } else if (m68k_feature(env, M68K_FEATURE_M68040)) {
+            info->mach = bfd_mach_m68040;
+        } else if (m68k_feature(env, M68K_FEATURE_M68030)) {
+            info->mach = bfd_mach_m68030;
+        } else if (m68k_feature(env, M68K_FEATURE_M68020)) {
+            info->mach = bfd_mach_m68020;
+        } else if (m68k_feature(env, M68K_FEATURE_M68010)) {
+            info->mach = bfd_mach_m68010;
+        } else {
+            info->mach = bfd_mach_m68000;
+        }
+    } else if (m68k_feature(env, M68K_FEATURE_CF_EMAC_B)) {
+        info->mach = 0;                 /* "any": every opcode */
+    } else if (m68k_feature(env, M68K_FEATURE_CF_FPU)) {
+        info->mach = bfd_mach_mcfv4e;
+    } else if (m68k_feature(env, M68K_FEATURE_CF_EMAC)) {
+        info->mach = bfd_mach_mcf528x;
+    } else if (m68k_feature(env, M68K_FEATURE_CF_MAC)) {
+        info->mach = bfd_mach_mcf5307;
+    } else {
+        info->mach = bfd_mach_mcf5200;
+    }
 
     /* m68k support in capstone prior to v6 is unusably bad */
     if (CS_API_MAJOR < 6) {
@@ -264,6 +299,15 @@ static ObjectClass *m68k_cpu_class_by_name(const char *cpu_model)
     g_free(typename);
 
     return oc;
+}
+
+static void m68k_cpu_instance_init(Object *obj)
+{
+#ifndef CONFIG_USER_ONLY
+    M68kCPU *cpu = M68K_CPU(obj);
+
+    qdev_init_gpio_out_named(DEVICE(obj), &cpu->reset_out, "reset-out", 1);
+#endif
 }
 
 static void m5206_cpu_initfn(Object *obj)
@@ -472,6 +516,15 @@ static void m68k_cpu_realizefn(DeviceState *dev, Error **errp)
 
     m68k_cpu_init_gdb(cpu);
 
+#ifndef CONFIG_USER_ONLY
+    if (m68k_feature(&cpu->env, M68K_FEATURE_M68030)) {
+        /* address space 1: the page of a cleared-DF cycle, see mmu030.c */
+        m68k_mmu030_df_init(cpu);
+        cpu_address_space_init(cs, 0, "cpu-memory", cs->memory);
+        cpu_address_space_init(cs, 1, "cpu-df", cpu->df_mr);
+    }
+#endif
+
     cpu_reset(cs);
     qemu_init_vcpu(cs);
 
@@ -576,6 +629,41 @@ const VMStateDescription vmmstate_fpu = {
         VMSTATE_UINT32(env.fpsr, M68kCPU),
         VMSTATE_STRUCT_ARRAY(env.fregs, M68kCPU, 8, 0, vmstate_freg, FPReg),
         VMSTATE_STRUCT(env.fp_result, M68kCPU, 0, vmstate_freg, FPReg),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+/*
+ * The 68000's group 0 state: the frame being built, a halt after a double
+ * fault, a level 7 edge not taken yet, and the opcode and last jump that
+ * fault frames use. Only sent for the CPUs with group 0 frames, so the
+ * other m68k machines' streams stay as they were.
+ */
+static bool m68000_g0_needed(void *opaque)
+{
+    M68kCPU *s = opaque;
+
+    return m68k_group0_frames(&s->env);
+}
+
+static const VMStateDescription vmstate_m68000_g0 = {
+    .name = "cpu/68000_g0",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = m68000_g0_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT16(env.g0.ssw, M68kCPU),
+        VMSTATE_UINT32(env.g0.addr, M68kCPU),
+        VMSTATE_UINT16(env.g0.ir, M68kCPU),
+        VMSTATE_UINT32(env.g0.pc, M68kCPU),
+        VMSTATE_BOOL(env.g0.busy, M68kCPU),
+        VMSTATE_BOOL(env.g0.halted, M68kCPU),
+        VMSTATE_BOOL(env.nmi_pending, M68kCPU),
+        VMSTATE_UINT16(env.insn_ir, M68kCPU),
+        VMSTATE_UINT32(env.jump_pc, M68kCPU),
+        VMSTATE_UINT32(env.jump_ir, M68kCPU),
+        VMSTATE_UINT32(env.jump_target, M68kCPU),
+        VMSTATE_UINT32(env.jump_push, M68kCPU),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -697,6 +785,7 @@ static const VMStateDescription vmstate_m68k_cpu = {
         &vmstate_68040_mmu,
         &vmstate_68030_mmu,
         &vmstate_68040_spregs,
+        &vmstate_m68000_g0,
         NULL
     },
 };
@@ -721,7 +810,14 @@ static const MonitorDef m68k_monitor_defs[] = {
 
 #include "hw/core/sysemu-cpu-ops.h"
 
+static int m68k_asidx_from_attrs(CPUState *cs, MemTxAttrs attrs)
+{
+    /* only the 68030's cleared-DF page has the attribute */
+    return attrs.secure;
+}
+
 static const struct SysemuCPUOps m68k_sysemu_ops = {
+    .asidx_from_attrs = m68k_asidx_from_attrs,
     .has_work = m68k_cpu_has_work,
     .translate_for_debug = m68k_cpu_translate_for_debug,
 #ifdef CONFIG_HMP
@@ -748,6 +844,7 @@ static const TCGCPUOps m68k_tcg_ops = {
     .cpu_exec_reset = cpu_reset,
     .do_interrupt = m68k_cpu_do_interrupt,
     .do_transaction_failed = m68k_cpu_transaction_failed,
+    .do_unaligned_access = m68k_cpu_do_unaligned_access,
 #endif /* !CONFIG_USER_ONLY */
 };
 
@@ -771,6 +868,7 @@ static void m68k_cpu_class_init(ObjectClass *c, const void *data)
     device_class_set_parent_realize(dc, m68k_cpu_realizefn,
                                     &mcc->parent_realize);
     device_class_set_props(dc, m68k_cpu_properties);
+    cc->max_as = 1;     /* 1: the 68030's page of a cleared-DF cycle */
     resettable_class_set_parent_phases(rc, NULL, m68k_cpu_reset_hold, NULL,
                                        &mcc->parent_phases);
 
@@ -824,6 +922,7 @@ static const TypeInfo m68k_cpus_type_infos[] = {
     { /* base class should be registered first */
         .name = TYPE_M68K_CPU,
         .parent = TYPE_CPU,
+        .instance_init = m68k_cpu_instance_init,
         .instance_size = sizeof(M68kCPU),
         .instance_align = __alignof(M68kCPU),
         .abstract = true,

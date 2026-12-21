@@ -149,6 +149,16 @@ typedef struct CPUArchState {
         uint64_t srp;
         uint32_t tt[2];
         uint16_t mmusr;
+        /*
+         * A data cycle of a format $B fault that the handler did itself:
+         * it cleared DF. The restarted instruction gets it from here.
+         */
+        bool df_on;             /* the restarted access is still to come */
+        bool df_mapped;         /* its page is in the TLB, on the df page */
+        bool df_write;
+        bool df_user;
+        uint32_t df_addr;
+        uint32_t df_data;
     } mmu030;
 
     /* Control registers.  */
@@ -162,6 +172,33 @@ typedef struct CPUArchState {
 
     int pending_vector;
     int pending_level;
+    /* level 7 is an edge: it was raised and not taken yet */
+    bool nmi_pending;
+
+    /*
+     * The 68000's group 0 exceptions (bus and address errors) push a
+     * 7-word frame: the access type, the access address, the
+     * instruction register, SR and PC.
+     */
+    struct {
+        uint16_t ssw;       /* R/W, I/N and the function code */
+        uint32_t addr;      /* the access address */
+        uint16_t ir;        /* the opcode of the instruction */
+        uint32_t pc;        /* the PC pushed in the frame */
+        bool busy;          /* pushing a group 0 frame */
+        bool halted;        /* halted by a double fault, until a reset */
+    } g0;
+    /* The opcode of the current instruction, from cpu_restore_state() */
+    uint16_t insn_ir;
+    /*
+     * The last jump (JMP, JSR, BSR, RTS...) on a 68000, for a fault on
+     * the fetch at its target: the frame PC, its opcode, its target and
+     * how much it pushed on the stack.
+     */
+    uint32_t jump_pc;
+    uint32_t jump_ir;
+    uint32_t jump_target;
+    uint32_t jump_push;
 
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;
@@ -181,13 +218,48 @@ typedef struct CPUArchState {
  *
  * A Motorola 68k CPU.
  */
+/*
+ * A memory management unit on the board rather than in the CPU, as on the
+ * Apple Lisa.  It translates @addr for an access of @type, in supervisor
+ * mode if @super; @debug is set for the debugger and the monitor, which
+ * must have no side effects.  On success it fills in @phys, @prot and
+ * @lg_page_size (which may be less than TARGET_PAGE_BITS: then every
+ * access to the page comes back here) and returns true.  It returns false
+ * for a bus error.
+ */
+typedef bool (*M68kBoardMMUFn)(void *opaque, vaddr addr, MMUAccessType type,
+                               bool super, bool debug, hwaddr *phys,
+                               int *prot, int *lg_page_size);
+
 struct ArchCPU {
     CPUState parent_obj;
 
     CPUM68KState env;
 
+    /* A memory management unit on the board, see M68kBoardMMUFn */
+    M68kBoardMMUFn board_mmu;
+    void *board_mmu_opaque;
+
+    /* Called when a double fault halts the CPU, see m68k_cpu_set_board_halt */
+    void (*board_halt)(void *opaque);
+    void *board_halt_opaque;
+
     /* M68K_FEATURE_FPU_PACKED: on, off, or as the model has it */
     OnOffAuto packed_decimal;
+
+    /* The RESET instruction pulses this line; a board resets its devices */
+    qemu_irq reset_out;
+
+    /*
+     * Interrupt acknowledge: when set, the CPU calls it as it takes an
+     * interrupt and uses the vector it returns, as the IACK cycle of a
+     * real CPU does. The board may change the request in it.
+     */
+    int (*iack)(void *opaque, int level);
+    void *iack_opaque;
+
+    /* 68030: the page of address space 1 that serves a cleared-DF cycle */
+    MemoryRegion *df_mr;
 };
 
 /*
@@ -209,6 +281,10 @@ void m68k_cpu_do_interrupt(CPUState *cpu);
 bool m68k_cpu_exec_interrupt(CPUState *cpu, int int_req);
 bool m68k_cpu_translate_for_debug(CPUState *cpu, vaddr addr,
                                   TranslateForDebugResult *result);
+bool m68k_cpu_translate_debug(CPUState *cpu, vaddr addr, bool super,
+                              TranslateForDebugResult *result);
+bool m68k_cpu_translate_root(CPUState *cpu, vaddr addr, uint32_t root,
+                             TranslateForDebugResult *result);
 #endif /* !CONFIG_USER_ONLY */
 void m68k_cpu_dump_state(CPUState *cpu, FILE *f, int flags);
 int m68k_cpu_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);
@@ -601,6 +677,10 @@ bool m68k_mmu030_get_phys(CPUM68KState *env, uint32_t addr, int access_type,
 bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
                           MMUAccessType qemu_access_type, int mmu_idx,
                           bool probe, uintptr_t retaddr);
+void m68k_mmu030_df_init(M68kCPU *cpu);
+void m68k_mmu030_df_rte(CPUM68KState *env, uint16_t ssw, uint32_t addr,
+                        uint32_t dib);
+void m68k_mmu030_df_flush(CPUM68KState *env);
 void m68k_mmu030_fault_ssw(CPUM68KState *env, uint32_t addr, int size,
                            MMUAccessType qemu_access_type, int mmu_idx);
 #endif
@@ -628,7 +708,32 @@ enum {
 bool m68k_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                        MMUAccessType access_type, int mmu_idx,
                        bool probe, uintptr_t retaddr);
+void m68k_cpu_set_board_mmu(M68kCPU *cpu, M68kBoardMMUFn fn, void *opaque);
+/*
+ * Tell the board when a double fault halts the CPU, as on the Apple Lisa,
+ * where HALT resets the machine.  Only a reset takes the CPU out of it.
+ */
+void m68k_cpu_set_board_halt(M68kCPU *cpu, void (*fn)(void *opaque),
+                             void *opaque);
+void m68000_halt(CPUState *cs, vaddr addr);
+
+/*
+ * True for the CPUs whose bus and address errors push the 68000's
+ * 7-word group 0 frame.
+ */
+static inline bool m68k_group0_frames(CPUM68KState *env)
+{
+    return m68k_feature(env, M68K_FEATURE_M68K) &&
+           !m68k_feature(env, M68K_FEATURE_EXCEPTION_FORMAT_VEC);
+}
+
 #ifndef CONFIG_USER_ONLY
+G_NORETURN void m68000_raise_group0(CPUM68KState *env, int excp, vaddr addr,
+                                    MMUAccessType access_type, int mmu_idx,
+                                    uintptr_t retaddr);
+G_NORETURN void m68k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
+                                             MMUAccessType access_type,
+                                             int mmu_idx, uintptr_t retaddr);
 void m68k_cpu_transaction_failed(CPUState *cs, hwaddr physaddr, vaddr addr,
                                  unsigned size, MMUAccessType access_type,
                                  int mmu_idx, MemTxAttrs attrs,

@@ -224,8 +224,12 @@ qtests_loongarch64 = qtests_filter + \
    'cpu-plug-test',
    'migration-test']
 
-qtests_m68k = ['boot-serial-test'] + \
+qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
   (config_all_devices.has_key('CONFIG_NEXTCUBE') ? ['next-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_Q800') ? ['q800-swim-test', 'q800-lemufb-test',
+                                                'q800-reset-test',
+                                                'q800-absmouse-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_MACII') ? ['macii-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \
@@ -273,13 +277,30 @@ qtests_sh4 = (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-te
 qtests_sh4eb = (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-test'] : [])
 
 qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
-                'sun4m-escc-test', 'sun4m-apc-test',
+                'sun4m-escc-test', 'sun4m-escc-tx-test', 'sun4m-apc-test',
                 'sun4m-solaris-idle-test', 'sun4m-mmu-nofault-test',
                 'sun4m-pil-delay-slot-test',
                 'sun4m-solaris-smp-idle-test',
+                'sun4m-linux-idle-test',
                 'sun4m-fsr-rd-test',
                 'sun4m-cs4231-test',
-                'sun4m-esp-test'] + \
+                'sun4m-esp-test',
+                'sun4m-mmu-ctx-ifetch-test',
+                'sun4m-boot-mode-ifetch-test',
+                'sun4m-bus-error-trap-test',
+                'sun4m-fp-deferred-trap-test',
+                'sun4m-onboard-sbus-test',
+                'sun4m-ledma-test',
+                'sun4m-dbri-test',
+                'sun4m-sx-test',
+                'sun4m-nvram-test',
+                'sun4m-escc-break-test',
+                'sun4m-ecc-test',
+                'sun4m-viking-diag-test',
+                'sun4m-slavio-timer-test',
+                'sun4m-ss600mp-test',
+                'sun4m-iommu-regs-test',
+                'sun4m-sbus-error-test'] + \
   qtests_filter
 
 qtests_sparc64 = \
@@ -288,7 +309,8 @@ qtests_sparc64 = \
   ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test',
    'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
    'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
-   'sun4u-migration-test'] +   (host_os != 'windows' ? ['sun4u-sunhme-reset-test'] : [])
+   'sun4u-migration-test', 'sun4u-ultra5-test',
+   'sun4u-tick-disable-test'] +   (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
 
 qtests_npcm7xx = \
   ['npcm7xx_adc-test',

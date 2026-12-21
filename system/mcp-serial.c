@@ -25,6 +25,7 @@
 #include "qemu/timer.h"
 #include "system/mcp-serial.h"
 #include "system/mcp-telnet.h"
+#include "system/reset.h"
 #include "system/runstate.h"
 #include "system/system.h"
 #include "ui/input.h"
@@ -36,10 +37,19 @@
 #define SERIAL_RUN_LINES    200
 #define SERIAL_RUN_BYTES    32768
 #define SERIAL_LINE_LIMIT   255
+#define SERIAL_PROMPT_MAX   256     /* the prompt: at most this far back */
 #define SERIAL_QUIET_MS     100     /* before serial-run types */
 #define SERIAL_QUIET_MAX_MS 2000
 #define SERIAL_CONNECT_MS   15000
 #define SERIAL_GREET_MS     3000    /* for the telnet server's greeting */
+
+/*
+ * The line serial-run types first for a command with '#' or '@', to see
+ * what the tty does with them (see mcp_serial_run_probe).  As typed:
+ *   echo __lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__
+ */
+#define SERIAL_TTY_PROBE \
+    "echo __lemuk_@echo __lemue_\\\\#\\\\@ echo __lemuf_x#y__"
 
 typedef struct McpSerialPort {
     CharFrontend *fe;           /* the device's end; NULL for telnet */
@@ -52,10 +62,12 @@ typedef struct McpSerialPort {
     uint64_t pending_from;      /* where to look for it */
     Notifier io;                /* sees the guest's output */
     int64_t last_io_ms;         /* last input or output */
+    unsigned open_resets;       /* telnet: serial_resets when it opened */
 } McpSerialPort;
 
 static GPtrArray *serial_ports;
 static Notifier serial_init_done;
+static unsigned serial_resets;  /* system resets so far */
 
 static gint mcp_serial_cmp(gconstpointer a, gconstpointer b)
 {
@@ -127,13 +139,34 @@ static int mcp_serial_scan(Object *obj, void *opaque)
 
 static void mcp_serial_machine_done(Notifier *n, void *data)
 {
+    int i;
+
     object_child_foreach_recursive(object_get_root(), mcp_serial_scan, NULL);
+    /*
+     * A board can drive a serial port without a device of its own, such
+     * as the hypervisor console of sun4v-ldom (qemu_chr_fe_init() on
+     * serial_hd(0) in the machine): take those too.
+     */
+    for (i = 0; serial_hd(i); i++) {
+        CharFrontend *fe = serial_hd(i)->fe;
+
+        if (fe && !fe->tap) {
+            mcp_serial_add(fe);
+        }
+    }
     g_ptr_array_sort(serial_ports, mcp_serial_cmp);
+}
+
+static void mcp_serial_reset(void *opaque)
+{
+    /* a telnet session the guest had before is gone with its stack */
+    serial_resets++;
 }
 
 void mcp_serial_init(void)
 {
     serial_ports = g_ptr_array_new();
+    qemu_register_reset(mcp_serial_reset, NULL);
     serial_init_done.notify = mcp_serial_machine_done;
     qemu_add_machine_init_done_notifier(&serial_init_done);
 }
@@ -289,7 +322,8 @@ static GString *mcp_serial_text(const uint8_t *raw, size_t len, bool strip,
 McpSerialResult *qmp_serial_read(const char *port_name, bool has_cursor,
                                  int64_t cursor, bool has_max_bytes,
                                  int64_t max_bytes, bool has_strip_ansi,
-                                 bool strip_ansi, Error **errp)
+                                 bool strip_ansi, bool has_tail, bool tail,
+                                 Error **errp)
 {
     McpSerialPort *port = mcp_serial_find(port_name, errp);
     g_autofree uint8_t *buf = NULL;
@@ -301,9 +335,16 @@ McpSerialResult *qmp_serial_read(const char *port_name, bool has_cursor,
     if (!port) {
         return NULL;
     }
+    if (has_tail && tail && has_cursor) {
+        error_setg(errp, "give cursor or tail, not both");
+        return NULL;
+    }
     max = has_max_bytes ? MIN(MAX(max_bytes, 1), SERIAL_READ_MAX) : 4096;
     from = has_cursor ? MAX(cursor, 0) : port->mark;
     qemu_chr_tap_range(port->tap, &start, &end);
+    if (has_tail && tail) {
+        from = MAX(start, end > max ? end - max : 0);
+    }
     buf = g_malloc(max);
     n = qemu_chr_tap_read(port->tap, from, buf, max, &actual);
     text = mcp_serial_text(buf, n, has_strip_ansi ? strip_ansi : true, NULL);
@@ -701,10 +742,44 @@ typedef struct McpSerialRun {
     GRegex *end;                /* the end marker, or the prompt */
     const char *echo;           /* the end marker as typed, if any */
     const char *head;           /* the start of the command */
+    const char *prompt;         /* the shell's prompt before the line */
     ssize_t out;                /* text offset where the output starts */
     int ms, me;                 /* where @end matched */
     char *status;               /* the exit status as printed, or "" */
+    bool dropped;               /* back at the prompt with no end marker */
 } McpSerialRun;
+
+/*
+ * The last line before @from: the shell's prompt, for a Unix shell that
+ * waits at one.  NULL if that line is blank, or longer than
+ * SERIAL_PROMPT_MAX.
+ */
+static char *mcp_serial_run_prompt(McpSerialPort *port, uint64_t from)
+{
+    uint64_t first, end, at, actual;
+    g_autofree uint8_t *buf = NULL;
+    g_autoptr(GString) text = NULL;
+    const char *nl, *p;
+    size_t n;
+
+    qemu_chr_tap_range(port->tap, &first, &end);
+    at = from - first > SERIAL_PROMPT_MAX ? from - SERIAL_PROMPT_MAX : first;
+    if (at >= from) {
+        return NULL;
+    }
+    buf = g_malloc(from - at);
+    n = qemu_chr_tap_read(port->tap, at, buf, from - at, &actual);
+    text = mcp_serial_text(buf, n, true, NULL);
+    nl = strrchr(text->str, '\n');
+    if (!nl && actual > first) {
+        return NULL;
+    }
+    p = nl ? nl + 1 : text->str;
+    if (!p[strspn(p, " \t")]) {
+        return NULL;
+    }
+    return g_strdup(p);
+}
 
 /*
  * Where the output starts in the first @len bytes of @text: after the
@@ -750,12 +825,74 @@ static bool mcp_serial_run_found(McpSerialScan *s, void *opaque)
     }
     /* the echo of the marker has no digits in it, so it cannot match */
     if (!g_regex_match(r->end, text, 0, &mi)) {
-        return false;
+        size_t len = s->text->len, plen = r->prompt ? strlen(r->prompt) : 0;
+        ssize_t out;
+
+        /*
+         * The prompt again at the end, after the echo, with no marker:
+         * the shell left out the rest of the line.  The Bourne shell of
+         * old Unix does that after an error in cd or another built-in.
+         */
+        if (!plen || len < plen || strcmp(text + len - plen, r->prompt)) {
+            return false;
+        }
+        out = mcp_serial_run_output(r, text, len, false);
+        if (out < 0 || len - plen < (size_t)out ||
+            (len - plen > 0 && text[len - plen - 1] != '\n')) {
+            return false;
+        }
+        r->out = out;
+        r->ms = len - plen;
+        r->me = len;
+        r->dropped = true;
+        return true;
     }
     g_match_info_fetch_pos(mi, 0, &r->ms, &r->me);
     r->out = mcp_serial_run_output(r, text, r->ms, true);
     r->status = g_match_info_fetch(mi, 1);
     return true;
+}
+
+/*
+ * Command output as a terminal shows it: a carriage return that does not
+ * end a line goes back to the start of the line, and what follows
+ * replaces it.  A backspace goes back one character, and what follows
+ * overwrites the line from there.  Progress meters (pkg, wget, curl)
+ * print one line many times that way, with either; only its last version
+ * is kept.
+ */
+static GString *mcp_serial_run_screen(const uint8_t *raw, size_t len)
+{
+    g_autofree uint8_t *buf = g_malloc(len + 1);
+    size_t i, n = 0, end = 0, line = 0;
+
+    /* n: where the next character goes; end: the end of the line so far */
+    for (i = 0; i < len; i++) {
+        uint8_t c = raw[i];
+
+        if (c == '\r') {
+            /* before a line end it changes nothing on the screen */
+            if (i + 1 < len && raw[i + 1] != '\n' && raw[i + 1] != '\r') {
+                n = end = line;
+            }
+            continue;
+        }
+        if (c == '\b') {
+            if (n > line) {
+                n--;
+            }
+            continue;
+        }
+        if (c == '\n') {
+            n = end;
+        }
+        buf[n++] = c;
+        end = MAX(end, n);
+        if (c == '\n') {
+            line = n;
+        }
+    }
+    return mcp_serial_text(buf, end, true, NULL);
 }
 
 static void mcp_serial_chomp(GString *s)
@@ -765,20 +902,36 @@ static void mcp_serial_chomp(GString *s)
     }
 }
 
+/* Is the last character of @s escaped by an odd number of '\' before it? */
+static bool mcp_serial_escaped_end(const GString *s)
+{
+    size_t n = 0;
+
+    while (n + 1 < s->len && s->str[s->len - 2 - n] == '\\') {
+        n++;
+    }
+    return n % 2;
+}
+
 /* The line to type: the command and, for a Unix shell, the end marker */
 static GString *mcp_serial_run_line(const char *command, McpShell shell,
                                     const char *echo)
 {
     GString *line = g_string_new(command);
     const char *sep = "; ";
+    char last;
 
     if (shell != MCP_SHELL_NONE) {
         /* "cmd;" or "cmd &" with "; echo" after it is a syntax error */
         mcp_serial_chomp(line);
-        if (line->len && line->str[line->len - 1] == ';') {
+        last = line->len ? line->str[line->len - 1] : 0;
+        if ((last == ';' || last == '&') && mcp_serial_escaped_end(line)) {
+            /* "\;" (the end of find -exec) is a word, not the operator */
+            sep = " ; ";
+        } else if (last == ';') {
             g_string_truncate(line, line->len - 1);
             mcp_serial_chomp(line);
-        } else if (line->len && line->str[line->len - 1] == '&' &&
+        } else if (last == '&' &&
                    (line->len < 2 || line->str[line->len - 2] != '&')) {
             sep = " ";
         }
@@ -787,6 +940,135 @@ static GString *mcp_serial_run_line(const char *command, McpShell shell,
     }
     g_string_append_c(line, '\r');
     return line;
+}
+
+/* The end marker for run @id: as typed, and the pattern for its output */
+static void mcp_serial_run_marker(unsigned id, McpShell shell, char **echo,
+                                  char **pattern)
+{
+    *echo = g_strdup_printf("__lemu%u_%s__", id,
+                            shell == MCP_SHELL_CSH ? "${status}" : "$?");
+    /* or what the other kind of shell makes of it */
+    *pattern = g_strdup_printf("__lemu%u_(?:([0-9]+)__|%s(?=\\n))", id,
+                               shell == MCP_SHELL_CSH ? "__" : "[01]");
+}
+
+/*
+ * What the tty does with '#' and '@'.  Old Unix (System V, Version 7,
+ * HP-UX, ...) takes them as the erase and kill keys until stty changes
+ * them, and a '\' typed just before one makes it an ordinary character.
+ */
+typedef struct McpSerialTty {
+    bool erase;                 /* '#' erases the character before it */
+    bool kill;                  /* '@' erases the line before it */
+    bool broken;                /* and a '\' before them does not help */
+} McpSerialTty;
+
+/*
+ * Find out from the output of SERIAL_TTY_PROBE.  The '@' after
+ * "__lemuk_" kills what comes before it, the "#" in "x#y" erases the
+ * "x", and "\#", "\@" show whether the escape works:
+ *   neither:  __lemuk_@echo __lemue_\#\@ echo __lemuf_x#y__
+ *   kill:     __lemue_\#@ echo __lemuf_x#y__
+ *   erase:    __lemuk_@echo __lemue_#\@ echo __lemuf_y__
+ *   both:     __lemue_#@ echo __lemuf_y__
+ * If the escape does not work, the "\#" loses its '\', or the "\@" kills
+ * the line again and leaves only the last echo, which does no harm.
+ */
+static McpSerialTty mcp_serial_tty_parse(const char *out)
+{
+    McpSerialTty tty = { 0 };
+    const char *e = strstr(out, "__lemue_");
+    const char *f = strstr(out, "__lemuf_");
+    g_autofree char *want = NULL;
+
+    tty.kill = !strstr(out, "__lemuk_@echo");
+    if (!e || !f) {
+        /* the escaped '@' killed the line again, or worse */
+        tty.broken = true;
+        return tty;
+    }
+    tty.erase = g_str_has_prefix(f + 8, "y__");
+    want = g_strdup_printf("%s%s ", tty.erase ? "#" : "\\#",
+                           tty.kill ? "@" : "\\@");
+    tty.broken = !g_str_has_prefix(e + 8, want) ||
+                 (!tty.erase && !g_str_has_prefix(f + 8, "x#y__"));
+    return tty;
+}
+
+/* @command with a '\' before each '#' and '@' that @tty would eat */
+static char *mcp_serial_tty_escape(const char *command, McpSerialTty tty)
+{
+    GString *s = g_string_new(NULL);
+    const char *p;
+
+    for (p = command; *p; p++) {
+        if ((*p == '#' && tty.erase) || (*p == '@' && tty.kill)) {
+            g_string_append_c(s, '\\');
+        }
+        g_string_append_c(s, *p);
+    }
+    return g_string_free(s, false);
+}
+
+static void mcp_serial_run_pending(McpSerialPort *port, const char *pattern,
+                                   uint64_t from);
+static void coroutine_fn mcp_serial_quiet(McpSerialPort *port,
+                                          QemuInputCtx *ctx, int64_t deadline);
+
+/*
+ * Type SERIAL_TTY_PROBE as run @id and see what the tty does with '#'
+ * and '@'.  The port must be ours (port->running).
+ */
+static bool coroutine_fn mcp_serial_run_probe(McpSerialPort *port,
+                                              QemuInputCtx *ctx,
+                                              McpShell shell, unsigned id,
+                                              int64_t deadline,
+                                              int64_t char_delay_ms,
+                                              McpSerialTty *tty,
+                                              Error **errp)
+{
+    g_autofree char *echo = NULL;
+    g_autofree char *pattern = NULL;
+    g_autofree char *out = NULL;
+    g_autoptr(GRegex) end = NULL;
+    g_autoptr(GString) line = NULL;
+    McpSerialRun r = { 0 };
+    McpSerialScan s;
+    uint64_t first, from;
+    bool done;
+
+    mcp_serial_run_marker(id, shell, &echo, &pattern);
+    end = g_regex_new(pattern, G_REGEX_MULTILINE, 0, NULL);
+    line = mcp_serial_run_line(SERIAL_TTY_PROBE, shell, echo);
+    r.shell = shell;
+    r.end = end;
+    r.echo = echo;
+    r.head = "echo __l";
+    qemu_chr_tap_range(port->tap, &first, &from);
+    if (!mcp_serial_send(port, ctx, line, char_delay_ms, true, errp)) {
+        return false;
+    }
+    mcp_serial_scan_init(&s);
+    done = mcp_serial_wait(port, ctx, from, deadline, &s,
+                           mcp_serial_run_found, &r);
+    if (done) {
+        out = g_strndup(s.text->str + r.out, r.ms - r.out);
+    }
+    mcp_serial_scan_free(&s);
+    g_free(r.status);
+    if (!done) {
+        mcp_serial_run_pending(port, pattern, from);
+        error_setg(errp, ctx->cancelled ? "cancelled" :
+                   "the command has # or @, which old Unix ttys take as "
+                   "the erase and kill keys, and the shell did not answer "
+                   "the line typed to test that; the command was not "
+                   "typed");
+        return false;
+    }
+    *tty = mcp_serial_tty_parse(out);
+    mcp_serial_quiet(port, ctx, deadline);
+    return true;
 }
 
 /* Lines in @s, after a newline at the very end was taken off */
@@ -988,6 +1270,9 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     g_autofree char *echo = NULL;
     g_autofree char *pattern = NULL;
     g_autofree char *head = NULL;
+    g_autofree char *prompt_line = NULL;
+    g_autofree char *typed = NULL;
+    McpSerialTty tty = { 0 };
     McpSerialRun r = { 0 };
     McpSerialScan s;
     McpSerialRunResult *res;
@@ -1014,11 +1299,7 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
         }
         pattern = g_strdup(prompt);
     } else {
-        echo = g_strdup_printf("__lemu%u_%s__", id,
-                               shell == MCP_SHELL_CSH ? "${status}" : "$?");
-        /* or what the other kind of shell makes of it */
-        pattern = g_strdup_printf("__lemu%u_(?:([0-9]+)__|%s(?=\\n))", id,
-                                  shell == MCP_SHELL_CSH ? "__" : "[01]");
+        mcp_serial_run_marker(id, shell, &echo, &pattern);
     }
     end = g_regex_new(pattern, G_REGEX_MULTILINE, 0, &gerr);
     if (!end) {
@@ -1040,6 +1321,31 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     if (!mcp_serial_run_turn(port, ctx, start_ms + timeout_ms, errp)) {
         return NULL;
     }
+    if (shell != MCP_SHELL_NONE && strpbrk(command, "#@")) {
+        if (!mcp_serial_run_probe(port, ctx, shell, ++run_seq,
+                                  start_ms + timeout_ms,
+                                  has_char_delay_ms ?
+                                  MAX(char_delay_ms, 0) : 0, &tty, errp)) {
+            port->running = false;
+            return NULL;
+        }
+        if (tty.broken) {
+            port->running = false;
+            error_setg(errp, "the tty on %s takes # as its erase key or @ "
+                       "as its kill key (old Unix does until stty changes "
+                       "them), and a \\ before them does not help, so the "
+                       "shell would get another command; it was not typed. "
+                       "Run stty erase '^h' kill '^u' first",
+                       qemu_chr_tap_name(port->tap));
+            return NULL;
+        }
+        if (tty.erase || tty.kill) {
+            typed = mcp_serial_tty_escape(command, tty);
+            g_string_free(line, true);
+            line = mcp_serial_run_line(typed, shell, echo);
+            command = typed;
+        }
+    }
     head = g_strndup(command + strspn(command, " \t"), 8);
     r.shell = shell;
     r.end = end;
@@ -1047,6 +1353,10 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     r.head = head;
 
     qemu_chr_tap_range(port->tap, &first, &from);
+    if (shell != MCP_SHELL_NONE) {
+        prompt_line = mcp_serial_run_prompt(port, from);
+        r.prompt = prompt_line;
+    }
     /* the whole line, even if cancelled: half a line breaks the next */
     if (!mcp_serial_send(port, ctx, line,
                          has_char_delay_ms ? MAX(char_delay_ms, 0) : 0,
@@ -1075,7 +1385,10 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     /* the command went with the session: nothing to wait for */
     closed = !done && mcp_serial_closed(port);
 
-    out = g_string_new_len(s.text->str + r.out, r.ms - r.out);
+    out = mcp_serial_run_screen(s.buf + (mcp_serial_scan_offset(&s, r.out) -
+                                         s.start),
+                                mcp_serial_scan_offset(&s, r.ms) -
+                                mcp_serial_scan_offset(&s, r.out));
     if (out->len && out->str[out->len - 1] == '\n') {
         g_string_truncate(out, out->len - 1);
     }
@@ -1131,6 +1444,13 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
                                ms);
     } else if (shell == MCP_SHELL_NONE) {
         g_string_append_printf(sum, "done after %" PRId64 " ms", ms);
+    } else if (r.dropped) {
+        g_string_append_printf(sum, "back at the prompt after %" PRId64
+                               " ms, with no exit status: the shell left "
+                               "out the rest of the line, the end marker "
+                               "too (an old sh does that after an error "
+                               "in cd or another built-in); run the rest "
+                               "again on its own", ms);
     } else {
         const char *other = shell == MCP_SHELL_CSH ? "sh" : "csh";
 
@@ -1155,6 +1475,14 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     if (s.start > from) {
         g_string_append_printf(sum, "; the first %" PRIu64 " bytes are "
                                "lost, more than 1 MB came", s.start - from);
+    }
+    if (tty.erase || tty.kill) {
+        g_string_append_printf(sum, "; the tty takes %s (stty), so lemu "
+                               "typed a \\ before each",
+                               tty.erase && tty.kill
+                               ? "# and @ as its erase and kill keys"
+                               : tty.erase ? "# as its erase key"
+                               : "@ as its kill key");
     }
     if (!done && !closed) {
         g_string_append_printf(sum, "; wait for the end with serial-expect "
@@ -1285,6 +1613,7 @@ static bool coroutine_fn mcp_serial_telnet_open(McpSerialPort *port,
     qemu_chr_tap_range(port->tap, &first, &end);
     port->mark = seen = end;
     g_clear_pointer(&port->pending, g_free);
+    port->open_resets = serial_resets;
     qemu_chr_tap_add_notifier(port->tap, &w.notifier);
     mcp_telnet_open(t);
     for (;;) {
@@ -1360,6 +1689,7 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     McpSerialResult *res;
     uint64_t first, end;
     const char *name;
+    const char *note = "";
 
     if (!mcp_serial_telnet_parse(address, &host, &tcp_port, errp)) {
         return NULL;
@@ -1392,6 +1722,17 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     name = qemu_chr_tap_name(port->tap);
     res = g_new0(McpSerialResult, 1);
     res->port = g_strdup(name);
+    if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN &&
+        port->open_resets != serial_resets) {
+        /*
+         * The guest was reset since the session opened: its end is gone,
+         * but with user networking nothing tells the host end. Open a new
+         * one.
+         */
+        mcp_telnet_close(port->telnet, "the guest was reset");
+        note = "the guest was reset since the old session opened, so it "
+               "was closed and ";
+    }
     if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN) {
         res->start = res->cursor = port->mark;
         res->summary = g_strdup_printf("%s: already connected to %s; the "
@@ -1409,9 +1750,11 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     /* the greeting stays unread, so serial-expect finds the prompt */
     text = mcp_serial_telnet_text(port);
     res->start = res->cursor = port->mark;
-    res->summary = g_strdup_printf("%s: connected to %s; give port \"%s\" to "
-                                   "the serial tools, which start at cursor %"
+    res->summary = g_strdup_printf("%s: %sconnected to %s; give port "
+                                   "\"%s\" to the serial tools, which "
+                                   "start at cursor %"
                                    PRIu64 "%s%s", name,
+                                   note,
                                    mcp_telnet_address(port->telnet), name,
                                    port->mark,
                                    text->len ? ". It says:\n"

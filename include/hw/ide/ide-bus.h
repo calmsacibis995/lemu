@@ -1,3 +1,9 @@
+/*
+ * IDE bus
+ *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+ */
+
 #ifndef HW_IDE_BUS_H
 #define HW_IDE_BUS_H
 
@@ -24,6 +30,35 @@ struct IDEBus {
      * ide_bus_init().  Off: QEMU's older model.
      */
     bool strict_ata;
+    /*
+     * regs-during-drq: while a PIO transfer waits for the host (DRQ, not
+     * BSY), the drives still take register writes, both latch the DEV
+     * bit, and a new command ends the transfer, as real drives do.
+     * ADFS 3.29 (RISC OS 3.7) leaves IDENTIFY's data unread on the master,
+     * identifies the slave and then reads the master's sectors.
+     */
+    bool regs_during_drq;
+    /*
+     * atapi-sff8020: ATAPI drives also answer READ HEADER, MODE SELECT and
+     * MODE SENSE for all pages (3Fh), as SFF-8020 drives do.  Acorn's
+     * CDFSSoftATAPI needs them.
+     */
+    bool atapi_sff8020;
+    /*
+     * srst-busy: a drive stays busy (BSY) while the host holds SRST, as a
+     * real one does. Sun's OpenBoot finds the drives so. Off: the reset
+     * ends at once. The controller sets it, as strict_ata.
+     */
+    bool srst_busy;
+    /*
+     * sync-pio: a PIO read has its data ready (DRQ) when the command is
+     * written, from a buffer that reads 64 KB ahead; any other command to
+     * the drive empties it. Sun's OpenBoot reads a sector a command and
+     * waits 1 ms each time it finds the drive busy, and a millisecond of
+     * its delay loop takes several on TCG: Solaris 10's boot archive took
+     * half an hour. The controller sets it, as strict_ata.
+     */
+    bool sync_pio;
     bool irq_pending;       /* INTRQ asserted, nIEN aside (strict-ata) */
     qemu_irq irq; /* bus output */
 

@@ -30,8 +30,9 @@ typedef struct NE2000State {
     uint8_t mult[8]; /* multicast mask array */
     /*
      * Receive as the DP8390 does: match unicast frames against PAR, take
-     * queued frames when the chip starts or the ring has room again, and
-     * let BNRY be PSTOP. Off by default; the BeBox turns it on.
+     * queued frames when the chip starts or the ring has room again, let
+     * BNRY be PSTOP, and set ISR RST when stopped. Off by default; the
+     * BeBox and the NuBus card turn it on.
      */
     bool dp8390_rx;
     qemu_irq irq;
@@ -44,5 +45,12 @@ void ne2000_setup_io(NE2000State *s, DeviceState *dev, unsigned size);
 extern const VMStateDescription vmstate_ne2000;
 void ne2000_reset(NE2000State *s);
 ssize_t ne2000_receive(NetClientState *nc, const uint8_t *buf, size_t size_);
+/* The 16 DP8390 registers, for a card that maps them its own way */
+uint32_t ne2000_ioport_read(void *opaque, uint32_t addr);
+void ne2000_ioport_write(void *opaque, uint32_t addr, uint32_t val);
+/* The data port (0x10, byte or word by DCR WTS) and the reset port (0x1f) */
+uint32_t ne2000_asic_ioport_read(void *opaque, uint32_t addr);
+void ne2000_asic_ioport_write(void *opaque, uint32_t addr, uint32_t val);
+uint32_t ne2000_reset_ioport_read(void *opaque, uint32_t addr);
 
 #endif
