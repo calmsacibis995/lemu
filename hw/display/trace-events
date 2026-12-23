@@ -307,6 +307,7 @@ acorn_vidc20_sound(uint32_t val) "sound register write 0x%08x"
 nubus_lemufb_call(int op, int code, uint32_t pb, uint32_t trap, int result) "op %d csCode %d pb 0x%08x ioTrap 0x%04x result %d"
 nubus_lemufb_ui_info(uint32_t w, uint32_t h, uint32_t sw, uint32_t sh) "window %ux%u: screen %ux%u"
 nubus_lemufb_resize(int id, int w, int h, int depth) "offer mode %d %dx%d depth %d"
+nubus_lemufb_inplace(int id, int w, int h, int depth) "mode %d takes %dx%d in place, depth %d"
 
 # cg14.c
 cg14_reg_read(uint64_t addr, unsigned size, uint64_t val) "read 0x%04"PRIx64" size %u = 0x%"PRIx64
@@ -326,3 +327,12 @@ sun_cg6_poly(uint32_t addr, uint32_t val, int offx, int offy) "poly write 0x%03x
 sun_cg6_fbc_write(uint32_t addr, uint32_t val) "fbc write 0x%03x = 0x%08x"
 sun_cg6_fbc_read(uint32_t addr) "fbc read 0x%03x"
 sun_cg6_reg(const char *bank, int write, uint32_t addr, uint32_t val, unsigned size) "%s write=%d 0x%04x = 0x%08x size %u"
+
+# sgi_newport.c
+sgi_newport_read(uint32_t offset, unsigned size, uint64_t val) "read 0x%04x size %u = 0x%"PRIx64
+sgi_newport_write(uint32_t offset, unsigned size, uint64_t val) "write 0x%04x size %u = 0x%"PRIx64
+sgi_newport_go(uint32_t reg, uint32_t dm0, uint32_t dm1, int x0, int y0, int x1, int y1) "go 0x%04x: drawmode0 0x%08x drawmode1 0x%08x from %d,%d to %d,%d"
+sgi_newport_dcb_read(uint32_t mode, uint32_t val) "mode 0x%08x = 0x%08x"
+sgi_newport_dcb_write(uint32_t mode, uint32_t val) "mode 0x%08x = 0x%08x"
+sgi_newport_rate(uint32_t h_total, uint32_t v_total, uint32_t fields, uint64_t clock, int64_t period) "%ux%u, %u fields, pixel clock %"PRIu64" Hz: retrace every %"PRId64" ns"
+sgi_newport_size(int width, int height, int adjust) "%dx%d, cursor adjustment %d"

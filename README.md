@@ -30,6 +30,9 @@ It emulates **old computers**, and it is made to be used **with AI agents**.
   clients see and use the guest. TLS and a password are optional. The
   protocol code comes from [ntrdps](https://github.com/tenox7/ntrdps);
   see [ui/rdp](ui/rdp/README.md).
+- **Serial gateway (experimental).** A `lemu>` prompt on a serial port
+  gives guests without a network file transfers, telnet and ssh. See
+  [Serial gateway](#serial-gateway).
 
 ## Machines
 
@@ -41,6 +44,7 @@ Mac IIx have no kit, so their `run.sh` is an example.
 |---|---|
 | Siemens Nixdorf RM200 and RM300 (MIPS) | [Windows NT 3.51](machines/rm200/nt351/run.sh), [Windows NT 4.0](machines/rm200/nt40/run.sh) ([2 CPUs](machines/rm200/nt40smp/run.sh), [Server with 4 CPUs](machines/rm200/nt40srv/run.sh)), [SINIX-N 5.45](machines/rm200/sinix545/run.sh) |
 | MIPS Magnum (Jazz) | [Windows NT 3.1](machines/jazz/nt31/run.sh), [Windows NT 3.51](machines/jazz/nt351/run.sh), [Windows NT 4.0](machines/jazz/nt40/run.sh) |
+| SGI Indy (IP24, R4400) | [IRIX 5.3](machines/indy/irix53/run.sh) |
 | DEC Jensen (DECpc AXP 150, Alpha) | [Windows NT 3.1](machines/jensen/nt31/run.sh), [Windows NT 3.51](machines/jensen/nt351/run.sh), [Windows NT 4.0](machines/jensen/nt40/run.sh), [OpenVMS AXP 1.5-1H1](machines/jensen/vms15/run.sh), [DEC OSF/1 2.0](machines/jensen/osf20/run.sh), [DEC OSF/1 3.0](machines/jensen/osf30/run.sh), [DEC OSF/1 3.2B](machines/jensen/osf32b/run.sh), [Digital UNIX 3.2C](machines/jensen/osf32c/run.sh), [Digital UNIX 3.2G](machines/jensen/osf32g/run.sh) |
 | Intel PC (PCI) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [Windows NT 4.0](machines/pc/nt40/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh), [2.2.1](machines/pc/dellunix221/run.sh) ([with apps](machines/pc/dellunix221apps/run.sh)), [DG/UX R4.20](machines/pc/dgux/run.sh), [SINIX-Z 5.42](machines/pc/sinixz/run.sh), [UnixWare 1.0](machines/pc/unixware10/run.sh) |
 | Intel 486 PC AT (ISA) | [386/ix 2.0](machines/pc/ix20/run.sh), [INTERACTIVE UNIX 2.2](machines/pc/isc22/run.sh), [3.0](machines/pc/isc30/run.sh), [4.0](machines/pc/isc40/run.sh), [4.1](machines/pc/isc41/run.sh), [SCO XENIX 386 2.3.4](machines/pc/xenix234/run.sh) |
@@ -75,6 +79,26 @@ Mac IIx have no kit, so their `run.sh` is an example.
 
 - You need the same tools as for QEMU, and Python 3.12 or newer.
 - Leave out `--target-list` to build every target.
+
+## Serial gateway
+
+The serial gateway is a BBS inside LEMU, on a serial port of the guest.
+The guest's terminal program gets a `lemu>` prompt. Type `help` there.
+
+![The lemu> prompt and its help in a guest terminal program](docs/lemu/serial-gateway.png)
+
+    -serial bbs:/host/folder
+
+| Feature | How |
+|---|---|
+| Files to and from the host folder | ZMODEM `sz` `rz`, YMODEM `sb` `rb`, XMODEM `sx` `rx`, Kermit `kermit` |
+| Log in to other computers | `telnet HOST [PORT]`, `ssh [USER@]HOST` |
+| Hayes modem commands | `ATDT HOST:PORT` dials telnet. `+++` stops a command, `ATO` goes back, `ATH` hangs up |
+| Flow control | RTS/CTS (on by default), XON/XOFF, `flow` |
+| Line speed | Any speed works. With `baud=on`, text comes at the speed the guest set |
+
+More options need `-chardev bbs,id=b,dir=/host/folder,baud=on -serial chardev:b`.
+All of them are under `-chardev bbs` in [qemu-options.hx](qemu-options.hx).
 
 ## Use it with an agent
 

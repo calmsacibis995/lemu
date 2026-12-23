@@ -591,6 +591,7 @@ typedef struct FakeGuest {
     bool one_image;             /* hw: the arrow everywhere */
     QPCIBar mmio;
     uint32_t img;               /* hw: the cursor image shown */
+    int64_t show_at;            /* hw: us when a hidden cursor shows again */
     double fx, fy;              /* the hotspot */
     int x, y;                   /* the hotspot as drawn */
     uint8_t pkt[3];
@@ -604,6 +605,8 @@ typedef struct FakeGuest {
     bool hidden;                /* no pointer drawn, as one a look cannot
                                    follow */
     bool mark;                  /* a ruler mark follows the pointer's x */
+    bool title;                 /* a GEM menu title near the top-left */
+    int title_hits;             /* ... packets that left the pointer on it */
     bool arrow;                 /* an arrow on a dithered desktop */
     bool rarrow;                /* ... X's arrow, that points up right */
     bool corner;                /* a resize pointer right of CORNER_X */
@@ -622,6 +625,8 @@ typedef struct FakeGuest {
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
+    GString *log;               /* keys and left button changes, in order */
+    bool left;                  /* ... the left button is down */
 } FakeGuest;
 
 #define ANIM_X          20      /* ... at the bottom left, away from moves */
@@ -902,6 +907,9 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 
 #define MARK_Y  432             /* the ruler mark: 12x40 at the bottom */
 #define MARK_W  12
+#define TITLE_X0 8              /* the first menu title of a GEM menu bar */
+#define TITLE_X1 60
+#define TITLE_H  20
 #define MARK_H  40
 
 /*
@@ -919,6 +927,7 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 #define ATI_CUR_HORZ_VERT_POSN  0x0264
 #define ATI_CUR_HORZ_VERT_OFF   0x0268
 #define ATI_CRTC_ON             0x03010600  /* 32 bpp, CRTC and cursor on */
+#define ATI_CRTC_CUR_EN         0x00010000
 #define ATI_IMG_ARROW           0x200000    /* the images in VRAM */
 #define ATI_IMG_TEXT            0x200400
 #define ATI_IMG_RESIZE          0x200800
@@ -1074,6 +1083,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->title && g->fx >= TITLE_X0 && g->fx <= TITLE_X1 &&
+        g->fy < TITLE_H) {
+        g->title_hits++;        /* GEM would open that menu */
+    }
     if (g->track) {
         double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
         double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
@@ -1101,11 +1114,21 @@ static bool fake_poll(FakeGuest *g)
         uint8_t b = qtest_inb(g->s.qts, I8042_DATA);
 
         any = true;
-        if (!(st & I8042_AUX_OBF) || (!g->npkt && !(b & 0x08))) {
-            continue;           /* a key, or not the start of a packet */
+        if (!(st & I8042_AUX_OBF)) {
+            if (g->log) {
+                g_string_append_printf(g->log, "k%02x ", b);
+            }
+            continue;
+        }
+        if (!g->npkt && !(b & 0x08)) {
+            continue;           /* not the start of a packet */
         }
         g->pkt[g->npkt++] = b;
         if (g->npkt == 3) {
+            if (g->log && (g->pkt[0] & 1) != g->left) {
+                g->left = g->pkt[0] & 1;
+                g_string_append(g->log, g->left ? "D " : "U ");
+            }
             fake_packet(g, g->pkt);
             g->npkt = 0;
         }
@@ -1230,6 +1253,10 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
     t = g_thread_new("mcp-reply", fake_reply, g);
     while (!g_atomic_pointer_get(&g->reply)) {
         fake_anim(g);
+        if (g->show_at && g_get_monotonic_time() >= g->show_at) {
+            qpci_io_writel(g->s.dev, g->mmio, ATI_CRTC_GEN_CNTL, ATI_CRTC_ON);
+            g->show_at = 0;
+        }
         if (!fake_poll(g)) {
             qtest_clock_step(g->s.qts, SCALE_MS);
         }
@@ -1403,6 +1430,24 @@ static void test_pointer_ruler(void)
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
     qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * GEM opens a menu when the pointer rests on its title, and the first one
+ * is near the top-left corner: homing, calibration and a move from the
+ * corner must not pass over it, or the next click only closes the menu
+ */
+static void test_pointer_menu_bar(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.title = true;
+    fake_move(&g, 195, 35, 0, NULL);
+    g_assert_cmpint(g.title_hits, ==, 0);
+    fake_move_opts(&g, 100, 300, ", 'home': 'always'", 0, NULL);
+    g_assert_cmpint(g.title_hits, ==, 0);
     screen_free(&g.s);
 }
 
@@ -2111,6 +2156,58 @@ static void test_pointer_stale(void)
 }
 
 /*
+ * Keys held for a shift-click or an Option-drag go down before the
+ * button and come up after it, in reverse order
+ */
+static void test_pointer_modifiers(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    uint8_t st;
+
+    fake_init(&g, 1, 0);
+    /* scancode translation on, so the keys come as set 1 */
+    qtest_outb(g.s.qts, I8042_CMD, 0x60);
+    qtest_outb(g.s.qts, I8042_DATA, 0x47);
+    g.log = g_string_new(NULL);
+
+    fake_click_at(&g, 200, 150, ", 'modifiers': 'shift'", "with shift");
+    g_assert_cmpstr(g.log->str, ==, "k2a D U kaa ");
+
+    g_string_truncate(g.log, 0);
+    fake_click_at(&g, 300, 200, ", 'modifiers': 'ctrl-alt', 'count': 2",
+                  "double left-click with ctrl-alt");
+    g_assert_cmpstr(g.log->str, ==, "k1d k38 D U D U kb8 k9d ");
+
+    g_string_truncate(g.log, 0);
+    rsp = fake_run(&g, "{'execute': 'mouse-drag', 'arguments':"
+                   " {'from': {'x': 100, 'y': 100}, 'to': {'x': 400,"
+                   " 'y': 300}, 'modifiers': 'alt'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                  "summary"), "with alt"));
+    qobject_unref(rsp);
+    g_assert_cmpstr(g.log->str, ==, "k38 D U kb8 ");
+
+    /* bad modifiers fail before anything is sent */
+    rsp = qtest_qmp(g.s.qts, "{'execute': 'mouse-click', 'arguments':"
+                    " {'modifiers': 'shift*2'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "repeat"));
+    qobject_unref(rsp);
+    rsp = qtest_qmp(g.s.qts, "{'execute': 'mouse-drag', 'arguments':"
+                    " {'from': {'x': 1, 'y': 1}, 'to': {'x': 2, 'y': 2},"
+                    " 'modifiers': 'shift-nokey'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "unknown key 'nokey'"));
+    qobject_unref(rsp);
+    st = qtest_inb(g.s.qts, I8042_STATUS);
+    g_assert(!(st & I8042_OBF));
+
+    g_string_free(g.log, true);
+    screen_free(&g.s);
+}
+
+/*
  * mouse-click at @x, @y, with the arguments @opts too, must leave the
  * pointer exactly there
  */
@@ -2486,6 +2583,25 @@ static void test_pointer_hw_cursor(void)
     fake_move(&g, 636, 100, 0, NULL);
     fake_move(&g, 400, 120, 0, NULL);
     fake_move(&g, 634, 60, 0, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that hides its hardware cursor for a moment, as GEM does while
+ * it draws under it: a move waits for it to show again and stays in the
+ * closed loop, instead of falling back to the open loop
+ */
+static void test_pointer_hw_cursor_hidden(void)
+{
+    FakeGuest g;
+
+    fake_init_hw(&g, 1, 4);
+    fake_move(&g, 100, 300, 0, "closed-loop");
+    qpci_io_writel(g.s.dev, g.mmio, ATI_CRTC_GEN_CNTL,
+                   ATI_CRTC_ON & ~ATI_CRTC_CUR_EN);
+    g.show_at = g_get_monotonic_time() + 100 * 1000;
+    fake_move(&g, 200, 120, 0, "closed-loop");
+    g_assert_cmpint(g.show_at, ==, 0);
     screen_free(&g.s);
 }
 
@@ -7284,6 +7400,22 @@ static void test_media_hfs_disc(void)
  * A floppy from host files, its files back from copy-out, also a file
  * the "guest" (this test) wrote with a long name, and a damaged FAT
  */
+/* A drive no device uses is not listed, and insert says why it fails */
+static void test_media_unused_drive(void)
+{
+    QTestState *qts = qtest_init(MEDIA_ARGS " -drive if=none,id=lone");
+    QDict *ret = media(qts, media_args("list", NULL), NULL);
+    QDict *args;
+
+    media_summary(ret, "2 removable drives");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "lone"));
+    qobject_unref(ret);
+    args = media_args("insert", "lone");
+    qdict_put(args, "files", qlist_new());
+    media_error(qts, args, "no device of this machine uses drive 'lone'");
+    qtest_quit(qts);
+}
+
 static void test_media_floppy(void)
 {
     static const char sname[] = "LONGNA~1TXT";
@@ -7658,6 +7790,53 @@ static void test_bridge_wait_telnet(void)
     }
 }
 
+/*
+ * A script that starts QEMU without exec: "run.sh &" gives the shell's
+ * PID, and the VM is its child. vm-wait must find the VM by that PID.
+ */
+static void test_bridge_wrapper_pid(void)
+{
+    char *argv[] = {
+        (char *)"/bin/sh", (char *)"-c",
+        (char *)"\"$0\" -machine none -display none -nodefaults"
+                " -name mcp-test-wrapper; :",
+        (char *)g_getenv("QTEST_QEMU_BINARY"), NULL
+    };
+    g_autoptr(GError) err = NULL;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    GPid sh;
+    int64_t vm;
+    int status;
+    Bridge b;
+    QDict *ret;
+
+    g_assert(g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+                           NULL, NULL, &sh, &err));
+    g_assert_no_error(err);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"vm\": \"%d\","
+                           " \"timeout-ms\": 20000}}}", (int)sh);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    g_assert(strstr(bridge_text(ret, 0), "started by process"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    vm = qdict_get_int(json, "pid");
+    g_assert_cmpint(vm, !=, sh);
+    g_assert_cmpstr(qdict_get_str(json, "name"), ==, "mcp-test-wrapper");
+    qobject_unref(ret);
+
+    kill(vm, SIGTERM);
+    g_assert(waitpid(sh, &status, 0) == sh);
+    g_spawn_close_pid(sh);
+    bridge_stop(&b);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -7677,6 +7856,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/bridge/wait-telnet", test_bridge_wait_telnet);
     qtest_add_func("/mcp/bridge/wait-telnet-greet",
                    test_bridge_wait_telnet_greet);
+    qtest_add_func("/mcp/bridge/wrapper-pid", test_bridge_wrapper_pid);
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
@@ -7698,6 +7878,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
+    qtest_add_func("/mcp/pointer/menu-bar", test_pointer_menu_bar);
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
     qtest_add_func("/mcp/pointer/arrow-far", test_pointer_arrow_far);
     qtest_add_func("/mcp/pointer/rarrow", test_pointer_rarrow);
@@ -7720,6 +7901,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
     qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
+    qtest_add_func("/mcp/pointer/modifiers", test_pointer_modifiers);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
@@ -7732,6 +7914,8 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",
                        test_pointer_hw_cursor_clamped);
+        qtest_add_func("/mcp/pointer/hw-cursor-hidden",
+                       test_pointer_hw_cursor_hidden);
         qtest_add_func("/mcp/pointer/natural-hw", test_pointer_natural_hw);
     }
     qtest_add_func("/mcp/record", test_record);
@@ -7746,6 +7930,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);
     qtest_add_func("/mcp/media/floppy", test_media_floppy);
+    qtest_add_func("/mcp/media/unused-drive", test_media_unused_drive);
     qtest_add_func("/mcp/media/hfs-disc", test_media_hfs_disc);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/mcp/screen/text", test_screen_text);

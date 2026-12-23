@@ -50,6 +50,7 @@
 #define POINTER_SETTLE_MS       150
 #define POINTER_IMAGE_HOLD_MS   60      /* a new cursor image holds this long */
 #define POINTER_IMAGE_SETTLE_MS 600     /* and settles in this time at most */
+#define POINTER_SHOW_WAIT_MS    500     /* a hidden cursor may come back */
 #define POINTER_CAL_DIST        48      /* counts each step test covers */
 #define POINTER_CAL_SLACK       2       /* px two travels may differ */
 #define POINTER_CAL_BAND        0.2     /* ... and a part of the travel, more
@@ -177,6 +178,7 @@ typedef struct QemuPointer {
     uint64_t foreign;
     QemuPointerMethod method;
     bool unknown_told;          /* qemu_pointer_unknown_once() said so */
+    bool cursor_shown;          /* the card's cursor showed at the last look */
     /*
      * Closed loop: the hotspot of each cursor image seen.  A guest
      * may load another image, with its hotspot elsewhere, for each
@@ -1064,17 +1066,26 @@ static int pointer_add_line(QemuInputBatch *b, int nx, int ny, int step,
     return n;
 }
 
-/* Push toward a corner, twice the screen for a guest moving @gain px/count */
+/*
+ * Push toward a corner, twice the screen for a guest moving @gain px/count.
+ * Across first, then along the side edge: a push into both at once runs
+ * along the top edge, over a menu bar, and GEM opens a menu on hover.
+ */
 static void pointer_add_homing(QemuInputBatch *b, int w, int h,
                                int dir, double gain, int delay_ms)
 {
-    int n = DIV_ROUND_UP((int)(2 * MAX(w, h) / MAX(gain, POINTER_GAIN_MIN)),
-                         POINTER_HOME_PACKET);
+    double g = MAX(gain, POINTER_GAIN_MIN);
+    int nx = DIV_ROUND_UP((int)(2 * w / g), POINTER_HOME_PACKET);
+    int ny = DIV_ROUND_UP((int)(2 * h / g), POINTER_HOME_PACKET);
     int i;
 
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < nx; i++) {
         qemu_input_batch_move(b, INPUT_EVENT_KIND_REL,
-                              dir * POINTER_HOME_PACKET,
+                              dir * POINTER_HOME_PACKET, 0);
+        qemu_input_batch_delay(b, delay_ms);
+    }
+    for (i = 0; i < ny; i++) {
+        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, 0,
                               dir * POINTER_HOME_PACKET);
         qemu_input_batch_delay(b, delay_ms);
     }
@@ -3540,6 +3551,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     Error *local_err = NULL;
     int ax, ay, bx, by, x, y, d1x, d1y, i, n, step = 1;
     int skip_x = 0, skip_y = 0, skip_n = 0; /* travels that were off */
+    const char *how;
     int since_a = POINTER_CAL_DIST;         /* counts from A to B */
     bool sped = false;                      /* 4 counts were sped up */
 
@@ -3567,11 +3579,20 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->gain_looks = 0;
     p->stale_blind = false;
 
-    /* A lands POINTER_CAL_DIST counts from the corner, B as far again */
+    /*
+     * A lands POINTER_CAL_DIST counts from the corner, B as far again.
+     * To A down the left edge, then across: a diagonal from the corner
+     * crosses the first menu title, and GEM opens a menu on hover.
+     */
     pointer_add_homing(b, w, h, -1, POINTER_GAIN_FIRST, o->step_delay_ms);
+    pointer_add_line(b, 0, POINTER_CAL_DIST, 1, false, o->step_delay_ms,
+                     0, 0, 0, 0, 1, 1);
+    pointer_add_line(b, POINTER_CAL_DIST, 0, 1, false, o->step_delay_ms,
+                     0, 0, 0, 0, 1, 1);
+    qemu_input_batch_delay(b, POINTER_SETTLE_MS);
     if (!qemu_input_co_run(ctx, b, &local_err) ||
-        !pointer_co_cal_move(p, ctx, POINTER_CAL_DIST, 1, o, &ax, &ay,
-                             &local_err) ||
+        !pointer_co_find(p->con, ctx, false, 0, 0, 0, 0, 0, NULL, &ax, &ay,
+                         NULL, &how, &local_err) ||
         !pointer_co_cal_move(p, ctx, POINTER_CAL_DIST, 1, o, &bx, &by,
                              &local_err)) {
         goto out;
@@ -5335,10 +5356,26 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         }
         nx = ny = 0;
     }
-    res->steps += pointer_add_line(b, nx, ny, step,
-                                   pointer_split(p, w, h, step),
-                                   pointer_line_delay(p, w, h, step, o),
-                                   x - nx * gx, y - ny * gy, gx, gy, w, h);
+    if (corner && nx && ny > 0) {
+        /*
+         * from the top-left corner: down the left edge first, then
+         * across.  A diagonal start crosses the first menu title, and
+         * GEM opens a menu on hover.
+         */
+        int delay = pointer_line_delay(p, w, h, step, o);
+
+        res->steps += pointer_add_line(b, 0, ny, step, false, delay,
+                                       x - nx * gx, y - ny * gy, gx, gy,
+                                       w, h);
+        res->steps += pointer_add_line(b, nx, 0, step, false, delay,
+                                       x - nx * gx, y, gx, gy, w, h);
+    } else {
+        res->steps += pointer_add_line(b, nx, ny, step,
+                                       pointer_split(p, w, h, step),
+                                       pointer_line_delay(p, w, h, step, o),
+                                       x - nx * gx, y - ny * gy, gx, gy,
+                                       w, h);
+    }
     if (!qemu_input_co_run(ctx, b, errp)) {
         p->known = false;
         return false;
@@ -6301,6 +6338,36 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
     }
 }
 
+/*
+ * The card's cursor, if it shows.  A guest hides it for a moment while
+ * it draws under it (GEM around each redraw), so if it showed at the
+ * last look, wait a little for it to come back before the caller falls
+ * back to the open loop.  A card whose cursor the guest never shows
+ * costs no wait.
+ */
+static bool coroutine_fn pointer_co_cursor_shown(QemuPointer *p,
+                                                 QemuInputCtx *ctx,
+                                                 QemuCursorState *cs)
+{
+    int waited = 0;
+
+    while (qemu_console_hw_cursor_state(p->con, cs)) {
+        if (cs->visible) {
+            p->cursor_shown = true;
+            return true;
+        }
+        if (!p->cursor_shown || waited >= POINTER_SHOW_WAIT_MS ||
+            ctx->cancelled) {
+            break;
+        }
+        qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
+                                  POINTER_POLL_MS * SCALE_MS);
+        waited += POINTER_POLL_MS;
+    }
+    p->cursor_shown = false;
+    return false;
+}
+
 bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
                                        int x, int y,
                                        const QemuPointerOpts *o,
@@ -6335,7 +6402,7 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
     if (m == QEMU_POINTER_AUTO) {
         if (qemu_input_is_absolute(con)) {
             m = QEMU_POINTER_ABSOLUTE;
-        } else if (qemu_console_hw_cursor_state(con, &cs) && cs.visible) {
+        } else if (pointer_co_cursor_shown(p, ctx, &cs)) {
             m = QEMU_POINTER_CLOSED_LOOP;
         } else {
             m = QEMU_POINTER_OPEN_LOOP;
@@ -6351,7 +6418,7 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
         ok = pointer_co_absolute(p, ctx, x, y, w, h, o, res, errp);
         break;
     case QEMU_POINTER_CLOSED_LOOP:
-        if (!qemu_console_hw_cursor_state(con, &cs) || !cs.visible) {
+        if (!pointer_co_cursor_shown(p, ctx, &cs)) {
             error_setg(errp, "the display card shows no hardware cursor");
             return false;
         }
@@ -6518,7 +6585,7 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
         *how = "absolute device, last position sent";
         goto found_model;
     }
-    if (qemu_console_hw_cursor_state(con, &cs) && cs.visible) {
+    if (pointer_co_cursor_shown(p, ctx, &cs)) {
         PointerHot hot;
 
         if (pointer_hot_get(p, cs.shape, &hot)) {
