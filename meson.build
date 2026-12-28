@@ -4352,6 +4352,7 @@ multi_target_supported_targets = [
   'arm-softmmu',
   'avr-softmmu',
   'hexagon-softmmu',
+  'i960-softmmu',
   'hppa-softmmu',
   # 'i386-softmmu',
   # 'loongarch64-softmmu',

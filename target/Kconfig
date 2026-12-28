@@ -18,6 +18,7 @@ source sparc/Kconfig
 source tricore/Kconfig
 source xtensa/Kconfig
 source hexagon/Kconfig
+source i960/Kconfig
 
 config TARGET_BIG_ENDIAN
     bool

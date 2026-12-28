@@ -1,0 +1,2 @@
+config I960
+    bool

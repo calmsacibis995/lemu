@@ -55,6 +55,7 @@ source cpu/Kconfig
 source alpha/Kconfig
 source avr/Kconfig
 source hexagon/Kconfig
+source i960/Kconfig
 source hppa/Kconfig
 source ia64/Kconfig
 source i386/Kconfig

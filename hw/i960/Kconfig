@@ -1,0 +1,5 @@
+config I960_CYCLONE
+    bool
+    default y
+    depends on I960
+    select SERIAL_MM
