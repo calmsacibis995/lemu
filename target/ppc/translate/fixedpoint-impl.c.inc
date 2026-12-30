@@ -81,6 +81,13 @@ static bool do_ldst(DisasContext *ctx, int rt, int ra, TCGv displ, bool update,
     gen_set_access_type(ctx, ACCESS_INT);
 
     ea = do_ea_calc(ctx, ra, displ);
+    /* 60x BIU little-endian address munging (MPC105UM Appendix B):
+     * XOR the effective address with a size-dependent value before the
+     * access.  XOR is its own inverse, so applying it again below
+     * restores the original EA for the update case. */
+    if (ctx->le_mode) {
+        tcg_gen_xori_tl(ea, ea, PPC_MUNGE_XOR(mop));
+    }
     mop ^= ctx->default_tcg_memop_mask;
     if (store) {
         tcg_gen_qemu_st_tl(cpu_gpr[rt], ea, ctx->mem_idx, mop);
@@ -88,6 +95,9 @@ static bool do_ldst(DisasContext *ctx, int rt, int ra, TCGv displ, bool update,
         tcg_gen_qemu_ld_tl(cpu_gpr[rt], ea, ctx->mem_idx, mop);
     }
     if (update) {
+        if (ctx->le_mode) {
+            tcg_gen_xori_tl(ea, ea, PPC_MUNGE_XOR(mop));
+        }
         tcg_gen_mov_tl(cpu_gpr[ra], ea);
     }
     return true;

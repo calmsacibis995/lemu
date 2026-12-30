@@ -226,7 +226,12 @@ static inline bool is_ppe(const DisasContext *ctx)
  */
 static inline MemOp ppc_code_endian_dc(const DisasContext *ctx)
 {
-    return MO_BE ^ (ctx->le_mode * MO_BSWAP);
+    /* The ARC firmware pre-munges code via an in-place copy that
+     * byte-swaps each word (stwbrx) and swaps adjacent words.  In LE mode
+     * the resulting bytes are valid big-endian instructions when fetched
+     * from the munged address (PC ^ 4).  Data, however, is read little-
+     * endian to recover the original values. */
+    return MO_BE;
 }
 
 /* True when active word size < size of target_long.  */
@@ -2364,6 +2369,14 @@ static TCGv do_ea_calc_ra(DisasContext *ctx, int ra)
 /***                             Integer load                              ***/
 #define DEF_MEMOP(op) ((op) | ctx->default_tcg_memop_mask)
 #define BSWAP_MEMOP(op) ((op) | (ctx->default_tcg_memop_mask ^ MO_BSWAP))
+
+/* 60x BIU address munging for little-endian mode (MPC105UM Appendix B,
+ * Table B-1): the effective address is XORed with a value that depends
+ * on the access size: 1 byte -> 7, 2 bytes -> 6, 4 bytes -> 4, 8 bytes -> 0. */
+#define PPC_MUNGE_XOR(op)                                               \
+    (((op) & MO_SIZE) == 0 ? 7 :                                        \
+     ((op) & MO_SIZE) == 1 ? 6 :                                        \
+     ((op) & MO_SIZE) == 2 ? 4 : 0)
 
 #define GEN_QEMU_LOAD_TL(ldop, op)                                      \
 static void glue(gen_qemu_, ldop)(DisasContext *ctx,                    \

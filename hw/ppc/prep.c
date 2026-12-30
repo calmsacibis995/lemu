@@ -76,9 +76,7 @@ enum PRePMachine {
 #define BIOS_SIZE         (1 * MiB)
 #define NVRAM_SIZE        0x2000
 
-/* PowerStack Ultra 60x flash: 1 MB at FF000000, repeated every 1 MB
- * across the entire 16 MB ROM space (ULMB60XA/PG2, Table B-36 note 4:
- * "Flash decoding repeats every 1MB for this entire 16MB range"). */
+/* PowerStack Ultra 60x flash: 1 MB at FF000000, repeated every 1 MB */
 #define POWERSTACK_FLASH_BASE    0xff000000
 #define POWERSTACK_FLASH_SIZE    (1 * MiB)
 #define POWERSTACK_FLASH_MIRRORS 16
@@ -825,10 +823,11 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
             qdev_prop_set_uint8(DEVICE(isa_dev), "far", 0x11);
             isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
-            /* NCR53C810 SCSI at device 12, on IRQ 11. */
+            /* NCR53C810 SCSI at device 12, on IRQ 11 */
             dev = DEVICE(pci_create_simple(pci_bus, PCI_DEVFN(12, 0),
                                            "lsi53c810"));
             lsi53c8xx_handle_legacy_cmdline(dev);
+            qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(i82378_dev, 11));
 
             /* CL-GD5434 graphics at device 15 */
             if (vga_interface_type != VGA_NONE) {
