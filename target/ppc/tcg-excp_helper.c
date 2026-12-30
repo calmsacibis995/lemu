@@ -682,11 +682,25 @@ static void do_rfi(CPUPPCState *env, target_ulong nip, target_ulong msr)
 
 void HELPER(RFI)(CPUPPCState *env)
 {
-    /* SRR1 does not hold MSR[ILE], rfi leaves it unchanged */
+    /*
+     * Per the PowerPC spec (MPC603eUM Fig 4-3/Table 4-6): on exception,
+     * SRR1[ILE] is loaded with MSR[LE]; on rfi, MSR[LE] is restored from
+     * SRR1[ILE].  MSR[ILE] itself is not saved in SRR1 and rfi leaves it
+     * unchanged.  QEMU bit positions: MSR_ILE = bit 16, MSR_LE = bit 0.
+     */
     target_ulong ile = env->msr & (1ULL << MSR_ILE);
-    target_ulong msr = env->spr[SPR_SRR1] & 0xfffffffful & ~(1ULL << MSR_ILE);
+    target_ulong msr = env->spr[SPR_SRR1] & 0xfffffffful;
 
-    do_rfi(env, env->spr[SPR_SRR0], msr | ile);
+    /* MSR[LE] = SRR1[ILE] */
+    if (msr & (1ULL << MSR_ILE)) {
+        msr |= (1ULL << MSR_LE);
+    } else {
+        msr &= ~(1ULL << MSR_LE);
+    }
+    /* MSR[ILE] = old MSR[ILE] */
+    msr = (msr & ~(1ULL << MSR_ILE)) | ile;
+
+    do_rfi(env, env->spr[SPR_SRR0], msr);
 }
 
 #ifdef TARGET_PPC64
