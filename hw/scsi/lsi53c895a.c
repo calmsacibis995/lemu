@@ -2255,7 +2255,21 @@ static uint8_t lsi_reg_readb(LSIState *s, int offset)
         ret = s->sbcl;
         break;
     case 0xc: /* DSTAT */
-        ret = s->dstat | LSI_DSTAT_DFE;
+        {
+            /* DFE (bit 7) reflects whether the DMA FIFO is empty.
+             * It is 1 when all four lanes are empty, 0 when any lane
+             * holds data (LSI53C810A datasheet, DSTAT register). */
+            int i;
+            uint8_t dfe = LSI_DSTAT_DFE;
+
+            for (i = 0; i < 4; i++) {
+                if (s->dfifo_n[i] > 0) {
+                    dfe = 0;
+                    break;
+                }
+            }
+            ret = s->dstat | dfe;
+        }
         s->dstat = 0;
         lsi_update_irq(s);
         break;
