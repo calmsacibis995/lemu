@@ -320,7 +320,7 @@ static void register_604_sprs(CPUPPCState *env)
     /* Hardware implementation registers */
     spr_register(env, SPR_HID0, "HID0",
                  SPR_NOACCESS, SPR_NOACCESS,
-                 &spr_read_generic, &spr_write_generic,
+                 &spr_read_generic, &spr_write_6xx_hid0,
                  0x00000000);
 }
 
@@ -7413,6 +7413,7 @@ static void ppc_cpu_reset_hold(Object *obj, ResetType type)
     env->platform_le_fetch = false;
     env->platform_le_governs_fetch = false;
     env->fetch_shadow = 0;
+    env->fetch_order_old_data_be = false;
     hreg_store_msr(env, msr, 1);
 
 #if !defined(CONFIG_USER_ONLY)

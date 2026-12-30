@@ -1441,6 +1441,7 @@ struct CPUArchState {
     bool platform_le_governs_fetch;
     int fetch_shadow;
     bool fetch_shadow_le;
+    bool fetch_order_old_data_be;
     /* Halt in the idle loop of the OS, see the gen_*_idle() functions */
     bool os_idle;
     int64_t os_idle_since;  /* when the idle loop was entered */

@@ -877,6 +877,14 @@ void spr_write_601_hid0(DisasContext *ctx, int sprn, int gprn)
     ctx->base.is_jmp = DISAS_EXIT_UPDATE;
 }
 
+/* HID0 write on 6xx CPUs (604, 603e, etc.): store the value and update
+ * the platform LE latch state so that HFLAGS_DATA_BE is recomputed. */
+void spr_write_6xx_hid0(DisasContext *ctx, int sprn, int gprn)
+{
+    gen_helper_store_hid0(tcg_env, cpu_gpr[gprn]);
+    ctx->base.is_jmp = DISAS_EXIT_UPDATE;
+}
+
 void spr_read_601_rtcl(DisasContext *ctx, int gprn, int sprn)
 {
     translator_io_start(&ctx->base);

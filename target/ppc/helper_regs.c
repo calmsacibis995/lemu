@@ -949,14 +949,30 @@ void ppc_set_platform_le(CPUPPCState *env, bool le)
         env->platform_le_fetch != fetch_le ||
         env->platform_le_governs_fetch != governs) {
         bool old_le = env->hflags & (1 << HFLAGS_LE);
+        bool old_data_be = env->hflags & (1 << HFLAGS_DATA_BE);
 
         env->le_latch_present = true;
         env->platform_le = le;
         env->platform_le_fetch = fetch_le;
         env->platform_le_governs_fetch = governs;
+        env->fetch_order_old_data_be = old_data_be;
         hreg_compute_hflags(env);
         ppc_fetch_order_switched(env, old_le);
     }
+}
+
+/* HID0 write on 6xx CPUs (604, 603e, etc.): store the value and update
+ * the platform LE latch state.  This recomputes hflags, which may set
+ * HFLAGS_DATA_BE (data path stays big-endian despite MSR_LE) when the
+ * platform LE mode is not active.  The TB must be flushed so that
+ * subsequent load/store instructions use the correct endianness. */
+void HELPER(store_hid0)(CPUPPCState *env, target_ulong val)
+{
+    bool old_data_be = env->hflags & (1 << HFLAGS_DATA_BE);
+
+    env->spr[SPR_HID0] = (uint32_t)val;
+    env->fetch_order_old_data_be = old_data_be;
+    ppc_set_platform_le(env, env->platform_le);
 }
 
 /* The 601 switches big- and little-endian mode with HID0[LM]. */
@@ -990,10 +1006,14 @@ void HELPER(store_hid0_601)(CPUPPCState *env, target_ulong val)
 void ppc_fetch_order_switched(CPUPPCState *env, bool old_le)
 {
     bool new_le = env->hflags & (1 << HFLAGS_LE);
+    bool old_data_be = env->fetch_order_old_data_be;
+    bool new_data_be = env->hflags & (1 << HFLAGS_DATA_BE);
 
-    if (new_le == old_le || env->fetch_shadow > 0) {
+    if ((new_le == old_le && new_data_be == old_data_be) ||
+        env->fetch_shadow > 0) {
         return;
     }
+    env->fetch_order_old_data_be = new_data_be;
     /*
      * The 6xx keeps executing what it prefetched in the old order, up to
      * PPC_FETCH_SHADOW instructions or until a branch, sc, rfi or isync.
