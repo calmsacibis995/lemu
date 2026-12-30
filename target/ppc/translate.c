@@ -247,8 +247,8 @@ static inline int ppc_code_endian_dc(const DisasContext *ctx)
      * stored byte-swapped (little-endian in memory), so fetch from PC
      * as LE to recover the original instruction. */
     uint32_t hflags = ctx->base.tb->flags;
-    if (((hflags >> HFLAGS_IMMU_IDX) & 2) == 0) {
-        return 3;  /* IR=1: LE from PC */
+    if (((hflags >> HFLAGS_IMMU_IDX) & 2) != 0) {
+        return 3;  /* IR=1 (virtual mode): LE from PC */
     }
     /* IR=0 (real mode): physical == logical, use address-range-based
      * selection.  Exception handlers (low memory, first 64KB) contain
