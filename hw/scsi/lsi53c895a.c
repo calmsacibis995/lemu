@@ -456,11 +456,16 @@ static uint8_t lsi_ctest1(LSIState *s)
     return v;
 }
 
+static void lsi_script_scsi_interrupt(LSIState *s, int stat0, int stat1);
+
 static uint8_t lsi_sfifo_pop(LSIState *s)
 {
     uint8_t v;
 
     if (!s->sfifo_n) {
+        /* Data underflow: reading SCSI FIFO when empty is a SCSI Gross
+         * Error condition (LSI53C810A datasheet, SIST0 SGE bit). */
+        lsi_script_scsi_interrupt(s, LSI_SIST0_SGE, 0);
         return 0;
     }
     v = s->sfifo[0];
@@ -2728,8 +2733,14 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
         break;
     case 0x54: /* SODL, pushes the SCSI FIFO in STW test mode */
         s->sodl = (s->sodl & 0xff00) | val;
-        if ((s->stest3 & 0x01) && s->sfifo_n < sizeof(s->sfifo)) {
-            s->sfifo[s->sfifo_n++] = val;
+        if (s->stest3 & 0x01) {
+            if (s->sfifo_n < sizeof(s->sfifo)) {
+                s->sfifo[s->sfifo_n++] = val;
+            } else {
+                /* Data overflow: writing to a full SCSI FIFO is a SCSI
+                 * Gross Error condition. */
+                lsi_script_scsi_interrupt(s, LSI_SIST0_SGE, 0);
+            }
         }
         break;
     case 0x55:
