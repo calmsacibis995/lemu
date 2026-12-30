@@ -633,7 +633,6 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
         pcihost = SYS_BUS_DEVICE(dev);
         object_property_set_link(OBJECT(pcihost), "ram", OBJECT(machine->ram),
                                  &error_fatal);
-        qdev_prop_set_uint32(dev, "ram-banks", 4);
         object_property_add_child(qdev_get_machine(), "mpc105", OBJECT(dev));
         break;
     default:
