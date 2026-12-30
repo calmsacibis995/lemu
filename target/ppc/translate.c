@@ -2405,31 +2405,11 @@ static TCGv do_ea_calc_ra(DisasContext *ctx, int ra)
      ((op) & MO_SIZE) == 1 ? 6 :                                        \
      ((op) & MO_SIZE) == 2 ? 4 : 0)
 
-/* Little-endian address munging constant for a given access size.
- * Per MPC106 Appendix B and dingusppc: in LE mode, data addresses are
- * XORed with 7 (1-byte), 6 (2-byte), or 4 (4-byte) before MMU translation.
- * 8-byte accesses are not munged. */
-static inline target_long ppc_le_munge_const(MemOp op)
-{
-    switch (op & MO_SIZE) {
-    case 0: return 7;  /* 1 byte */
-    case 1: return 6;  /* 2 bytes */
-    case 2: return 4;  /* 4 bytes */
-    default: return 0; /* 8 bytes: no munging */
-    }
-}
-
 #define GEN_QEMU_LOAD_TL(ldop, op)                                      \
 static void glue(gen_qemu_, ldop)(DisasContext *ctx,                    \
                                   TCGv val,                             \
                                   TCGv addr)                            \
 {                                                                       \
-    if (ctx->le_mode) {                                                 \
-        target_long m = ppc_le_munge_const(op);                         \
-        if (m) {                                                        \
-            tcg_gen_xori_tl(addr, addr, m);                             \
-        }                                                               \
-    }                                                                   \
     tcg_gen_qemu_ld_tl(val, addr, ctx->mem_idx, op);                    \
 }
 
@@ -2447,12 +2427,6 @@ static void glue(gen_qemu_, glue(ldop, _i64))(DisasContext *ctx,    \
                                              TCGv_i64 val,          \
                                              TCGv addr)             \
 {                                                                   \
-    if (ctx->le_mode) {                                             \
-        target_long m = ppc_le_munge_const(op);                     \
-        if (m) {                                                    \
-            tcg_gen_xori_tl(addr, addr, m);                         \
-        }                                                           \
-    }                                                               \
     tcg_gen_qemu_ld_i64(val, addr, ctx->mem_idx, op);               \
 }
 
@@ -2471,12 +2445,6 @@ static void glue(gen_qemu_, stop)(DisasContext *ctx,                    \
                                   TCGv val,                             \
                                   TCGv addr)                            \
 {                                                                       \
-    if (ctx->le_mode) {                                                 \
-        target_long m = ppc_le_munge_const(op);                         \
-        if (m) {                                                        \
-            tcg_gen_xori_tl(addr, addr, m);                             \
-        }                                                               \
-    }                                                                   \
     tcg_gen_qemu_st_tl(val, addr, ctx->mem_idx, op);                    \
 }
 
@@ -2494,12 +2462,6 @@ static void glue(gen_qemu_, glue(stop, _i64))(DisasContext *ctx,  \
                                               TCGv_i64 val,       \
                                               TCGv addr)          \
 {                                                                 \
-    if (ctx->le_mode) {                                           \
-        target_long m = ppc_le_munge_const(op);                   \
-        if (m) {                                                  \
-            tcg_gen_xori_tl(addr, addr, m);                       \
-        }                                                         \
-    }                                                             \
     tcg_gen_qemu_st_i64(val, addr, ctx->mem_idx, op);             \
 }
 
