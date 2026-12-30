@@ -222,16 +222,28 @@ static inline bool is_ppe(const DisasContext *ctx)
  * ppc_code_endian_dc:
  * @dc: the disassembly context
  *
- * Return the MemOp endianness of the CODE path.
+ * Return the code endianness mode:
+ *   0 = big endian (fetch from PC, MO_BE)
+ *   1 = address munged (fetch from PC^4, MO_BE) -- 60x LE mode with
+ *       pre-munged big-endian code (ARC firmware in-place copy)
+ *   3 = little endian (fetch from PC, MO_LE) -- exception vectors
+ *       contain little-endian code written directly by the firmware
  */
-static inline MemOp ppc_code_endian_dc(const DisasContext *ctx)
+static inline int ppc_code_endian_dc(const DisasContext *ctx)
 {
-    /* The ARC firmware pre-munges code via an in-place copy that
-     * byte-swaps each word (stwbrx) and swaps adjacent words.  In LE mode
-     * the resulting bytes are valid big-endian instructions when fetched
-     * from the munged address (PC ^ 4).  Data, however, is read little-
-     * endian to recover the original values. */
-    return MO_BE;
+    if (!ctx->le_mode) {
+        return 0;  /* big endian */
+    }
+    /* Exception handlers (low memory, first 64KB) contain little-endian
+     * code written directly by the firmware; fetch with MO_LE and no
+     * address munging.  This includes the vector stubs at 0x400/0x700
+     * and the real handlers they branch to (e.g. 0x3000). */
+    if (ctx->cia < 0x10000) {
+        return 3;
+    }
+    /* All other LE-mode code was pre-munged by the firmware's in-place
+     * copy; fetch as big-endian words from PC ^ 4. */
+    return 1;
 }
 
 /* True when active word size < size of target_long.  */
@@ -5503,7 +5515,6 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     DisasContext *ctx = container_of(dcbase, DisasContext, base);
     PowerPCCPU *cpu = POWERPC_CPU(cs);
     CPUPPCState *env = cpu_env(cs);
-    MemOp mo_endian = ppc_code_endian_dc(ctx);
     target_ulong pc;
     uint32_t insn;
     bool ok;
@@ -5513,13 +5524,20 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
               ctx->base.pc_next, ctx->mem_idx, (int)msr_ir);
 
     ctx->cia = pc = ctx->base.pc_next;
-    /* In little-endian mode the 60x BIU "munges" the fetch address:
-     * a 4-byte fetch at PC actually reads from PC ^ 4 (MPC105UM App. B,
-     * PowerPC 604 UM MSR[LE]). */
-    if (ctx->le_mode) {
-        insn = translator_ldl_end(env, dcbase, pc ^ 4, mo_endian);
+    int code_mode = ppc_code_endian_dc(ctx);
+    MemOp mo_endian = (code_mode == 3) ? MO_LE : MO_BE;
+    if (code_mode == 1) {
+        /* Address-munged big-endian: fetch from PC ^ 4 */
+        insn = translator_ldl_end(env, dcbase, pc ^ 4, MO_BE);
     } else {
+        /* No address munging: fetch from PC */
         insn = translator_ldl_end(env, dcbase, pc, mo_endian);
+    }
+    /* Trace exception vector and low-address fetches, plus handler range */
+    if (pc < 0x10000 || (pc >= 0x3000 && pc < 0x4000)) {
+        fprintf(stderr, "DBG TRACE: pc=0x%08x mode=%d insn=0x%08x le=%d msr=0x%08lx r1=0x%08lx\n",
+                (uint32_t)pc, code_mode, insn, (int)ctx->le_mode,
+                (unsigned long)env->msr, (unsigned long)env->gpr[1]);
     }
     ctx->base.pc_next = pc += 4;
 
