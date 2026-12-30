@@ -85,10 +85,6 @@ static bool do_ldst(DisasContext *ctx, int rt, int ra, TCGv displ, bool update,
      * XOR the effective address with a size-dependent value before the
      * access.  XOR is its own inverse, so applying it again below
      * restores the original EA for the update case. */
-    if (ctx->cia >= 0x007008a0 && ctx->cia < 0x00700900) {
-        fprintf(stderr, "DBG LDST: cia=0x%08x le_mode=%d mop=0x%x store=%d\n",
-                (uint32_t)ctx->cia, (int)ctx->le_mode, (int)mop, (int)store);
-    }
     if (ctx->le_mode) {
         tcg_gen_xori_tl(ea, ea, PPC_MUNGE_XOR(mop));
     }

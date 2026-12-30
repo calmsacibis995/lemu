@@ -360,6 +360,16 @@ int hreg_store_msr(CPUPPCState *env, target_ulong value, int alter_hv)
     if (likely(!(env->flags & POWERPC_FLAG_PPE42))) {
         if ((value ^ env->msr) & (R_MSR_IR_MASK | R_MSR_DR_MASK)) {
             cpu_interrupt_exittb(cs);
+            /* IR/DR changed: all cached translations are invalid.
+             * Flush the TLB so stale identity mappings from when
+             * IR=0/DR=0 are not used after enabling the MMU. */
+            env->tlb_need_flush |= TLB_NEED_LOCAL_FLUSH;
+            /* IR changes the instruction fetch address translation,
+             * so cached TBs (which contain pre-fetched instructions)
+             * must also be flushed. */
+            if ((value ^ env->msr) & R_MSR_IR_MASK) {
+                queue_tb_flush(cs);
+            }
         }
         if (unlikely((value ^ env->msr) & R_MSR_EP_MASK)) {
             env->excp_prefix = FIELD_EX64(value, MSR, EP) * 0xFFF00000;

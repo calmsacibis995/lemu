@@ -5533,12 +5533,6 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
         /* No address munging: fetch from PC */
         insn = translator_ldl_end(env, dcbase, pc, mo_endian);
     }
-    /* Trace exception vector and low-address fetches, plus handler range */
-    if (pc < 0x10000 || (pc >= 0x3000 && pc < 0x4000)) {
-        fprintf(stderr, "DBG TRACE: pc=0x%08x mode=%d insn=0x%08x le=%d msr=0x%08lx r1=0x%08lx\n",
-                (uint32_t)pc, code_mode, insn, (int)ctx->le_mode,
-                (unsigned long)env->msr, (unsigned long)env->gpr[1]);
-    }
     ctx->base.pc_next = pc += 4;
 
     if (env->fetch_shadow > 0) {
