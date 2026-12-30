@@ -3154,7 +3154,7 @@ static inline bool ppc_interrupts_little_endian(const PowerPCCPU *cpu, bool hv)
     } else if (env->flags & POWERPC_FLAG_601) {
         /* The 601 has no MSR[ILE]: it is little-endian iff HID0[LM] is set */
         ile = !!(env->spr[SPR_HID0] & HID0_6XX_LE_MUNGE);
-    } else if (env->platform_le) {
+    } else if (env->platform_le_fetch) {
         ile = true;
     } else if (pcc->lpcr_mask & LPCR_ILE) {
         ile = !!(env->spr[SPR_LPCR] & LPCR_ILE);

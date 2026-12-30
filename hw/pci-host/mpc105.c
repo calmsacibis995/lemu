@@ -31,6 +31,7 @@
 #include "hw/intc/i8259.h"
 #include "hw/core/irq.h"
 #include "hw/core/cpu.h"
+#include "target/ppc/cpu.h"
 #include "qom/object.h"
 #include "trace.h"
 
@@ -65,12 +66,22 @@ OBJECT_DECLARE_SIMPLE_TYPE(MPC105State, MPC105_PCI_HOST_BRIDGE)
 #define MPC105_MCCR4        0xfc
 
 #define PICR1_LE_MODE       0x00000020
+#define PICR1_NO_PORT_REGS  0x00000080
+#define PICR1_TEA_EN        0x00000400
 #define PICR1_FLASH_WR_EN   0x00001000
 #define PICR1_CF_MP_ID      0x00008000
 #define PICR1_XATS          0x00010000
 #define PICR1_XIO_MODE      0x00080000
 #define PICR1_RCS0          0x00100000
 #define PICR1_RO            0x0011c100
+
+#define PICR2_L2_UPDATE_EN  0x80000000
+#define PICR2_L2_EN         0x40000000
+#define PICR2_CF_FLUSH_L2   0x10000000
+
+#define MPC105_EXT_CFG1     0x092
+#define MPC105_EXT_CFG2     0x81c
+#define MPC105_EXT_CFG3     0x850
 
 #define MCCR1_MEMGO         0x00080000
 #define MCCR1_FNR           0x00400000
@@ -99,6 +110,8 @@ struct MPC105State {
     MemoryRegion bm_ram;
     MemoryRegion bm_pci_memory;
     AddressSpace bm_as;
+
+    uint32_t ram_banks;
 };
 
 static inline uint32_t mpc105_reg(MPC105State *s, int reg)
@@ -135,36 +148,77 @@ static void mpc105_update_ram(MPC105State *s)
     }
     s->nb_chunks = 0;
 
-    for (bank = 0; memgo && bank < 8; bank++) {
-        int sh = bank * 8;
-        uint32_t bstart = ((start >> sh) & 0xff) << 20 |
-                          ((xstart >> sh) & 0x3) << 28;
-        uint32_t bend = ((end >> sh) & 0xff) << 20 |
-                        ((xend >> sh) & 0x3) << 28 | 0xfffff;
-        uint64_t left, at, off;
+    if (s->ram_banks) {
+        uint64_t bank_size = ram_size / s->ram_banks;
 
-        if (!(enable & (1 << bank)) || bend < bstart ||
-            placed >= ram_size) {
-            continue;
+        for (bank = 0; memgo && bank < 8; bank++) {
+            int sh = bank * 8;
+            uint32_t bstart = ((start >> sh) & 0xff) << 20 |
+                              ((xstart >> sh) & 0x3) << 28;
+            uint32_t bend = ((end >> sh) & 0xff) << 20 |
+                            ((xend >> sh) & 0x3) << 28 | 0xfffff;
+            uint64_t left, at, pos, base;
+
+            if (bank >= s->ram_banks || !(enable & (1 << bank)) ||
+                bend < bstart || !bank_size) {
+                continue;
+            }
+            base = bank * bank_size;
+            trace_mpc105_ram_bank(bank, bstart, bend, base);
+
+            left = (uint64_t)bend - bstart + 1;
+            at = bstart;
+            pos = 0;
+            while (left && s->nb_chunks < MPC105_MAX_CHUNKS) {
+                uint64_t len = MIN(left, bank_size - pos);
+                MemoryRegion *mr = &s->chunks[s->nb_chunks];
+                g_autofree char *name =
+                    g_strdup_printf("mpc105-bank%d.%u", bank, s->nb_chunks);
+
+                memory_region_init_alias(mr, OBJECT(s), name, s->ram,
+                                         base + pos, len);
+                memory_region_add_subregion(&s->ram_window, at, mr);
+                s->nb_chunks++;
+                at += len;
+                left -= len;
+                pos += len;
+                if (pos == bank_size) {
+                    pos = 0;
+                }
+            }
         }
-        trace_mpc105_ram_bank(bank, bstart, bend, placed);
+    } else {
+        for (bank = 0; memgo && bank < 8; bank++) {
+            int sh = bank * 8;
+            uint32_t bstart = ((start >> sh) & 0xff) << 20 |
+                              ((xstart >> sh) & 0x3) << 28;
+            uint32_t bend = ((end >> sh) & 0xff) << 20 |
+                            ((xend >> sh) & 0x3) << 28 | 0xfffff;
+            uint64_t left, at, off;
 
-        left = (uint64_t)bend - bstart + 1;
-        at = bstart;
-        off = placed;
-        placed += left;
-        while (left && s->nb_chunks < MPC105_MAX_CHUNKS) {
-            uint64_t len = MIN(left, ram_size - off);
-            MemoryRegion *mr = &s->chunks[s->nb_chunks];
-            g_autofree char *name = g_strdup_printf("mpc105-bank%d.%u", bank,
-                                                    s->nb_chunks);
+            if (!(enable & (1 << bank)) || bend < bstart ||
+                placed >= ram_size) {
+                continue;
+            }
+            trace_mpc105_ram_bank(bank, bstart, bend, placed);
 
-            memory_region_init_alias(mr, OBJECT(s), name, s->ram, off, len);
-            memory_region_add_subregion(&s->ram_window, at, mr);
-            s->nb_chunks++;
-            at += len;
-            left -= len;
-            off = 0;
+            left = (uint64_t)bend - bstart + 1;
+            at = bstart;
+            off = placed;
+            placed += left;
+            while (left && s->nb_chunks < MPC105_MAX_CHUNKS) {
+                uint64_t len = MIN(left, ram_size - off);
+                MemoryRegion *mr = &s->chunks[s->nb_chunks];
+                g_autofree char *name =
+                    g_strdup_printf("mpc105-bank%d.%u", bank, s->nb_chunks);
+
+                memory_region_init_alias(mr, OBJECT(s), name, s->ram, off, len);
+                memory_region_add_subregion(&s->ram_window, at, mr);
+                s->nb_chunks++;
+                at += len;
+                left -= len;
+                off = 0;
+            }
         }
     }
     memory_region_transaction_commit();
@@ -173,11 +227,77 @@ static void mpc105_update_ram(MPC105State *s)
 static void mpc105_update_picr1(MPC105State *s)
 {
     uint32_t picr1 = mpc105_reg(s, MPC105_PICR1);
+    bool le = !!(picr1 & PICR1_LE_MODE);
+    CPUState *cs;
 
-    if (picr1 & PICR1_LE_MODE) {
-        qemu_log_mask(LOG_UNIMP, "mpc105: little-endian mode\n");
+    CPU_FOREACH(cs) {
+        ppc_set_platform_le(&POWERPC_CPU(cs)->env, le);
     }
     qemu_set_irq(s->flash_wr_en, !!(picr1 & PICR1_FLASH_WR_EN));
+}
+
+static void mpc105_config_write(PCIDevice *d, uint32_t addr, uint32_t val,
+                                int len);
+
+static void mpc105_set_config_bits(MPC105State *s, int reg, uint32_t mask,
+                                   uint32_t bits)
+{
+    uint32_t old = mpc105_reg(s, reg);
+    uint32_t new = (old & ~mask) | (bits & mask);
+
+    if (new != old) {
+        mpc105_config_write(s->pci, reg, new, 4);
+    }
+}
+
+static bool mpc105_ext_config_addr(hwaddr addr)
+{
+    return addr == MPC105_EXT_CFG1 || addr == MPC105_EXT_CFG2 ||
+           addr == MPC105_EXT_CFG3;
+}
+
+static uint8_t mpc105_ext_config_read(MPC105State *s, hwaddr addr)
+{
+    uint32_t picr1 = mpc105_reg(s, MPC105_PICR1);
+    uint32_t picr2 = mpc105_reg(s, MPC105_PICR2);
+
+    switch (addr) {
+    case MPC105_EXT_CFG1:
+        return (picr1 & PICR1_LE_MODE) ? 0x02 : 0;
+    case MPC105_EXT_CFG2:
+        return ((picr2 & PICR2_L2_UPDATE_EN) ? 0x80 : 0) |
+               ((picr2 & PICR2_L2_EN) ? 0x40 : 0) |
+               ((picr1 & PICR1_TEA_EN) ? 0x20 : 0) |
+               ((picr2 & PICR2_CF_FLUSH_L2) ? 0x10 : 0);
+    case MPC105_EXT_CFG3:
+        return (picr1 & PICR1_XIO_MODE) ? 0 : 0x01;
+    default:
+        g_assert_not_reached();
+    }
+}
+
+static void mpc105_ext_config_write(MPC105State *s, hwaddr addr, uint8_t val)
+{
+    switch (addr) {
+    case MPC105_EXT_CFG1:
+        mpc105_set_config_bits(s, MPC105_PICR1, PICR1_LE_MODE,
+                               (val & 0x02) ? PICR1_LE_MODE : 0);
+        break;
+    case MPC105_EXT_CFG2:
+        mpc105_set_config_bits(s, MPC105_PICR2,
+                               PICR2_L2_UPDATE_EN | PICR2_L2_EN |
+                               PICR2_CF_FLUSH_L2,
+                               ((val & 0x80) ? PICR2_L2_UPDATE_EN : 0) |
+                               ((val & 0x40) ? PICR2_L2_EN : 0) |
+                               ((val & 0x10) ? PICR2_CF_FLUSH_L2 : 0));
+        mpc105_set_config_bits(s, MPC105_PICR1, PICR1_TEA_EN,
+                               (val & 0x20) ? PICR1_TEA_EN : 0);
+        break;
+    case MPC105_EXT_CFG3:
+        mpc105_set_config_bits(s, MPC105_PICR1, PICR1_XIO_MODE,
+                               (val & 0x01) ? 0 : PICR1_XIO_MODE);
+        break;
+    }
 }
 
 /* ISA/PCI I/O, 0x80000000-0x807fffff */
@@ -194,6 +314,11 @@ static uint64_t mpc105_io_read(void *opaque, hwaddr addr, unsigned size)
 {
     MPC105State *s = opaque;
     uint8_t buf[4];
+
+    if (size == 1 && mpc105_ext_config_addr(addr) &&
+        (mpc105_reg(s, MPC105_PICR1) & PICR1_NO_PORT_REGS)) {
+        return mpc105_ext_config_read(s, addr);
+    }
 
     /* Nobody answers on ISA: the bus floats high */
     if (address_space_read(&s->pci_io_as, mpc105_io_address(s, addr),
@@ -217,22 +342,28 @@ static void mpc105_io_write(void *opaque, hwaddr addr, uint64_t val,
 {
     MPC105State *s = opaque;
     uint8_t buf[4];
+    bool ext = size == 1 && mpc105_ext_config_addr(addr);
 
-    switch (size) {
-    case 1:
-        buf[0] = val;
-        break;
-    case 2:
-        stw_le_p(buf, val);
-        break;
-    case 4:
-        stl_le_p(buf, val);
-        break;
-    default:
-        g_assert_not_reached();
+    if (!ext || !(mpc105_reg(s, MPC105_PICR1) & PICR1_NO_PORT_REGS)) {
+        switch (size) {
+        case 1:
+            buf[0] = val;
+            break;
+        case 2:
+            stw_le_p(buf, val);
+            break;
+        case 4:
+            stl_le_p(buf, val);
+            break;
+        default:
+            g_assert_not_reached();
+        }
+        address_space_write(&s->pci_io_as, mpc105_io_address(s, addr),
+                            MEMTXATTRS_UNSPECIFIED, buf, size);
     }
-    address_space_write(&s->pci_io_as, mpc105_io_address(s, addr),
-                        MEMTXATTRS_UNSPECIFIED, buf, size);
+    if (ext) {
+        mpc105_ext_config_write(s, addr, val);
+    }
 }
 
 static const MemoryRegionOps mpc105_io_ops = {
@@ -405,6 +536,7 @@ static void mpc105_pcihost_realize(DeviceState *d, Error **errp)
 static const Property mpc105_pcihost_properties[] = {
     DEFINE_PROP_LINK("ram", MPC105State, ram, TYPE_MEMORY_REGION,
                      MemoryRegion *),
+    DEFINE_PROP_UINT32("ram-banks", MPC105State, ram_banks, 0),
 };
 
 static void mpc105_pcihost_class_init(ObjectClass *klass, const void *data)
