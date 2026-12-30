@@ -562,11 +562,17 @@ bool ppc_hash32_xlate(PowerPCCPU *cpu, vaddr eaddr, MMUAccessType access_type,
 
     /* 6. Locate the PTE in the hash table.
      * If no page table is set up (SDR1 = 0), use direct mapping
-     * (EA = PA).  On the PowerStack with MPC105, addresses
-     * >= 0x80000000 have A31 cleared by the bridge, mapping them
-     * to system memory (0x00000000-0x7FFFFFFF). */
+     * (EA = PA).  On the PowerStack with MPC105, instruction
+     * fetches >= 0x80000000 have A31 cleared by the bridge,
+     * mapping them to system memory.  Data accesses are NOT
+     * affected — they go to the normal address map (I/O space
+     * at 0x80000000+ stays I/O). */
     if (env->spr[SPR_SDR1] == 0) {
-        *raddrp = eaddr & 0x7FFFFFFFULL;  /* Clear A31 for MPC105 */
+        if (access_type == MMU_INST_FETCH) {
+            *raddrp = eaddr & 0x7FFFFFFFULL;  /* Clear A31 for MPC105 */
+        } else {
+            *raddrp = eaddr;  /* Data: no A31 clearing */
+        }
         *protp = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
         return true;
     }

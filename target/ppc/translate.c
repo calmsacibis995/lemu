@@ -238,22 +238,12 @@ static inline bool is_ppe(const DisasContext *ctx)
  */
 static inline int ppc_code_endian_dc(const DisasContext *ctx)
 {
-    if (!ctx->le_mode) {
-        return 0;  /* big endian */
-    }
-    /* Address-range-based selection (independent of IR):
-     * - Exception handlers (low memory, first 64KB): LE from PC.
-     *   These contain little-endian code written via stwbrx.
-     * - Main code (high memory): BE from PC ^ 4.
-     *   The firmware word-swaps each 8-byte chunk when copying to
-     *   RAM; MPC105 address munging (XOR 4 for 4-byte fetches,
-     *   Appendix B) combined with the word-swap yields the correct
-     *   instruction stream.  This holds whether IR is 0 (real mode,
-     *   physical == logical) or 1 (virtual mode, IBAT0 translation). */
-    if (ctx->cia < 0x10000) {
-        return 3;
-    }
-    return 1;
+    /* Instruction fetches are always big-endian on the 604.
+     * MSR[LE] affects data accesses only.  The ARC firmware keeps
+     * big-endian code in ROM (exception handlers) and copies
+     * big-endian code to RAM; the MPC105 clears A31 for addresses
+     * >= 0x80000000, mapping them to system memory. */
+    return 0;  /* big endian */
 }
 
 /* True when active word size < size of target_long.  */
