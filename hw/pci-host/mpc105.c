@@ -3,8 +3,7 @@
  *
  * Only address map A (the PReP map) is modelled, the one the BeBox uses:
  *
- *   0x00000000-0x3fffffff  RAM, decoded by the memory bank registers
- *   0x40000000-0x7fffffff  local bus slaves (PICR1[CF_LBA_EN]), board's
+ *   0x00000000-0x7fffffff  System memory, decoded by the memory bank
  *   0x80000000-0x807fffff  ISA/PCI I/O, contiguous or discontiguous
  *   0x80800000-0x80ffffff  direct-mapped PCI configuration
  *   0x81000000-0xbf7fffff  PCI I/O 0x01000000-0x3f7fffff
@@ -37,7 +36,7 @@
 
 OBJECT_DECLARE_SIMPLE_TYPE(MPC105State, MPC105_PCI_HOST_BRIDGE)
 
-#define MPC105_RAM_WINDOW   (1 * GiB)
+#define MPC105_RAM_WINDOW   (2 * GiB)
 #define MPC105_MAX_CHUNKS   256
 
 /* Configuration registers */
