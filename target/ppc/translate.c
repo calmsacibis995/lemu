@@ -241,25 +241,18 @@ static inline int ppc_code_endian_dc(const DisasContext *ctx)
     if (!ctx->le_mode) {
         return 0;  /* big endian */
     }
-    uint32_t hflags = ctx->base.tb->flags;
-    /* immu_idx bit 1 is SET when IR=0 (real mode), CLEAR when IR=1
-     * (virtual mode). See hreg_compute_hflags_value():
-     *   immu_idx |= msr & (1 << MSR_IR) ? 0 : 2; */
-    if (((hflags >> HFLAGS_IMMU_IDX) & 2) == 0) {
-        return 3;  /* IR=1 (virtual mode): LE from PC */
-    }
-    /* IR=0 (real mode): physical == logical, use address-range-based
-     * selection.  Exception handlers (low memory, first 64KB) contain
-     * little-endian code written via stwbrx (byte-reversed within each
-     * word).  Main code was copied with word-swapping within each
-     * 8-byte chunk, so fetch as big-endian from PC ^ 4 (MPC105 address
-     * munging, Appendix B: XOR 4 for 4-byte fetches). */
+    /* Address-range-based selection (independent of IR):
+     * - Exception handlers (low memory, first 64KB): LE from PC.
+     *   These contain little-endian code written via stwbrx.
+     * - Main code (high memory): BE from PC ^ 4.
+     *   The firmware word-swaps each 8-byte chunk when copying to
+     *   RAM; MPC105 address munging (XOR 4 for 4-byte fetches,
+     *   Appendix B) combined with the word-swap yields the correct
+     *   instruction stream.  This holds whether IR is 0 (real mode,
+     *   physical == logical) or 1 (virtual mode, IBAT0 translation). */
     if (ctx->cia < 0x10000) {
         return 3;
     }
-    /* Main LE-mode code: firmware word-swaps each 8-byte chunk when
-     * copying to RAM.  MPC105 address munging (XOR 4) combined with
-     * the word-swap yields the correct instruction order. */
     return 1;
 }
 

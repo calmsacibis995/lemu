@@ -180,7 +180,13 @@ static uint32_t hreg_compute_hflags_value(CPUPPCState *env)
             hflags |= 1 << HFLAGS_LE;
         }
     } else {
-        if (env->le_latch_present && !env->platform_le) {
+        /* For 6xx CPUs with a platform LE latch (e.g. MPC105):
+         * When the platform IS in LE mode, the bridge byte-swaps data
+         * between the 60x bus and memory, so from the CPU's perspective
+         * the data path is big-endian despite MSR_LE.  Set HFLAGS_DATA_BE
+         * in that case.  When the platform is NOT in LE mode, data follows
+         * MSR_LE directly. */
+        if (env->le_latch_present && env->platform_le) {
             hflags |= 1 << HFLAGS_DATA_BE;
         }
         if (env->platform_le_governs_fetch) {
