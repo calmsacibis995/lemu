@@ -228,16 +228,31 @@ static inline bool is_ppe(const DisasContext *ctx)
  *       pre-munged big-endian code (ARC firmware in-place copy)
  *   3 = little endian (fetch from PC, MO_LE) -- exception vectors
  *       contain little-endian code written directly by the firmware
+ *
+ * When IR=1 (MMU translating), the physical address may differ from the
+ * logical address (e.g. IBAT0 maps 0x80000000 to 0x00000000).  In this
+ * case, always fetch from PC as LE (mode 3), since the byte order in
+ * memory is little-endian for code written via stwbrx.  When IR=0
+ * (real mode), physical == logical, so use the address-range-based
+ * selection below.
  */
 static inline int ppc_code_endian_dc(const DisasContext *ctx)
 {
     if (!ctx->le_mode) {
         return 0;  /* big endian */
     }
-    /* Exception handlers (low memory, first 64KB) contain little-endian
-     * code written directly by the firmware; fetch with MO_LE and no
-     * address munging.  This includes the vector stubs at 0x400/0x700
-     * and the real handlers they branch to (e.g. 0x3000). */
+    /* When IR=1, the MMU is translating.  The physical address may be
+     * in a different 64KB region than the logical address (e.g. IBAT0
+     * maps 0x80000000 to 0x00000000).  Code written via stwbrx is
+     * stored byte-swapped (little-endian in memory), so fetch from PC
+     * as LE to recover the original instruction. */
+    uint32_t hflags = ctx->base.tb->flags;
+    if (((hflags >> HFLAGS_IMMU_IDX) & 2) == 0) {
+        return 3;  /* IR=1: LE from PC */
+    }
+    /* IR=0 (real mode): physical == logical, use address-range-based
+     * selection.  Exception handlers (low memory, first 64KB) contain
+     * little-endian code written directly by the firmware. */
     if (ctx->cia < 0x10000) {
         return 3;
     }
