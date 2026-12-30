@@ -5500,7 +5500,14 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
               ctx->base.pc_next, ctx->mem_idx, (int)msr_ir);
 
     ctx->cia = pc = ctx->base.pc_next;
-    insn = translator_ldl_end(env, dcbase, pc, mo_endian);
+    /* In little-endian mode the 60x BIU "munges" the fetch address:
+     * a 4-byte fetch at PC actually reads from PC ^ 4 (MPC105UM App. B,
+     * PowerPC 604 UM MSR[LE]). */
+    if (ctx->le_mode) {
+        insn = translator_ldl_end(env, dcbase, pc ^ 4, mo_endian);
+    } else {
+        insn = translator_ldl_end(env, dcbase, pc, mo_endian);
+    }
     ctx->base.pc_next = pc += 4;
 
     if (env->fetch_shadow > 0) {
