@@ -560,7 +560,16 @@ bool ppc_hash32_xlate(PowerPCCPU *cpu, vaddr eaddr, MMUAccessType access_type,
         return false;
     }
 
-    /* 6. Locate the PTE in the hash table */
+    /* 6. Locate the PTE in the hash table.
+     * If no page table is set up (SDR1 = 0), use direct mapping
+     * (EA = PA).  On the PowerStack with MPC105, addresses
+     * >= 0x80000000 have A31 cleared by the bridge, mapping them
+     * to system memory (0x00000000-0x7FFFFFFF). */
+    if (env->spr[SPR_SDR1] == 0) {
+        *raddrp = eaddr & 0x7FFFFFFFULL;  /* Clear A31 for MPC105 */
+        *protp = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
+        return true;
+    }
     if (current_cpu == cs) {
         hash32_tlb_mark(env, eaddr);
     }
