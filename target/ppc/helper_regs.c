@@ -370,6 +370,13 @@ int hreg_store_msr(CPUPPCState *env, target_ulong value, int alter_hv)
              * recreated with the correct hflags. */
             queue_tb_flush(cs);
         }
+        /* LE also affects TB hflags (HFLAGS_LE), which determines
+         * ctx->le_mode and thus code generation endianness.  Flush
+         * TBs when LE changes so they are recreated correctly. */
+        if ((value ^ env->msr) & (1ULL << MSR_LE)) {
+            cpu_interrupt_exittb(cs);
+            queue_tb_flush(cs);
+        }
         if (unlikely((value ^ env->msr) & R_MSR_EP_MASK)) {
             env->excp_prefix = FIELD_EX64(value, MSR, EP) * 0xFFF00000;
         }
