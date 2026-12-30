@@ -5542,8 +5542,13 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     int code_mode = ppc_code_endian_dc(ctx);
     MemOp mo_endian = (code_mode == 3) ? MO_LE : MO_BE;
     if (code_mode == 1) {
-        /* Address-munged big-endian: fetch from PC ^ 4 */
+        /* Address-munged big-endian: fetch from PC ^ 4.
+         * The fast path of translator_ld bypasses record_save, so the
+         * disassembler would read from host memory at the logical PC
+         * offset (wrong bytes).  Force recording with the logical PC
+         * so -d in_asm shows the correct instruction. */
         insn = translator_ldl_end(env, dcbase, pc ^ 4, MO_BE);
+        translator_record_insn(dcbase, pc, &insn, sizeof(insn));
     } else {
         /* No address munging: fetch from PC */
         insn = translator_ldl_end(env, dcbase, pc, mo_endian);

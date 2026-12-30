@@ -189,6 +189,11 @@ uint16_t translator_lduw_end(CPUArchState *env, DisasContextBase *db,
                              vaddr pc, MemOp endian);
 uint32_t translator_ldl_end(CPUArchState *env, DisasContextBase *db,
                             vaddr pc, MemOp endian);
+uint32_t translator_ldl_end_record(CPUArchState *env, DisasContextBase *db,
+                                   vaddr fetch_pc, vaddr record_pc,
+                                   MemOp endian);
+void translator_record_insn(DisasContextBase *db, vaddr record_pc,
+                            const void *data, size_t len);
 uint64_t translator_ldq_end(CPUArchState *env, DisasContextBase *db,
                             vaddr pc, MemOp endian);
 
