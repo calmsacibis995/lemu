@@ -364,12 +364,11 @@ int hreg_store_msr(CPUPPCState *env, target_ulong value, int alter_hv)
              * Flush the TLB so stale identity mappings from when
              * IR=0/DR=0 are not used after enabling the MMU. */
             env->tlb_need_flush |= TLB_NEED_LOCAL_FLUSH;
-            /* IR changes the instruction fetch address translation,
-             * so cached TBs (which contain pre-fetched instructions)
-             * must also be flushed. */
-            if ((value ^ env->msr) & R_MSR_IR_MASK) {
-                queue_tb_flush(cs);
-            }
+            /* IR and DR both affect TB hflags (HFLAGS_IMMU_IDX and
+             * HFLAGS_DR), which determine code generation (le_mode,
+             * mem_idx, etc.).  Cached TBs must be flushed so they are
+             * recreated with the correct hflags. */
+            queue_tb_flush(cs);
         }
         if (unlikely((value ^ env->msr) & R_MSR_EP_MASK)) {
             env->excp_prefix = FIELD_EX64(value, MSR, EP) * 0xFFF00000;
