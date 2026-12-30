@@ -491,18 +491,6 @@ bool translator_st(const DisasContextBase *db, void *dest,
         return false;
     }
 
-    /* Prefer recorded bytes when available: for address-munged fetches
-     * (e.g. PPC mode 1 where fetch_pc = logical_pc ^ 4), the host
-     * memory at the logical PC offset contains different bytes than
-     * the fetched instruction.  Recorded data has the correct bytes. */
-    if (db->record_len != 0 &&
-        offset >= db->record_start &&
-        offset_end <= db->record_start + db->record_len) {
-        memcpy(dest, db->record + (offset - db->record_start),
-               offset_end - offset);
-        return true;
-    }
-
     if (!db->fake_insn) {
         size_t offset_page1 = -(db->pc_first | TARGET_PAGE_MASK);
 
@@ -528,7 +516,7 @@ bool translator_st(const DisasContextBase *db, void *dest,
         }
     }
 
-    /* Else get recorded bytes (fallback). */
+    /* Else get recorded bytes. */
     if (db->record_len != 0 &&
         offset >= db->record_start &&
         offset_end <= db->record_start + db->record_len) {
@@ -567,33 +555,20 @@ uint16_t translator_lduw_end(CPUArchState *env, DisasContextBase *db,
     return val;
 }
 
-uint32_t translator_ldl_end_record(CPUArchState *env, DisasContextBase *db,
-                                   vaddr fetch_pc, vaddr record_pc,
-                                   MemOp endian)
+uint32_t translator_ldl_end(CPUArchState *env, DisasContextBase *db,
+                            vaddr pc, MemOp endian)
 {
     uint32_t val;
 
-    if (!translator_ld(env, db, &val, fetch_pc, sizeof(val))) {
+    if (!translator_ld(env, db, &val, pc, sizeof(val))) {
         MemOpIdx oi = make_memop_idx(MO_UL, db->code_mmuidx);
-        val = cpu_ldl_code_mmu(env, fetch_pc, oi, 0);
-        record_save(db, record_pc, &val, sizeof(val));
+        val = cpu_ldl_code_mmu(env, pc, oi, 0);
+        record_save(db, pc, &val, sizeof(val));
     }
     if (endian & MO_BSWAP) {
         val = bswap32(val);
     }
     return val;
-}
-
-void translator_record_insn(DisasContextBase *db, vaddr record_pc,
-                            const void *data, size_t len)
-{
-    record_save(db, record_pc, data, len);
-}
-
-uint32_t translator_ldl_end(CPUArchState *env, DisasContextBase *db,
-                            vaddr pc, MemOp endian)
-{
-    return translator_ldl_end_record(env, db, pc, pc, endian);
 }
 
 uint64_t translator_ldq_end(CPUArchState *env, DisasContextBase *db,
