@@ -683,21 +683,20 @@ static void do_rfi(CPUPPCState *env, target_ulong nip, target_ulong msr)
 void HELPER(RFI)(CPUPPCState *env)
 {
     /*
-     * Per the PowerPC spec (MPC603eUM Fig 4-3/Table 4-6): on exception,
-     * SRR1[ILE] is loaded with MSR[LE]; on rfi, MSR[LE] is restored from
-     * SRR1[ILE].  MSR[ILE] itself is not saved in SRR1 and rfi leaves it
-     * unchanged.  QEMU bit positions: MSR_ILE = bit 16, MSR_LE = bit 0.
+     * Per MPC603eUM 4.2.1.1, Figure 4-3 and Table 4-6: on exception,
+     * MSR bits 16-31 (IBM numbering) are saved into the corresponding
+     * SRR1 bit positions, so MSR[LE] (IBM bit 31) is saved in SRR1's own
+     * LE position (value bit 0), while MSR[ILE] (IBM bit 15) is not saved
+     * at all -- SRR1's high half carries exception-specific information
+     * instead.  rfi copies the saved bits back into the MSR, so MSR[LE]
+     * is restored from SRR1's LE position and MSR[ILE] is left unchanged.
+     * (On exception MSR[LE] itself is loaded from MSR[ILE], per Table 4-8.)
+     * QEMU bit positions: MSR_ILE = value bit 16, MSR_LE = value bit 0.
      */
     target_ulong ile = env->msr & (1ULL << MSR_ILE);
     target_ulong msr = env->spr[SPR_SRR1] & 0xfffffffful;
 
-    /* MSR[LE] = SRR1[ILE] */
-    if (msr & (1ULL << MSR_ILE)) {
-        msr |= (1ULL << MSR_LE);
-    } else {
-        msr &= ~(1ULL << MSR_LE);
-    }
-    /* MSR[ILE] = old MSR[ILE] */
+    /* MSR[ILE] is not saved in SRR1; rfi leaves it unchanged. */
     msr = (msr & ~(1ULL << MSR_ILE)) | ile;
 
     do_rfi(env, env->spr[SPR_SRR0], msr);
