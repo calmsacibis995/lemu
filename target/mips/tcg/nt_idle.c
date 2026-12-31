@@ -1,5 +1,5 @@
 /*
- * MIPS: halt the vCPU in the Windows NT and IRIX idle loops
+ * MIPS: halt the vCPU in the Windows NT, IRIX and NEWS-OS idle loops
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -24,6 +24,12 @@
  * the R4600: the R4400 has no such instruction. The translator finds the
  * routine by its test of PRId (gen_irix_idle()) and calls
  * helper_irix_idle(), which halts the vCPU whatever its type.
+ *
+ * NEWS-OS runs a short loop that waits for a bit in its word of run queues
+ * (whichqs, as in BSD). The translator (gen_news_idle()) ends a TB after
+ * the first instruction of the loop and calls helper_news_idle(). NEWS-OS 5
+ * is System V Release 4: its loop waits until an interrupt handler clears a
+ * flag, which helper_news5_idle() reads.
  */
 
 #include "qemu/osdep.h"
@@ -276,6 +282,45 @@ void HELPER(irix_idle)(CPUMIPSState *env, target_ulong resume, uint32_t irix65)
                       make_memop_idx(MO_UL | mo_endian_env(env), mmu_idx),
                       GETPC());
     if (irix65 ? val : !val) {
+        return;
+    }
+    nt_idle_sleep(env, resume);
+}
+
+/*
+ * In the idle loop of NEWS-OS for the R3000, which waits with all interrupts
+ * on until an interrupt handler puts a process in a run queue and sets its
+ * bit in whichqs.
+ */
+void HELPER(news_idle)(CPUMIPSState *env, target_ulong resume,
+                       target_ulong whichqs)
+{
+    uint32_t val;
+
+    if (!cpu_mips_hw_interrupts_enabled(env) ||
+        !(env->CP0_Status & (0xfc << CP0St_IM)) ||
+        cpu_mips_hw_interrupts_pending(env) ||
+        !nt_idle_read(env, whichqs, &val) || val) {
+        return;
+    }
+    nt_idle_sleep(env, resume);
+}
+
+/*
+ * In the idle loop of NEWS-OS 5 for the R3000. idle() sets a flag at
+ * @offset from gp, turns all interrupts on and waits until setrun() in an
+ * interrupt handler clears the flag.
+ */
+void HELPER(news5_idle)(CPUMIPSState *env, target_ulong resume,
+                        uint32_t offset)
+{
+    uint32_t val;
+
+    if (!cpu_mips_hw_interrupts_enabled(env) ||
+        !(env->CP0_Status & (0xfc << CP0St_IM)) ||
+        cpu_mips_hw_interrupts_pending(env) ||
+        !nt_idle_read(env, env->active_tc.gpr[28] + (int32_t)offset, &val) ||
+        !val) {
         return;
     }
     nt_idle_sleep(env, resume);

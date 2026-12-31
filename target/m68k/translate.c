@@ -115,6 +115,7 @@ typedef struct DisasContext {
     bool ss_active;
     TCGv packed_k;      /* k-factor of an FMOVE.P to memory */
     bool g0;            /* 68000/68010 bus and address errors, op_helper.c */
+    bool delay_loop;    /* give delay loops a real CPU's speed */
     MemOp align;        /* MO_ALIGN_2 when odd word accesses fault */
 } DisasContext;
 
@@ -2229,16 +2230,14 @@ DISAS_INSN(bitop_im)
     op = (insn >> 6) & 3;
 
     bitnum = read_im16(env, s);
-    if (m68k_feature(s->env, M68K_FEATURE_M68K)) {
-        if (bitnum & 0xfe00) {
-            disas_undef(env, s, insn);
-            return;
-        }
-    } else {
-        if (bitnum & 0xff00) {
-            disas_undef(env, s, insn);
-            return;
-        }
+    /*
+     * The high byte should be 0, but the 680x0 do not look at it: the boot
+     * sectors of the Sony NEWS begin with btst #0x400,%d0, a flag for the
+     * monitor ROM.
+     */
+    if (!m68k_feature(s->env, M68K_FEATURE_M68K) && (bitnum & 0xff00)) {
+        disas_undef(env, s, insn);
+        return;
     }
 
     SRC_EA(env, src1, opsize, 0, op ? &addr: NULL);
@@ -6453,6 +6452,7 @@ static void m68k_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
 
     dc->g0 = m68k_group0_frames(env);
     dc->align = dc->g0 ? MO_ALIGN_2 : 0;
+    dc->delay_loop = env_archcpu(env)->delay_loop_hz;
 
     dc->ss_active = (M68K_SR_TRACE(env->sr) == M68K_SR_TRACE_ANY_INS);
     /* If architectural single step active, limit to 1 */
@@ -6470,6 +6470,25 @@ static void m68k_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
     DisasContext *dc = container_of(dcbase, DisasContext, base);
     tcg_gen_insn_start(dc->base.pc_next, dc->cc_op, 0);
 }
+
+#ifndef CONFIG_USER_ONLY
+/*
+ * Before the first instruction of a loop that only counts a register down,
+ *     1: subql #1,%dn; bgts 1b
+ * let helper_delay_loop() set the pace.
+ */
+static void gen_delay_loop(DisasContext *dc, uint16_t insn)
+{
+    TCGv reg = cpu_dregs[insn & 7];
+
+    if ((insn & 0xfff8) == 0x5380 &&
+        translator_is_same_page(&dc->base, dc->pc + 1) &&
+        translator_lduw_end(dc->env, &dc->base, dc->pc, MO_BE) == 0x6efc) {
+        gen_helper_delay_loop(reg, tcg_env, reg,
+                              tcg_constant_i32(dc->base.pc_next));
+    }
+}
+#endif
 
 static void m68k_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 {
@@ -6495,6 +6514,11 @@ static void m68k_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
         /* For the instruction register in a bus error frame */
         tcg_set_insn_start_param(dc->base.insn_start, 2, insn);
     }
+#ifndef CONFIG_USER_ONLY
+    if (dc->delay_loop) {
+        gen_delay_loop(dc, insn);
+    }
+#endif
 
     opcode_table[insn](env, dc, insn);
     do_writebacks(dc);

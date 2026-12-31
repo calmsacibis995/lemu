@@ -221,8 +221,10 @@ static const Property sysbus_fdc_properties[] = {
                      IsaDma *),
     DEFINE_PROP_INT32("dma-channel", FDCtrlSysBus, state.dma_chann, -1),
     DEFINE_PROP_BOOL("cmd-drops-irq", FDCtrlSysBus, state.cmd_drops_irq, false),
+    DEFINE_PROP_BOOL("dor-ejects", FDCtrlSysBus, state.dor_ejects, false),
     DEFINE_PROP_BOOL("recal-eqpmt-check", FDCtrlSysBus,
                      state.recal_eqpmt_check, false),
+    DEFINE_PROP_BOOL("strict-pio", FDCtrlSysBus, state.strict_pio, false),
 };
 
 static void sysbus_fdc_class_init(ObjectClass *klass, const void *data)

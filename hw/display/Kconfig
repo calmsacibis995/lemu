@@ -111,13 +111,20 @@ config SM501
 config TCX
     bool
 
+config SUN386I_FB
+    bool
+
 config CG3
     bool
 
 config P9100
     bool
+
+config P9100_PCI
+    bool
     default y if PCI_DEVICES
     depends on PCI
+    select P9100
 
 config CG14
     bool
@@ -227,3 +234,16 @@ config HOSTGL
 
 config SGI_NEWPORT
     bool
+
+config NEWS_LCD
+    bool
+
+config NEWS_POPC
+    bool
+
+config NEWS_DSC32
+    bool
+
+config NEWS_P9100
+    bool
+    select P9100

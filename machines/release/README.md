@@ -2,7 +2,7 @@
 
 <!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
 
-These scripts build QEMU once for all the kits: the thirteen binaries the
+These scripts build QEMU once for all the kits: the fourteen binaries the
 kits use, for macOS, Linux and Windows, each on x86-64 and on ARM64.
 Each machine's own `release/`
 folder then packs its kits from that one build. Without them, each of
@@ -24,8 +24,10 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-mips64el | nt31mips, nt351-jazz, nt351-rm200, nt4-jazz, nt4-rm200, nt4-rm200-smp, nt4srv-rm300-smp4 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | sinixn545 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | indy-irix53, indy-irix65 | `../indy/release/mkrelease.sh` |
+| qemu-system-mips64 | newsos41r-nws3260, newsos421-nws5000x, newsos501-nws3260, newsos502-nws3260, newsos612-nws4000 | `../news/release/mkrelease.sh` |
 | qemu-system-hppa | hpux1020b160l, hpux905-715, hpux907-715, hpux1100b160l, hpux11v1b160l, hpux11v2c3700, hpux11v3a400 | `../hppa/release/mkrelease.sh` |
 | qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx221x86, qnx425x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86, dynixptx413x86 | `../pc/release/pack.sh` |
+| qemu-system-i386 | sunos402-sun386i | `../sun386i/release/mkrelease.sh` |
 | qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol11-ldom | `../sun4v-ldom/release/mkrelease.sh` |
@@ -37,9 +39,11 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | lisaos-1.0-lisa, lisaos-1.2-lisa, lisaos-2.0-lisa2, lisaos-3.1-lisa2, lisaos-3.0-lisa210, lisabasic-2.0-lisa2, lisaworkshop-2.0-lisa210, lisaworkshop-3.0-lisa210, uniplus-1.4-lisa210, xenix-3.0-lisa210, macworksxl-3.0-macxl | `../lisa/release/mkrelease.sh` |
 | qemu-system-m68k | ncrunix301-tower1632, ncrunixv3-tower32 | `../ncr-tower/release/mkrelease.sh` |
 | qemu-system-m68k | unistride21-stride440 | `../stride/release/mkrelease.sh` |
+| qemu-system-m68k | newsos32-pws1560, newsos33-nws1580, newsos41c-nws1250 | `../news/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64 | `../pc/release/pack.sh` |
+| qemu-system-aarch64 | pixp-arm64 | `../virt/release/mkrelease.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew, Rosetta and Docker. The
 Linux and Windows builds run in Docker. The Intel Mac build is
@@ -59,6 +63,9 @@ commit.
   `sh build-windows.sh arm64 ../.. OUT`.
 - A build uses 4 CPUs, so the computer stays usable. For more, set
   `LEMU_BUILD_CPUS`, e.g. `LEMU_BUILD_CPUS=8 sh buildall.sh ../.. OUT`.
+- For the kits of one machine only, name the binaries in `LEMU_BINS`, e.g.
+  `LEMU_BINS=qemu-system-aarch64 sh buildall.sh ../.. OUT`. `stage.sh` then
+  stages only those.
 - Each first runs `get-libaaruformat.sh`, which fetches libaaruformat
   (AaruFormat images) into `subprojects/libaaruformat` at the commit
   `subprojects/libaaruformat.wrap` pins, with its submodules. The Docker
@@ -84,7 +91,8 @@ commit.
   and the RDP server (`-rdp`, see `ui/rdp/README.md`).
   qemu-system-hppa, qemu-system-i386, qemu-system-sparc,
   qemu-system-sparc64, qemu-system-m68k, qemu-system-ia64,
-  qemu-system-x86_64 and qemu-system-arm get the same set.
+  qemu-system-x86_64, qemu-system-arm and qemu-system-aarch64 get the same
+  set. For macOS arm64, qemu-system-aarch64 also has HVF.
 - `build-mac.sh` prints the oldest macOS the binaries run on
   (`needs macOS ... (arm64)`, `needs macOS ... (x86_64)`). The kit
   READMEs must say the same.
@@ -142,7 +150,7 @@ from Rosetta. Check both macOS lists against the macOS baseline.
     sh stage.sh OUT STAGE
 
 `stage.sh` makes `STAGE` new. `STAGE/i386`, `STAGE/ppc`, `STAGE/ppc64`, `STAGE/alpha`,
-`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/ia64`, `STAGE/x86_64` and `STAGE/arm` each hold only their own binary, in the six
+`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/ia64`, `STAGE/x86_64`, `STAGE/arm` and `STAGE/aarch64` each hold only their own binary, in the six
 platform folders. `STAGE/mips` links to the six platform folders of
 `OUT`. Give the pack scripts
 these folders in place of their own build, for example:
@@ -186,6 +194,7 @@ these folders in place of their own build, for example:
     sh ../hppa/release/mkrelease.sh hpux11v1 VMDIR STAGE/hppa hpux11v1b160l-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux11v2 VMDIR STAGE/hppa hpux11v2c3700-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux11v3 VMDIR STAGE/hppa hpux11v3a400-lemu.tar.lz
+    sh ../sun386i/release/mkrelease.sh VMDIR STAGE/i386 sunos402-sun386i-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sunos414 VMDIR STAGE/sparc sunos414-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sol9 VMDIR STAGE/sparc sol9-ss20-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sol251 VMDIR STAGE/sparc sol251-ss20-lemu.tar.lz
@@ -215,6 +224,7 @@ these folders in place of their own build, for example:
     sh ../stride/release/mkrelease.sh VMDIR STAGE/m68k unistride21-stride440-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1120 VMDIR STAGE/ia64 hpux1120i2000-lemu.tar.lz
+    sh ../virt/release/mkrelease.sh pixp VMDIR STAGE/aarch64 pixp-arm64-lemu.tar.lz
 
 - `VMDIR`, `SRCDIR` and `KITDIR` hold the guest files: disk, NVRAM and
   firmware. See each machine's notes.

@@ -250,6 +250,7 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
                                                 'q800-reset-test',
                                                 'q800-absmouse-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MACII') ? ['macii-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_NEWS_68K') ? ['news-68k-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ATARI_TT') ? ['ataritt-seamless-test',
                                                    'ataritt-riebl-test'] : []) + \
   qtests_filter
@@ -264,7 +265,9 @@ qtests_mips = \
 
 qtests_mipsel = qtests_mips
 qtests_mips64 = qtests_mips + \
-  (config_all_devices.has_key('CONFIG_SGI_INDY') ? ['indy-test', 'wd33c93-test'] : [])
+  (config_all_devices.has_key('CONFIG_SGI_INDY') ? ['indy-test', 'wd33c93-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_NEWS_R3K') ? ['news-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_NEWS_R4K') ? ['news-r4k-test'] : [])
 qtests_mips64el = qtests_mips + \
   (pixman.found() ? ['mcp-test'] : [])
 
