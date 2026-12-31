@@ -176,7 +176,7 @@ struct DisasContext {
     uint32_t opcode;
     /* Routine used to access memory */
     bool pr, hv, dr, le_mode;
-    bool data_be;   /* data path is big-endian despite MSR_LE (HFLAGS_DATA_BE) */
+    bool platform_munge;   /* 60x BIU address munging active (HFLAGS_MUNGE) */
     bool lazy_tlb_flush;
     bool need_access_type;
     int mem_idx;
@@ -242,24 +242,21 @@ static inline int ppc_code_endian_dc(const DisasContext *ctx)
     if (!ctx->le_mode) {
         return 0;  /* big endian */
     }
-    /* When HFLAGS_DATA_BE is set (MPC105 platform LE latch active), the
-     * data path is big-endian: stwbrx in the copy loop writes big-endian
-     * format data to RAM.  Instruction fetch must match the data path,
-     * otherwise the fetched instruction words are byte-swapped and
-     * invalid. */
-    if (ctx->data_be) {
-        return 0;  /* data path is BE: fetch BE to match */
+    if (ctx->platform_munge) {
+        /* 60x BIU munging (MPCFPE 3.1.4.4, MPC105UM Appendix B): in
+         * little-endian mode the instruction address is XORed with
+         * 0b100 and the word is read big-endian.  The MPC105 unmunges
+         * ROM fetches, so ROM (>= 0xFF000000) is fetched big-endian
+         * from the original address and looks identical in both modes;
+         * system memory holds the "munged image" that the PC^4 fetch
+         * reads directly, and PCI is unmunged on the bridge side
+         * (hw/pci-host/mpc105.c). */
+        if (ctx->cia >= 0xFF000000) {
+            return 0;  /* ROM: big endian from PC (MPC105 unmunges) */
+        }
+        return 1;  /* munged big-endian fetch from PC^4 */
     }
-    /* On the PowerStack with MPC105:
-     * - ROM (>= 0xFF000000): big-endian fetch.  Exception handlers
-     *   in ROM are stored big-endian and must not be byte-swapped.
-     * - RAM (< 0xFF000000): little-endian fetch when MSR[LE]=1.
-     *   The firmware copies main code to RAM in little-endian
-     *   format (via stwbrx during the copy loop). */
-    if (ctx->cia >= 0xFF000000) {
-        return 0;  /* ROM: big endian */
-    }
-    return 3;  /* RAM: little endian */
+    return 3;  /* little endian fetch from PC (no platform munging) */
 }
 
 /* True when active word size < size of target_long.  */
@@ -2407,19 +2404,86 @@ static TCGv do_ea_calc_ra(DisasContext *ctx, int ra)
 #define BSWAP_MEMOP(op) ((op) | (ctx->default_tcg_memop_mask ^ MO_BSWAP))
 
 /* 60x BIU address munging for little-endian mode (MPC105UM Appendix B,
- * Table B-1): the effective address is XORed with a value that depends
- * on the access size: 1 byte -> 7, 2 bytes -> 6, 4 bytes -> 4, 8 bytes -> 0. */
+ * Table B-1; MPCFPE section 3.1.4.1): the effective address is XORed
+ * with a value that depends on the access size: 1 byte -> 7,
+ * 2 bytes -> 6, 4 bytes -> 4, 8 bytes -> 0.  The BIU also reverses the
+ * byte lanes, which appears here as a flipped memop endianness.  The
+ * munged address and reversed lanes are what the memory system sees;
+ * the MPC105 unmunges PCI and ROM accesses on its side, and system
+ * memory holds the resulting "munged image" directly. */
 #define PPC_MUNGE_XOR(op)                                               \
     (((op) & MO_SIZE) == 0 ? 7 :                                        \
      ((op) & MO_SIZE) == 1 ? 6 :                                        \
      ((op) & MO_SIZE) == 2 ? 4 : 0)
+
+/* Physical memop seen by the memory system: the BIU reverses the byte
+ * lanes in munging mode, flipping the endianness of the access.
+ * Table B-1 only defines munging for 1/2/4/8-byte accesses, so wider
+ * accesses (vector) keep the program-view memop. */
+#define PHYS_MEMOP(ctx, op)                                             \
+    ((ctx)->platform_munge && ((op) & MO_SIZE) <= MO_64                 \
+         ? ((op) ^ MO_BSWAP) : (op))
+
+/* Apply 60x BIU address munging to a data access address when the
+ * platform munging is active (little-endian mode on an MPC105 board).
+ * The MPC105 unmunges ROM (>= 0xFF000000) accesses, so those keep the
+ * original address; system memory holds the munged image directly and
+ * PCI is unmunged on the bridge side (hw/pci-host/mpc105.c). */
+static TCGv gen_munge_addr(DisasContext *ctx, TCGv addr, int op)
+{
+    if (ctx->platform_munge) {
+        TCGv xored = tcg_temp_new();
+        TCGv ma = tcg_temp_new();
+
+        tcg_gen_xori_tl(xored, addr, PPC_MUNGE_XOR(op));
+        /* Unsigned compare: ROM (>= 4G-16M) keeps the original address,
+         * everything below is munged.  TCG_COND_GE would be signed and
+         * 0xFF000000 is negative as int32, which would skip the XOR for
+         * all addresses below 2G. */
+        tcg_gen_movcond_tl(TCG_COND_GEU, ma, addr,
+                           tcg_constant_tl(0xFF000000), addr, xored);
+        return ma;
+    }
+    return addr;
+}
+
+/* Load/store helpers for translator paths that emit the memory access
+ * directly instead of going through the gen_qemu_* wrappers above.
+ * They apply the same BIU munging: address XOR (gen_munge_addr) and
+ * byte-lane flip (PHYS_MEMOP).  @mop is the program-view memop. */
+static void gen_ld_tl_munge(DisasContext *ctx, TCGv val, TCGv addr, MemOp mop)
+{
+    tcg_gen_qemu_ld_tl(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
+                       PHYS_MEMOP(ctx, mop));
+}
+
+static void gen_st_tl_munge(DisasContext *ctx, TCGv val, TCGv addr, MemOp mop)
+{
+    tcg_gen_qemu_st_tl(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
+                       PHYS_MEMOP(ctx, mop));
+}
+
+static void gen_ld_i32_munge(DisasContext *ctx, TCGv_i32 val, TCGv addr,
+                             MemOp mop)
+{
+    tcg_gen_qemu_ld_i32(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
+                        PHYS_MEMOP(ctx, mop));
+}
+
+static void gen_st_i32_munge(DisasContext *ctx, TCGv_i32 val, TCGv addr,
+                             MemOp mop)
+{
+    tcg_gen_qemu_st_i32(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
+                        PHYS_MEMOP(ctx, mop));
+}
 
 #define GEN_QEMU_LOAD_TL(ldop, op)                                      \
 static void glue(gen_qemu_, ldop)(DisasContext *ctx,                    \
                                   TCGv val,                             \
                                   TCGv addr)                            \
 {                                                                       \
-    tcg_gen_qemu_ld_tl(val, addr, ctx->mem_idx, op);                    \
+    TCGv ma = gen_munge_addr(ctx, addr, op);                            \
+    tcg_gen_qemu_ld_tl(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op));      \
 }
 
 GEN_QEMU_LOAD_TL(ld8u,  DEF_MEMOP(MO_UB))
@@ -2436,7 +2500,8 @@ static void glue(gen_qemu_, glue(ldop, _i64))(DisasContext *ctx,    \
                                              TCGv_i64 val,          \
                                              TCGv addr)             \
 {                                                                   \
-    tcg_gen_qemu_ld_i64(val, addr, ctx->mem_idx, op);               \
+    TCGv ma = gen_munge_addr(ctx, addr, op);                        \
+    tcg_gen_qemu_ld_i64(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op)); \
 }
 
 GEN_QEMU_LOAD_64(ld8u,  DEF_MEMOP(MO_UB))
@@ -2454,7 +2519,8 @@ static void glue(gen_qemu_, stop)(DisasContext *ctx,                    \
                                   TCGv val,                             \
                                   TCGv addr)                            \
 {                                                                       \
-    tcg_gen_qemu_st_tl(val, addr, ctx->mem_idx, op);                    \
+    TCGv ma = gen_munge_addr(ctx, addr, op);                            \
+    tcg_gen_qemu_st_tl(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op));      \
 }
 
 #if defined(TARGET_PPC64) || !defined(CONFIG_USER_ONLY)
@@ -2471,7 +2537,8 @@ static void glue(gen_qemu_, glue(stop, _i64))(DisasContext *ctx,  \
                                               TCGv_i64 val,       \
                                               TCGv addr)          \
 {                                                                 \
-    tcg_gen_qemu_st_i64(val, addr, ctx->mem_idx, op);             \
+    TCGv ma = gen_munge_addr(ctx, addr, op);                      \
+    tcg_gen_qemu_st_i64(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op)); \
 }
 
 GEN_QEMU_STORE_64(st8,  DEF_MEMOP(MO_UB))
@@ -3212,8 +3279,8 @@ static void gen_eciwx(DisasContext *ctx)
     gen_set_access_type(ctx, ACCESS_EXT);
     t0 = tcg_temp_new();
     gen_addr_reg_index(ctx, t0);
-    tcg_gen_qemu_ld_tl(cpu_gpr[rD(ctx->opcode)], t0, ctx->mem_idx,
-                       DEF_MEMOP(MO_UL | MO_ALIGN));
+    gen_ld_tl_munge(ctx, cpu_gpr[rD(ctx->opcode)], t0,
+                    DEF_MEMOP(MO_UL | MO_ALIGN));
 }
 
 /* ecowx */
@@ -3224,8 +3291,8 @@ static void gen_ecowx(DisasContext *ctx)
     gen_set_access_type(ctx, ACCESS_EXT);
     t0 = tcg_temp_new();
     gen_addr_reg_index(ctx, t0);
-    tcg_gen_qemu_st_tl(cpu_gpr[rD(ctx->opcode)], t0, ctx->mem_idx,
-                       DEF_MEMOP(MO_UL | MO_ALIGN));
+    gen_st_tl_munge(ctx, cpu_gpr[rD(ctx->opcode)], t0,
+                    DEF_MEMOP(MO_UL | MO_ALIGN));
 }
 
 /* PowerPC 601 POWER bridge instructions */
@@ -4254,13 +4321,16 @@ static bool trans_EXTSWSLI(DisasContext *ctx, arg_XS *a)
 static bool do_load_locked(DisasContext *ctx, arg_X_rc *a, MemOp memop)
 {
     TCGv EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
+    TCGv ma = gen_munge_addr(ctx, EA, memop);
     TCGv gpr = cpu_gpr[a->rt];
 
     gen_set_access_type(ctx, ACCESS_RES);
 
-    tcg_gen_qemu_ld_tl(gpr, EA, ctx->mem_idx, memop | MO_ALIGN);
+    tcg_gen_qemu_ld_tl(gpr, ma, ctx->mem_idx, PHYS_MEMOP(ctx, memop) | MO_ALIGN);
 
-    tcg_gen_mov_tl(cpu_reserve, EA);
+    /* The reservation tracks the munged address so that the matching
+     * store-conditional compares equal (see do_store_cond). */
+    tcg_gen_mov_tl(cpu_reserve, ma);
     tcg_gen_movi_tl(cpu_reserve_length, memop_size(memop));
 
     tcg_gen_mov_tl(cpu_reserve_val, gpr);
@@ -5193,9 +5263,8 @@ static void ppc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->access_type = -1;
     ctx->need_access_type = !mmu_is_64bit(env->mmu_model);
     ctx->le_mode = (hflags >> HFLAGS_LE) & 1;
-    ctx->data_be = (hflags >> HFLAGS_DATA_BE) & 1;
-    ctx->default_tcg_memop_mask =
-        (ctx->le_mode && !ctx->data_be) ? MO_LE : MO_BE;
+    ctx->platform_munge = (hflags >> HFLAGS_MUNGE) & 1;
+    ctx->default_tcg_memop_mask = ctx->le_mode ? MO_LE : MO_BE;
     ctx->flags = env->flags;
 #if defined(TARGET_PPC64)
     ctx->excp_model = env->excp_model;

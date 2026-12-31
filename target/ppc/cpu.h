@@ -868,7 +868,7 @@ enum {
     HFLAGS_DR = 4,   /* MSR_DR */
     HFLAGS_HR = 5,   /* computed from SPR_LPCR[HR] */
     HFLAGS_SPE = 6,  /* from MSR_SPE if cpu has SPE; avoid overlap w/ MSR_VR */
-    HFLAGS_DATA_BE = 7, /* data path is big-endian despite MSR_LE */
+    HFLAGS_MUNGE = 7, /* 60x BIU address munging active (MPC105 LE mode) */
     HFLAGS_TM = 8,   /* computed from MSR_TM */
     HFLAGS_BE = 9,   /* MSR_BE -- from elsewhere on embedded ppc */
     HFLAGS_SE = 10,  /* MSR_SE -- from elsewhere on embedded ppc */
@@ -1439,9 +1439,11 @@ struct CPUArchState {
     bool platform_le;
     bool platform_le_fetch;
     bool platform_le_governs_fetch;
+    /* The platform (MPC105) unmunges PCI/ROM accesses in LE mode, so the
+     * CPU's BIU address munging must be modelled in the translator. */
+    bool platform_munge;
     int fetch_shadow;
     bool fetch_shadow_le;
-    bool fetch_order_old_data_be;
     /* Halt in the idle loop of the OS, see the gen_*_idle() functions */
     bool os_idle;
     int64_t os_idle_since;  /* when the idle loop was entered */

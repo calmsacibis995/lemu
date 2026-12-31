@@ -181,14 +181,14 @@ static uint32_t hreg_compute_hflags_value(CPUPPCState *env)
         }
     } else {
         /* For 6xx CPUs with a platform LE latch (e.g. MPC105):
-         * When the platform IS in LE mode, the bridge byte-swaps data
-         * between the 60x bus and memory, so from the CPU's perspective
-         * the data path is big-endian despite MSR_LE.  Set HFLAGS_DATA_BE
-         * in that case.  When the platform is NOT in LE mode, data follows
-         * MSR_LE directly. */
-        if (env->le_latch_present && env->platform_le) {
-            hflags |= 1 << HFLAGS_DATA_BE;
-        }
+         * Per MPC105UM Appendix B and MPCFPE section 3.1.4, the 60x
+         * processor's internal BIU munges data access addresses in
+         * little-endian mode (XOR low 3 bits by access size).  The
+         * MPC105 uses the munged address for system memory and
+         * unmunges + reverses byte lanes for PCI accesses.  The data
+         * path follows MSR_LE directly; HFLAGS_DATA_BE must NOT be
+         * set because the bridge does not byte-swap the data path
+         * itself -- the processor's BIU munging handles it. */
         if (env->platform_le_governs_fetch) {
             msr_mask &= ~(1 << MSR_LE);
             if (env->platform_le) {
@@ -280,7 +280,17 @@ static uint32_t hreg_compute_hflags_value(CPUPPCState *env)
 
     hflags |= hreg_compute_pmu_hflags_value(env);
 
-    return hflags | (msr & msr_mask);
+    hflags |= msr & msr_mask;
+
+    /* 60x BIU address munging is active when the CPU runs little-endian
+     * on a platform whose bridge unmunges PCI/ROM accesses (MPC105).
+     * The translator munges every access in that case; the bridge
+     * unmunges on its side (keyed on PICR1_LE_MODE). */
+    if (env->platform_munge && (hflags & (1 << HFLAGS_LE))) {
+        hflags |= 1 << HFLAGS_MUNGE;
+    }
+
+    return hflags;
 }
 
 void hreg_compute_hflags(CPUPPCState *env)
@@ -955,13 +965,11 @@ void ppc_set_platform_le(CPUPPCState *env, bool le)
         env->platform_le_fetch != fetch_le ||
         env->platform_le_governs_fetch != governs) {
         bool old_le = env->hflags & (1 << HFLAGS_LE);
-        bool old_data_be = env->hflags & (1 << HFLAGS_DATA_BE);
 
         env->le_latch_present = true;
         env->platform_le = le;
         env->platform_le_fetch = fetch_le;
         env->platform_le_governs_fetch = governs;
-        env->fetch_order_old_data_be = old_data_be;
         hreg_compute_hflags(env);
         ppc_fetch_order_switched(env, old_le);
         /* The platform LE mode changed, which may affect the MPC105
@@ -973,16 +981,12 @@ void ppc_set_platform_le(CPUPPCState *env, bool le)
 }
 
 /* HID0 write on 6xx CPUs (604, 603e, etc.): store the value and update
- * the platform LE latch state.  This recomputes hflags, which may set
- * HFLAGS_DATA_BE (data path stays big-endian despite MSR_LE) when the
- * platform LE mode is not active.  The TB must be flushed so that
- * subsequent load/store instructions use the correct endianness. */
+ * the platform LE latch state.  This recomputes hflags, which may change
+ * HFLAGS_LE/HFLAGS_MUNGE.  The TB must be flushed so that subsequent
+ * load/store instructions use the correct endianness and munging. */
 void HELPER(store_hid0)(CPUPPCState *env, target_ulong val)
 {
-    bool old_data_be = env->hflags & (1 << HFLAGS_DATA_BE);
-
     env->spr[SPR_HID0] = (uint32_t)val;
-    env->fetch_order_old_data_be = old_data_be;
     ppc_set_platform_le(env, env->platform_le);
 }
 
@@ -1017,14 +1021,10 @@ void HELPER(store_hid0_601)(CPUPPCState *env, target_ulong val)
 void ppc_fetch_order_switched(CPUPPCState *env, bool old_le)
 {
     bool new_le = env->hflags & (1 << HFLAGS_LE);
-    bool old_data_be = env->fetch_order_old_data_be;
-    bool new_data_be = env->hflags & (1 << HFLAGS_DATA_BE);
 
-    if ((new_le == old_le && new_data_be == old_data_be) ||
-        env->fetch_shadow > 0) {
+    if (new_le == old_le || env->fetch_shadow > 0) {
         return;
     }
-    env->fetch_order_old_data_be = new_data_be;
     /*
      * The 6xx keeps executing what it prefetched in the old order, up to
      * PPC_FETCH_SHADOW instructions or until a branch, sc, rfi or isync.
