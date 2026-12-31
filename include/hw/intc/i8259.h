@@ -32,6 +32,14 @@ int pic_get_output(I8259PICState *s);
 int pic_read_irq(I8259PICState *s);
 
 /*
+ * Preserve the vector from a CPU acknowledge for the processor's following
+ * INTACK read.  pic_read_intack() consumes that vector once; without a
+ * latched vector it performs an ordinary pic_read_irq() acknowledge.
+ */
+void pic_latch_intack(I8259PICState *s, int intno);
+int pic_read_intack(I8259PICState *s);
+
+/*
  * i8259_end_of_interrupt()
  *
  * End the in-service request that pic_read_irq() returned in @intno, as

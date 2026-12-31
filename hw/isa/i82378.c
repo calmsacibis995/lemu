@@ -191,6 +191,8 @@ static void i82378_ext_int_ack(void *opaque, int irq, int level)
         return;
     }
     intno = pic_read_irq(isa_pic);
+    /* The following processor INTACK read reports this same acknowledge. */
+    pic_latch_intack(isa_pic, intno);
     if (s->ack_eoi) {
         i8259_end_of_interrupt(isa_pic, intno);
     }

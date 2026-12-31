@@ -713,7 +713,8 @@ static const MemoryRegionOps mpc105_bm_ram_ops = {
 
 static uint64_t mpc105_intack_read(void *opaque, hwaddr addr, unsigned size)
 {
-    return pic_read_irq(isa_pic);
+    /* Do not acknowledge a second time after the CPU's external acknowledge. */
+    return pic_read_intack(isa_pic);
 }
 
 static void mpc105_intack_write(void *opaque, hwaddr addr, uint64_t val,

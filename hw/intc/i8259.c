@@ -70,6 +70,10 @@ struct I8259PICState {
 
     int irq_level[ISA_NUM_IRQS];
     uint64_t irq_count[ISA_NUM_IRQS];
+
+    /* Vector from a CPU acknowledge, for the following processor INTACK read. */
+    int latched_intack;
+    bool latched_intack_valid;
 #ifdef DEBUG_IRQ_LATENCY
     int64_t irq_time[ISA_NUM_IRQS];
 #endif
@@ -212,6 +216,8 @@ int pic_read_irq(I8259PICState *s)
     I8259CommonState *scs = I8259_COMMON(&s->i8259[1]);
     int irq, intno;
 
+    /* A new acknowledge supersedes any unconsumed CPU-acknowledge vector. */
+    s->latched_intack_valid = false;
     irq = i8259_get_irq(pcs);
     if (irq >= 0) {
         int irq2;
@@ -258,6 +264,22 @@ int pic_read_irq(I8259PICState *s)
 
     trace_pic_interrupt(irq, intno);
     return intno;
+}
+
+void pic_latch_intack(I8259PICState *s, int intno)
+{
+    s->latched_intack = intno;
+    s->latched_intack_valid = true;
+}
+
+int pic_read_intack(I8259PICState *s)
+{
+    if (s->latched_intack_valid) {
+        s->latched_intack_valid = false;
+        return s->latched_intack;
+    }
+
+    return pic_read_irq(s);
 }
 
 void i8259_end_of_interrupt(I8259PICState *s, int intno)
@@ -583,6 +605,13 @@ static void i8259_pic_init(Object *obj)
     qdev_init_gpio_out(DEVICE(obj), &s->pic_out_irq, 1);
 }
 
+static void i8259_pic_reset(DeviceState *dev)
+{
+    I8259PICState *s = I8259_PIC(dev);
+
+    s->latched_intack_valid = false;
+}
+
 static void i8259_pic_realize(DeviceState *dev, Error **errp)
 {
     I8259PICState *s = I8259_PIC(dev);
@@ -649,6 +678,7 @@ static void i8259_pic_class_init(ObjectClass *klass, const void *data)
     InterruptStatsProviderClass *ic = INTERRUPT_STATS_PROVIDER_CLASS(klass);
 
     dc->realize = i8259_pic_realize;
+    device_class_set_legacy_reset(dc, i8259_pic_reset);
     device_class_set_props(dc, i8259_pic_properties);
     ic->get_statistics = i8259_pic_get_statistics;
     ic->print_info = i8259_pic_print_info;
