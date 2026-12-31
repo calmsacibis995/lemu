@@ -306,13 +306,8 @@ void m48t59_write(M48t59State *NVRAM, uint32_t addr, uint32_t val)
         break;
     case 0x1FF8:
     case 0x07F8:
-        /* control: per the M48T59 datasheet (Table 5) all bits are
-         * writable -- D7 WRITE, D6 READ, D5 calibration sign, D4-D0
-         * calibration.  Store the value verbatim so firmware can set
-         * and clear the WRITE/READ bits to halt and resume clock
-         * updates; forcing bits here leaves the WRITE bit stuck at 1
-         * and makes firmware clock-status polls spin forever. */
-        NVRAM->buffer[addr] = val;
+        /* control */
+       NVRAM->buffer[addr] = (val & ~0xA0) | 0x90;
         break;
     case 0x1FF9:
     case 0x07F9:
