@@ -111,6 +111,7 @@ struct MPC105State {
     MemoryRegion bm_ram;
     MemoryRegion bm_pci_memory;
     AddressSpace bm_as;
+    AddressSpace bm_ram_as;
 
     uint32_t ram_banks;
 };
@@ -623,6 +624,92 @@ static const MemoryRegionOps mpc105_pci_io_high_ops = {
     .valid.unaligned = true,
 };
 
+/*
+ * PCI-master view of system memory (the bm window at 0x80000000).  While
+ * a CPU runs little-endian, RAM holds the BIU-munged image, so the MPC105
+ * must unmunge addresses and reverse the byte lanes for PCI masters
+ * (MPC105UM Appendix B, Figure B-5): a PCI access of N bytes at offset A
+ * sees the same logical data as a CPU little-endian access of N bytes at
+ * 0x80000000 + A, i.e. the big-endian bytes at A ^ xor(N) reversed.
+ * In big-endian mode the window is a plain pass-through. */
+static uint64_t mpc105_bm_ram_read(void *opaque, hwaddr addr, unsigned size)
+{
+    MPC105State *s = opaque;
+    uint8_t buf[8];
+    bool le = mpc105_le_mode(s);
+
+    if (le) {
+        addr ^= mpc105_munge_xor(size);
+    }
+    if (address_space_read(&s->bm_ram_as, addr, MEMTXATTRS_UNSPECIFIED,
+                           buf, size) != MEMTX_OK) {
+        /* Master abort: the bus floats high. */
+        return MAKE_64BIT_MASK(0, size * 8);
+    }
+    switch (size) {
+    case 1:
+        return buf[0];
+    case 2:
+        return le ? lduw_be_p(buf) : lduw_le_p(buf);
+    case 4:
+        return le ? ldl_be_p(buf) : ldl_le_p(buf);
+    case 8:
+        return le ? ldq_be_p(buf) : ldq_le_p(buf);
+    default:
+        g_assert_not_reached();
+    }
+}
+
+static void mpc105_bm_ram_write(void *opaque, hwaddr addr, uint64_t val,
+                                unsigned size)
+{
+    MPC105State *s = opaque;
+    uint8_t buf[8];
+    bool le = mpc105_le_mode(s);
+
+    if (le) {
+        addr ^= mpc105_munge_xor(size);
+    }
+    switch (size) {
+    case 1:
+        buf[0] = val;
+        break;
+    case 2:
+        if (le) {
+            stw_be_p(buf, val);
+        } else {
+            stw_le_p(buf, val);
+        }
+        break;
+    case 4:
+        if (le) {
+            stl_be_p(buf, val);
+        } else {
+            stl_le_p(buf, val);
+        }
+        break;
+    case 8:
+        if (le) {
+            stq_be_p(buf, val);
+        } else {
+            stq_le_p(buf, val);
+        }
+        break;
+    default:
+        g_assert_not_reached();
+    }
+    address_space_write(&s->bm_ram_as, addr, MEMTXATTRS_UNSPECIFIED,
+                        buf, size);
+}
+
+static const MemoryRegionOps mpc105_bm_ram_ops = {
+    .read = mpc105_bm_ram_read,
+    .write = mpc105_bm_ram_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.max_access_size = 8,
+    .valid.unaligned = true,
+};
+
 static uint64_t mpc105_intack_read(void *opaque, hwaddr addr, unsigned size)
 {
     return pic_read_irq(isa_pic);
@@ -699,12 +786,21 @@ static void mpc105_pcihost_realize(DeviceState *d, Error **errp)
     s->isa_io.disable_reentrancy_guard = true;
     memory_region_add_subregion(sysmem, 0x80000000, &s->isa_io);
 
+    /*
+     * These windows forward through the address-space API into PCI device
+     * regions that this device also owns the path back from: a device
+     * callback (e.g. an LSI register write) can run SCRIPTS synchronously,
+     * whose DMA fetches re-enter the bm-system window.  The windows are
+     * stateless forwarders, so mark them re-entrancy safe like raven does.
+     */
     memory_region_init_io(&s->pci_io_high, obj, &mpc105_pci_io_high_ops, s,
                           "mpc105-pci-io", 0x3e800000);
+    s->pci_io_high.disable_reentrancy_guard = true;
     memory_region_add_subregion(sysmem, 0x81000000, &s->pci_io_high);
 
     memory_region_init_io(&s->pci_memory_window, obj, &mpc105_pci_memory_ops,
                           s, "mpc105-pci-memory", 0x3f000000);
+    s->pci_memory_window.disable_reentrancy_guard = true;
     memory_region_add_subregion(sysmem, 0xc0000000, &s->pci_memory_window);
 
     memory_region_init_io(&s->intack, obj, &mpc105_intack_ops, s,
@@ -729,16 +825,19 @@ static void mpc105_pcihost_realize(DeviceState *d, Error **errp)
 
     memory_region_init_io(&h->mmcfg, obj, &mpc105_mmcfg_ops, s,
                           "pci-mmcfg", 0x00800000);
+    h->mmcfg.disable_reentrancy_guard = true;
     memory_region_add_subregion(sysmem, 0x80800000, &h->mmcfg);
 
     /* PCI masters see RAM at 0x80000000 */
     memory_region_init(&s->bm, obj, "bm-mpc105", 4 * GiB);
     memory_region_init_alias(&s->bm_pci_memory, obj, "bm-pci-memory",
                              &s->pci_memory, 0, 0x80000000);
-    memory_region_init_alias(&s->bm_ram, obj, "bm-system", &s->ram_window, 0,
-                             MPC105_RAM_WINDOW);
+    memory_region_init_io(&s->bm_ram, obj, &mpc105_bm_ram_ops, s,
+                          "bm-system", MPC105_RAM_WINDOW);
+    s->bm_ram.disable_reentrancy_guard = true;
     memory_region_add_subregion(&s->bm, 0, &s->bm_pci_memory);
     memory_region_add_subregion(&s->bm, 0x80000000, &s->bm_ram);
+    address_space_init(&s->bm_ram_as, &s->ram_window, "mpc105-bm-ram");
     address_space_init(&s->bm_as, &s->bm, "mpc105-bm");
     pci_setup_iommu(h->bus, &mpc105_iommu_ops, s);
 
