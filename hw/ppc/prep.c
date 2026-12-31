@@ -634,6 +634,7 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
         object_property_set_link(OBJECT(pcihost), "ram", OBJECT(machine->ram),
                                  &error_fatal);
         qdev_prop_set_uint32(dev, "ram-banks", 4);
+        qdev_prop_set_bit(dev, "powerstack-irqs", true);
         object_property_add_child(qdev_get_machine(), "mpc105", OBJECT(dev));
         break;
     default:
@@ -651,6 +652,7 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
         /* The PIB hangs off IDSEL 11 on the PowerStack */
         i82378_dev = DEVICE(pci_new(PCI_DEVFN(11, 0), "i82378"));
         qdev_prop_set_bit(i82378_dev, "ack-eoi", true);
+        qdev_prop_set_bit(i82378_dev, "pirq-routing", true);
     } else {
         i82378_dev = DEVICE(pci_new(PCI_DEVFN(0, 0), "i82378"));
     }
@@ -661,17 +663,20 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
     if (mc_type == PREP_MACHINE_POWERSTACK) {
         /*
          * PPCBug never sends an EOI: the CPU acknowledge line does it.
-         * The MPC105 gives one interrupt line per device 12 to 15.
-         * Table 1-7 routes PCI INT0 and INT1 to IRQ9 (Ethernet and
-         * slots) and PCI INT2 and INT3 to IRQ11 (SCSI and graphics).
+         * The Ultra 60x wires the MPC105 outputs to the PIB's PIRQ
+         * inputs.  The firmware programs those routes through the
+         * i82378 registers at 0x60-0x63 (82378ZB section 3.1.25); in
+         * particular, its 0x0f0f0b09 write routes PIRQ2 (SCSI) to
+         * IRQ15, which is also the PCI interrupt line used by NT.
          */
         qdev_connect_gpio_out_named(DEVICE(cpu), "ext-ack", 0,
                                     qdev_get_gpio_in_named(i82378_dev,
                                                            "ext-ack", 0));
-        sysbus_connect_irq(pcihost, 0, qdev_get_gpio_in(i82378_dev, 11));
-        sysbus_connect_irq(pcihost, 1, qdev_get_gpio_in(i82378_dev, 9));
-        sysbus_connect_irq(pcihost, 2, qdev_get_gpio_in(i82378_dev, 9));
-        sysbus_connect_irq(pcihost, 3, qdev_get_gpio_in(i82378_dev, 11));
+        for (i = 0; i < MPC105_PCI_NUM_IRQS; i++) {
+            sysbus_connect_irq(pcihost, i,
+                               qdev_get_gpio_in_named(i82378_dev,
+                                                      "pirq", i));
+        }
     } else {
         sysbus_connect_irq(pcihost, 0,
                            qdev_get_gpio_in(i82378_dev, PREP_PCI_IRQ));
@@ -823,11 +828,12 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
             qdev_prop_set_uint8(DEVICE(isa_dev), "far", 0x11);
             isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
-            /* NCR53C810 SCSI at device 12, on IRQ 11 */
+            /* NCR53C810 SCSI at device 12.  Its INTA reaches the PIB
+             * through MPC105/PIRQ2, not through the legacy ext_irq
+             * output; the firmware routes PIRQ2 to IRQ15. */
             dev = DEVICE(pci_create_simple(pci_bus, PCI_DEVFN(12, 0),
                                            "lsi53c810"));
             lsi53c8xx_handle_legacy_cmdline(dev);
-            qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(i82378_dev, 11));
 
             /* CL-GD5434 graphics at device 15 */
             if (vga_interface_type != VGA_NONE) {
@@ -1007,6 +1013,10 @@ static void powerstack_machine_init(MachineClass *mc)
         /* PPCBug reads SIST0/SIST1 twice and expects them to stay set
          * until cleared by a write of 1, as on the real 53C810. */
         { "lsi53c810", "sist-w1c", "off" },
+        /* PPCBug loads DSP in single-step mode and uses STD to start and
+         * restart the SCRIPTS processor. */
+        { "lsi53c810", "dsp-ssm-autostart", "off" },
+        { "lsi53c810", "std-resumes", "on" },
     };
 
     mc->desc = "Motorola PowerStack (Ultra 60x)",
@@ -1016,7 +1026,7 @@ static void powerstack_machine_init(MachineClass *mc)
     mc->default_ram_id = "powerstack.ram";
     mc->block_default_type = IF_SCSI;
     mc->default_boot_order = "c";
-    mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("604");
+    mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("603e_v2.2");
     mc->default_display = "cirrus";
     mc->default_nic = "tulip";
     compat_props_add(mc->compat_props, compat, G_N_ELEMENTS(compat));

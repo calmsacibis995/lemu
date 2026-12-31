@@ -242,32 +242,24 @@ static bool ppc_hash32_direct_store(PowerPCCPU *cpu, target_ulong sr,
     return false;
 }
 
-static bool ppc_hash32_hpte_swapped(PowerPCCPU *cpu)
-{
-    return cpu->env.platform_le;
-}
-
+/*
+ * The page-table layout is independent of the processor endian mode
+ * (PowerPC ISA Book I, section 5.3.4.3).  These are physical addresses,
+ * so do not apply the platform's little-endian data munging here.
+ */
 static target_ulong ppc_hash32_load_hpte0(PowerPCCPU *cpu, hwaddr pte_offset)
 {
     target_ulong base = ppc_hash32_hpt_base(cpu);
 
-    if (ppc_hash32_hpte_swapped(cpu)) {
-        return bswap32(ldl_phys(CPU(cpu)->as,
-                                base + pte_offset + HASH_PTE_SIZE_32 / 2));
-    }
-
-    return ldl_phys(CPU(cpu)->as, base + pte_offset);
+    return ldl_be_phys(CPU(cpu)->as, base + pte_offset);
 }
 
 static target_ulong ppc_hash32_load_hpte1(PowerPCCPU *cpu, hwaddr pte_offset)
 {
     target_ulong base = ppc_hash32_hpt_base(cpu);
 
-    if (ppc_hash32_hpte_swapped(cpu)) {
-        return bswap32(ldl_phys(CPU(cpu)->as, base + pte_offset));
-    }
-
-    return ldl_phys(CPU(cpu)->as, base + pte_offset + HASH_PTE_SIZE_32 / 2);
+    return ldl_be_phys(CPU(cpu)->as,
+                       base + pte_offset + HASH_PTE_SIZE_32 / 2);
 }
 
 static hwaddr ppc_hash32_pteg_search(PowerPCCPU *cpu, hwaddr pteg_off,
@@ -305,7 +297,7 @@ static hwaddr ppc_hash32_pteg_search(PowerPCCPU *cpu, hwaddr pteg_off,
 static void ppc_hash32_set_r(PowerPCCPU *cpu, hwaddr pte_offset, uint32_t pte1)
 {
     target_ulong base = ppc_hash32_hpt_base(cpu);
-    hwaddr offset = pte_offset + (ppc_hash32_hpte_swapped(cpu) ? 1 : 6);
+    hwaddr offset = pte_offset + 6;
 
     /* The HW performs a non-atomic byte update */
     stb_phys(CPU(cpu)->as, base + offset, ((pte1 >> 8) & 0xff) | 0x01);
@@ -314,7 +306,7 @@ static void ppc_hash32_set_r(PowerPCCPU *cpu, hwaddr pte_offset, uint32_t pte1)
 static void ppc_hash32_set_c(PowerPCCPU *cpu, hwaddr pte_offset, uint64_t pte1)
 {
     target_ulong base = ppc_hash32_hpt_base(cpu);
-    hwaddr offset = pte_offset + (ppc_hash32_hpte_swapped(cpu) ? 0 : 7);
+    hwaddr offset = pte_offset + 7;
 
     /* The HW performs a non-atomic byte update */
     stb_phys(CPU(cpu)->as, base + offset, (pte1 & 0xff) | 0x80);
@@ -490,6 +482,7 @@ bool ppc_hash32_xlate(PowerPCCPU *cpu, vaddr eaddr, MMUAccessType access_type,
     ppc_hash_pte32_t pte;
     bool key;
     int prot;
+    int i; /* temporary NT investigation */
 
     /* There are no hash32 large pages. */
     *psizep = TARGET_PAGE_BITS;
@@ -513,6 +506,25 @@ bool ppc_hash32_xlate(PowerPCCPU *cpu, vaddr eaddr, MMUAccessType access_type,
         *raddrp = eaddr;
         *protp = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
         return true;
+    }
+
+    if (eaddr == 0xfffff000) { /* temporary NT investigation */
+        qemu_log_mask(CPU_LOG_MMU,
+                      "NTDBG ea=%08x nip=%08x lr=%08x msr=%08x "
+                      "access=%d mmu_idx=%d sr15=%08x sdr1=%08x\n",
+                      (uint32_t)eaddr, (uint32_t)env->nip,
+                      (uint32_t)env->lr, (uint32_t)env->msr,
+                      access_type, mmu_idx, (uint32_t)env->sr[15],
+                      (uint32_t)env->spr[SPR_SDR1]);
+        for (i = 0; i < env->nb_BATs; i++) {
+            qemu_log_mask(CPU_LOG_MMU,
+                          "NTDBG BAT%d DBATu=%08x DBATl=%08x "
+                          "IBATu=%08x IBATl=%08x\n", i,
+                          (uint32_t)env->DBAT[0][i],
+                          (uint32_t)env->DBAT[1][i],
+                          (uint32_t)env->IBAT[0][i],
+                          (uint32_t)env->IBAT[1][i]);
+        }
     }
 
     /* 2. Check Block Address Translation entries (BATs) */

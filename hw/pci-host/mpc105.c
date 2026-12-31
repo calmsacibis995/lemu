@@ -114,6 +114,7 @@ struct MPC105State {
     AddressSpace bm_ram_as;
 
     uint32_t ram_banks;
+    bool powerstack_irqs;
 };
 
 static inline uint32_t mpc105_reg(MPC105State *s, int reg)
@@ -735,6 +736,28 @@ static int mpc105_map_irq(PCIDevice *pci_dev, int irq_num)
            (MPC105_PCI_NUM_IRQS - 1);
 }
 
+/* Motorola Ultra 60x/PowerStack board routing, ULMB60XA figure 2-5 and
+ * table B-40.  The onboard devices use INTA only.  The PIB's PIRQ route
+ * registers, not this function, select the final ISA IRQ. */
+static int mpc105_map_irq_powerstack(PCIDevice *pci_dev, int irq_num)
+{
+    static const uint8_t onboard[] = { 2, 1, 0, 3 };
+    static const uint8_t riser[3][4] = {
+        { 0, 1, 2, 2 }, /* AD16: A, B, C, D */
+        { 1, 2, 2, 0 }, /* AD17: A, B, C, D */
+        { 2, 2, 0, 1 }, /* AD18: A, B, C, D */
+    };
+    int slot = PCI_SLOT(pci_dev->devfn);
+
+    if (slot >= 12 && slot <= 15) {
+        return onboard[slot - 12];
+    }
+    if (slot >= 16 && slot <= 18) {
+        return riser[slot - 16][irq_num & 3];
+    }
+    return mpc105_map_irq(pci_dev, irq_num);
+}
+
 static void mpc105_set_irq(void *opaque, int irq_num, int level)
 {
     MPC105State *s = opaque;
@@ -812,7 +835,9 @@ static void mpc105_pcihost_realize(DeviceState *d, Error **errp)
     }
     qdev_init_gpio_out(d, &s->flash_wr_en, 1);
 
-    h->bus = pci_register_root_bus(d, NULL, mpc105_set_irq, mpc105_map_irq,
+    h->bus = pci_register_root_bus(d, NULL, mpc105_set_irq,
+                                   s->powerstack_irqs ?
+                                   mpc105_map_irq_powerstack : mpc105_map_irq,
                                    s, &s->pci_memory, &s->pci_io, 0,
                                    MPC105_PCI_NUM_IRQS, TYPE_PCI_BUS);
 
@@ -849,6 +874,7 @@ static const Property mpc105_pcihost_properties[] = {
     DEFINE_PROP_LINK("ram", MPC105State, ram, TYPE_MEMORY_REGION,
                      MemoryRegion *),
     DEFINE_PROP_UINT32("ram-banks", MPC105State, ram_banks, 0),
+    DEFINE_PROP_BOOL("powerstack-irqs", MPC105State, powerstack_irqs, false),
 };
 
 static void mpc105_pcihost_class_init(ObjectClass *klass, const void *data)
@@ -992,7 +1018,7 @@ static void mpc105_pci_class_init(ObjectClass *klass, const void *data)
     k->config_write = mpc105_config_write;
     k->vendor_id = PCI_VENDOR_ID_MOTOROLA;
     k->device_id = PCI_DEVICE_ID_MOTOROLA_MPC105;
-    k->revision = 0x00;
+    k->revision = 0x24;     // Use a revision found in a real chip for NT.
     k->class_id = PCI_CLASS_BRIDGE_HOST;
     device_class_set_legacy_reset(dc, mpc105_pci_reset);
     dc->desc = "Motorola MPC105 PCI Bridge/Memory Controller";

@@ -2436,6 +2436,12 @@ static TCGv gen_munge_addr(DisasContext *ctx, TCGv addr, int op)
         TCGv ma = tcg_temp_new();
 
         tcg_gen_xori_tl(xored, addr, PPC_MUNGE_XOR(op));
+        /* A translated high address is not necessarily ROM: NT maps its
+         * exception frames above 0xff000000 onto RAM.  Only real-mode
+         * accesses can use the virtual address to identify the ROM window. */
+        if (ctx->dr) {
+            return xored;
+        }
         /* Unsigned compare: ROM (>= 4G-16M) keeps the original address,
          * everything below is munged.  TCG_COND_GE would be signed and
          * 0xFF000000 is negative as int32, which would skip the XOR for

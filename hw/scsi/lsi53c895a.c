@@ -183,6 +183,7 @@ struct LSIState {
     bool lsi_subsystem_vendor;
     uint8_t pci_revision;
     bool std_resumes;
+    bool dsp_ssm_autostart;
     bool istat_con;
     /* An absent target was selected; report STO when the SCRIPTS resume. */
     bool sto_pending;
@@ -2667,7 +2668,14 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
          * FIXME: if s->waiting != LSI_NOWAIT, this will only execute one
          * instruction.  Is this correct?
          */
+        /*
+         * PPCBug loads DSP in single-step mode and starts the first fetch
+         * with DCNTL.STD.  Starting here as well runs its script one
+         * instruction ahead.  Keep the legacy behavior selectable for
+         * other machines.
+         */
         if ((s->dmode & LSI_DMODE_MAN) == 0
+            && ((s->dcntl & LSI_DCNTL_SSM) == 0 || s->dsp_ssm_autostart)
             && (s->istat1 & LSI_ISTAT1_SRUN) == 0)
             lsi_execute_script(s);
         break;
@@ -3218,6 +3226,11 @@ static const Property lsi_properties[] = {
      * Tru64 UNIX's psiop goes on so; SINIX-N writes STD and wants no start.
      */
     DEFINE_PROP_BOOL("std-resumes", LSIState, std_resumes, false),
+    /*
+     * Writing DSP's high byte also starts SCRIPTS in single-step mode.
+     * PowerStack's firmware starts the first fetch with DCNTL.STD instead.
+     */
+    DEFINE_PROP_BOOL("dsp-ssm-autostart", LSIState, dsp_ssm_autostart, true),
     /*
      * ISTAT.CON says that the chip is connected, as SCNTL1.CON does. After
      * a WAIT RESELECT, Tru64 UNIX's SCRIPTS look there.
