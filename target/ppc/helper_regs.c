@@ -964,6 +964,11 @@ void ppc_set_platform_le(CPUPPCState *env, bool le)
         env->fetch_order_old_data_be = old_data_be;
         hreg_compute_hflags(env);
         ppc_fetch_order_switched(env, old_le);
+        /* The platform LE mode changed, which may affect the MPC105
+         * address translation (PICR1_LE_MODE, XIO_MODE).  Flush TBs
+         * so that they are re-translated with the correct memory map. */
+        queue_tb_flush(env_cpu(env));
+        cpu_interrupt_exittb(env_cpu(env));
     }
 }
 

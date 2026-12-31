@@ -30,6 +30,7 @@
 #include "hw/intc/i8259.h"
 #include "hw/core/irq.h"
 #include "hw/core/cpu.h"
+#include "exec/tb-flush.h"
 #include "target/ppc/cpu.h"
 #include "qom/object.h"
 #include "trace.h"
@@ -221,6 +222,16 @@ static void mpc105_update_ram(MPC105State *s)
         }
     }
     memory_region_transaction_commit();
+
+    /* The RAM bank configuration changed the memory map.  Flush TBs
+     * so that they are re-translated with the correct host address
+     * mapping (db->host_addr[0]). */
+    {
+        CPUState *cs;
+        CPU_FOREACH(cs) {
+            queue_tb_flush(cs);
+        }
+    }
 }
 
 static void mpc105_update_picr1(MPC105State *s)
