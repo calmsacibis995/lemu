@@ -167,8 +167,17 @@ void ppc_translate_init(void)
 }
 
 /* internal defines */
+typedef struct PPCDisasInsn {
+    target_ulong pc;
+    uint32_t words[2];
+    uint8_t len;
+} PPCDisasInsn;
+
 struct DisasContext {
     DisasContextBase base;
+    PPCDisasInsn *log_insns;
+    int log_insns_count;
+    int log_insns_capacity;
     bool fetch_shadow;
     bool os_idle;
     bool idle_yield;
@@ -257,6 +266,19 @@ static inline int ppc_code_endian_dc(const DisasContext *ctx)
         return 1;  /* munged big-endian fetch from PC^4 */
     }
     return 3;  /* little endian fetch from PC (no platform munging) */
+}
+
+/* Fetch one canonical opcode word.  Every word of an instruction,
+ * including the second word of a prefixed instruction, uses the same
+ * address-munging and endian mode. */
+static uint32_t ppc_code_ldl(DisasContext *ctx, CPUPPCState *env,
+                             target_ulong pc, int code_mode)
+{
+    if (code_mode == 1) {
+        return translator_ldl_end(env, &ctx->base, pc ^ 4, MO_BE);
+    }
+    return translator_ldl_end(env, &ctx->base, pc,
+                              code_mode == 3 ? MO_LE : MO_BE);
 }
 
 /* True when active word size < size of target_long.  */
@@ -5258,6 +5280,14 @@ static void ppc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     uint32_t hflags = ctx->base.tb->flags;
 
     ctx->fetch_shadow = false;
+    ctx->log_insns = NULL;
+    ctx->log_insns_count = 0;
+    ctx->log_insns_capacity = 0;
+    if (qemu_loglevel_mask(CPU_LOG_TB_IN_ASM) &&
+        qemu_log_in_addr_range(dcbase->pc_first)) {
+        ctx->log_insns_capacity = dcbase->max_insns;
+        ctx->log_insns = g_new(PPCDisasInsn, ctx->log_insns_capacity);
+    }
 
     ctx->spr_cb = env->spr_cb;
     ctx->pr = (hflags >> HFLAGS_PR) & 1;
@@ -5617,6 +5647,8 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     CPUPPCState *env = cpu_env(cs);
     target_ulong pc;
     uint32_t insn;
+    uint32_t insn2 = 0;
+    uint8_t insn_len = 4;
     bool ok;
 
     LOG_DISAS("----------------\n");
@@ -5626,13 +5658,7 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     ctx->cia = pc = ctx->base.pc_next;
     int code_mode = ppc_code_endian_dc(ctx);
     MemOp mo_endian = (code_mode == 3) ? MO_LE : MO_BE;
-    if (code_mode == 1) {
-        /* Address-munged big-endian: fetch from PC ^ 4 */
-        insn = translator_ldl_end(env, dcbase, pc ^ 4, MO_BE);
-    } else {
-        /* No address munging: fetch from PC */
-        insn = translator_ldl_end(env, dcbase, pc, mo_endian);
-    }
+    insn = ppc_code_ldl(ctx, env, pc, code_mode);
     ctx->base.pc_next = pc += 4;
 
     if (env->fetch_shadow > 0) {
@@ -5662,7 +5688,8 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
         gen_exception_err(ctx, POWERPC_EXCP_ALIGN, POWERPC_EXCP_ALIGN_INSN);
         ok = true;
     } else {
-        uint32_t insn2 = translator_ldl_end(env, dcbase, pc, mo_endian);
+        insn2 = ppc_code_ldl(ctx, env, pc, code_mode);
+        insn_len = 8;
         ctx->base.pc_next = pc += 4;
         ok = decode_insn64(ctx, deposit64(insn2, 32, 32, insn));
     }
@@ -5683,6 +5710,17 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     /* End the TB when crossing a page boundary. */
     if (ctx->base.is_jmp == DISAS_NEXT && !(pc & ~TARGET_PAGE_MASK)) {
         ctx->base.is_jmp = DISAS_TOO_MANY;
+    }
+
+    if (ctx->log_insns) {
+        PPCDisasInsn *entry;
+
+        assert(ctx->log_insns_count < ctx->log_insns_capacity);
+        entry = &ctx->log_insns[ctx->log_insns_count++];
+        entry->pc = ctx->cia;
+        entry->words[0] = insn;
+        entry->words[1] = insn2;
+        entry->len = insn_len;
     }
 }
 
@@ -5763,12 +5801,44 @@ static void ppc_tr_tb_stop(DisasContextBase *dcbase, CPUState *cs)
     }
 }
 
+static bool ppc_tr_disas_log(const DisasContextBase *dcbase,
+                             CPUState *cs, FILE *logfile)
+{
+    const DisasContext *ctx = container_of(dcbase, DisasContext, base);
+    int i;
+
+    if (!ctx->log_insns || ctx->log_insns_count == 0) {
+        return false;
+    }
+
+    fprintf(logfile, "IN: %s\n", lookup_symbol(dcbase->pc_first));
+    for (i = 0; i < ctx->log_insns_count; i++) {
+        const PPCDisasInsn *entry = &ctx->log_insns[i];
+        DisasContextBase fake = {
+            .pc_first = entry->pc,
+            .fake_insn = true,
+            .record_len = entry->len,
+        };
+
+        /* The translator has already converted the fetch to a canonical
+         * opcode word.  Present that word as big-endian bytes so Capstone
+         * does not apply the current data endianness a second time. */
+        stl_be_p(fake.record, entry->words[0]);
+        if (entry->len == 8) {
+            stl_be_p(fake.record + 4, entry->words[1]);
+        }
+        target_disas_with_endian(logfile, cs, &fake, BFD_ENDIAN_BIG);
+    }
+    return true;
+}
+
 static const TranslatorOps ppc_tr_ops = {
     .init_disas_context = ppc_tr_init_disas_context,
     .tb_start           = ppc_tr_tb_start,
     .insn_start         = ppc_tr_insn_start,
     .translate_insn     = ppc_tr_translate_insn,
     .tb_stop            = ppc_tr_tb_stop,
+    .disas_log          = ppc_tr_disas_log,
 };
 
 void ppc_translate_code(CPUState *cs, TranslationBlock *tb,
@@ -5778,4 +5848,5 @@ void ppc_translate_code(CPUState *cs, TranslationBlock *tb,
 
     translator_loop(cs, tb, max_insns, pc, host_pc, &ppc_tr_ops, &ctx.base,
                     TCG_TYPE_VA);
+    g_free(ctx.log_insns);
 }

@@ -7619,6 +7619,15 @@ static void ppc_disas_set_info(const CPUState *cs, disassemble_info *info)
 #ifdef TARGET_PPC64
     info->cap_mode = CS_MODE_64;
 #endif
+    /* Capstone still misses a few valid PPC opcodes (for example fcmpo).
+     * Use the legacy decoder only for those skipdata words, and keep its
+     * dialect limited to the target word size. */
+#ifdef TARGET_PPC64
+    info->disassembler_options = (char *)"64";
+#else
+    info->disassembler_options = (char *)"32";
+#endif
+    info->print_insn_fallback = print_insn_ppc_fallback;
 }
 
 #ifndef CONFIG_USER_ONLY
