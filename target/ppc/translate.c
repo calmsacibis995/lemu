@@ -176,6 +176,7 @@ struct DisasContext {
     uint32_t opcode;
     /* Routine used to access memory */
     bool pr, hv, dr, le_mode;
+    bool data_be;   /* data path is big-endian despite MSR_LE (HFLAGS_DATA_BE) */
     bool lazy_tlb_flush;
     bool need_access_type;
     int mem_idx;
@@ -240,6 +241,14 @@ static inline int ppc_code_endian_dc(const DisasContext *ctx)
 {
     if (!ctx->le_mode) {
         return 0;  /* big endian */
+    }
+    /* When HFLAGS_DATA_BE is set (MPC105 platform LE latch active), the
+     * data path is big-endian: stwbrx in the copy loop writes big-endian
+     * format data to RAM.  Instruction fetch must match the data path,
+     * otherwise the fetched instruction words are byte-swapped and
+     * invalid. */
+    if (ctx->data_be) {
+        return 0;  /* data path is BE: fetch BE to match */
     }
     /* On the PowerStack with MPC105:
      * - ROM (>= 0xFF000000): big-endian fetch.  Exception handlers
@@ -5184,8 +5193,9 @@ static void ppc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->access_type = -1;
     ctx->need_access_type = !mmu_is_64bit(env->mmu_model);
     ctx->le_mode = (hflags >> HFLAGS_LE) & 1;
+    ctx->data_be = (hflags >> HFLAGS_DATA_BE) & 1;
     ctx->default_tcg_memop_mask =
-        (ctx->le_mode && !((hflags >> HFLAGS_DATA_BE) & 1)) ? MO_LE : MO_BE;
+        (ctx->le_mode && !ctx->data_be) ? MO_LE : MO_BE;
     ctx->flags = env->flags;
 #if defined(TARGET_PPC64)
     ctx->excp_model = env->excp_model;
