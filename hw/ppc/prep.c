@@ -1004,6 +1004,9 @@ static void powerstack_machine_init(MachineClass *mc)
         { TYPE_ISA_FDC, "mode-command", "on" },
         /* The POSTLOOP-select input is pulled high on the PowerStack. */
         { "i8042", "inport-reply", "0xa0" },
+        /* PPCBug reads SIST0/SIST1 twice and expects them to stay set
+         * until cleared by a write of 1, as on the real 53C810. */
+        { "lsi53c810", "sist-w1c", "off" },
     };
 
     mc->desc = "Motorola PowerStack (Ultra 60x)",
