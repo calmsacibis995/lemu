@@ -495,7 +495,7 @@ static void kbd_write_command(void *opaque, hwaddr addr,
         kbd_safe_update_irq(s);
         break;
     case KBD_CCMD_READ_INPORT:
-        kbd_queue(s, 0x80, 0);
+        kbd_queue(s, s->inport_reply, 0);
         break;
     case KBD_CCMD_TEST_INPUTS:
         /*
@@ -917,6 +917,7 @@ static const Property i8042_mmio_properties[] = {
                       KBD_MODE_KBD_INT | KBD_MODE_MOUSE_INT),
     DEFINE_PROP_BOOL("selftest-reset", MMIOKBDState, kbd.selftest_reset,
                      false),
+    DEFINE_PROP_UINT8("inport-reply", MMIOKBDState, kbd.inport_reply, 0x80),
     DEFINE_PROP_UINT32("size", MMIOKBDState, size, -1),
 };
 
@@ -1135,6 +1136,7 @@ static const Property i8042_properties[] = {
     DEFINE_PROP_BOOL("ibf-read", ISAKBDState, kbd.ibf_read, false),
     DEFINE_PROP_UINT8("test-inputs-reply", ISAKBDState,
                      kbd.test_inputs_reply, 0),
+    DEFINE_PROP_UINT8("inport-reply", ISAKBDState, kbd.inport_reply, 0x80),
     DEFINE_PROP_UINT32("kbd-reply-us", ISAKBDState, kbd.reply_us, 0),
     DEFINE_PROP_UINT8("reset-mode", ISAKBDState, kbd.reset_mode,
                       KBD_MODE_KBD_INT | KBD_MODE_MOUSE_INT),

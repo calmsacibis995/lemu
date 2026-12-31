@@ -38,6 +38,8 @@ typedef struct KBDState {
     uint8_t reset_mode;
     /* the byte command 0xE0 (read test inputs) replies with */
     uint8_t test_inputs_reply;
+    /* the byte command 0xC0 (read input port) replies with */
+    uint8_t inport_reply;
     int64_t ibf_until;
     /* the keyboard's reply to a byte the host wrote waits this long (us) */
     uint32_t reply_us;

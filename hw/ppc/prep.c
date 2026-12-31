@@ -1002,6 +1002,8 @@ static void powerstack_machine_init(MachineClass *mc)
         { "isa-i8259-pic", "level-irqs", "0x0a00" },
         /* The PowerStack PC87303 FDC has the National mode command 0x01 */
         { TYPE_ISA_FDC, "mode-command", "on" },
+        /* The POSTLOOP-select input is pulled high on the PowerStack. */
+        { "i8042", "inport-reply", "0xa0" },
     };
 
     mc->desc = "Motorola PowerStack (Ultra 60x)",
