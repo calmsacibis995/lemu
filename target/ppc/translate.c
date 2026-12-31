@@ -238,12 +238,19 @@ static inline bool is_ppe(const DisasContext *ctx)
  */
 static inline int ppc_code_endian_dc(const DisasContext *ctx)
 {
-    /* Instruction fetches are always big-endian on the 604.
-     * MSR[LE] affects data accesses only.  The ARC firmware keeps
-     * big-endian code in ROM (exception handlers) and copies
-     * big-endian code to RAM; the MPC105 clears A31 for addresses
-     * >= 0x80000000, mapping them to system memory. */
-    return 0;  /* big endian */
+    if (!ctx->le_mode) {
+        return 0;  /* big endian */
+    }
+    /* On the PowerStack with MPC105:
+     * - ROM (>= 0xFF000000): big-endian fetch.  Exception handlers
+     *   in ROM are stored big-endian and must not be byte-swapped.
+     * - RAM (< 0xFF000000): little-endian fetch when MSR[LE]=1.
+     *   The firmware copies main code to RAM in little-endian
+     *   format (via stwbrx during the copy loop). */
+    if (ctx->cia >= 0xFF000000) {
+        return 0;  /* ROM: big endian */
+    }
+    return 3;  /* RAM: little endian */
 }
 
 /* True when active word size < size of target_long.  */
