@@ -39,6 +39,7 @@
 #define ST_SPINUP    0x20    /* type I; record type in type II */
 #define ST_WPROT     0x40
 #define ST_MOTOR     0x80
+#define ST_NOT_READY 0x80    /* the same bit in a WD2797 */
 
 enum {
     OP_NONE,
@@ -155,6 +156,7 @@ static void wd1772_geometry(WD1772Drive *d)
         uint16_t secsize;
     } formats[] = {
         { 819200,  80, 2,  5, 0, 1024 },   /* ADFS D and E */
+        { 819200,  80, 2, 10, 1,  512 },   /* with sector-size=512 */
         { 1638400, 80, 2, 10, 0, 1024 },   /* ADFS F */
         { 655360,  80, 2, 16, 0,  256 },   /* ADFS L */
         { 327680,  80, 1, 16, 0,  256 },   /* ADFS M */
@@ -177,7 +179,9 @@ static void wd1772_geometry(WD1772Drive *d)
     }
     size = blk_getlength(d->blk);
     for (int i = 0; i < ARRAY_SIZE(formats); i++) {
-        if (formats[i].size == size) {
+        if (formats[i].size == size &&
+            (!d->ctrl->sector_size ||
+             formats[i].secsize == d->ctrl->sector_size)) {
             d->tracks = formats[i].tracks;
             d->heads = formats[i].heads;
             d->sectors = formats[i].sectors;
@@ -446,6 +450,9 @@ static void wd1772_command(WD1772State *s, uint8_t cmd)
         return;
     }
 
+    if (s->wd2797) {
+        s->side = cmd >> 1 & 1;
+    }
     switch (cmd >> 4) {
     case 0x8: case 0x9:                 /* read sector */
         s->op = OP_READ;
@@ -532,6 +539,12 @@ uint8_t wd1772_read(WD1772State *s, unsigned reg)
                     (now / SCALE_MS) % 200 < 4) {
                     st |= ST_INDEX;
                 }
+            }
+        }
+        if (s->wd2797) {
+            st &= ~ST_NOT_READY;
+            if (!s->motor || !wd1772_media(d)) {
+                st |= ST_NOT_READY;
             }
         }
         return st;
@@ -715,6 +728,13 @@ static const VMStateDescription vmstate_wd1772 = {
 };
 
 static const Property wd1772_properties[] = {
+    /*
+     * A WD2797: it selects the side with a bit of the command and has a
+     * ready input from the drive in place of the motor control.
+     */
+    DEFINE_PROP_BOOL("wd2797", WD1772State, wd2797, false),
+    /* 0 takes the first format that has the size of the image */
+    DEFINE_PROP_UINT16("sector-size", WD1772State, sector_size, 0),
     DEFINE_PROP_DRIVE("drive0", WD1772State, drives[0].blk),
     DEFINE_PROP_DRIVE("drive1", WD1772State, drives[1].blk),
     DEFINE_PROP_DRIVE("drive2", WD1772State, drives[2].blk),

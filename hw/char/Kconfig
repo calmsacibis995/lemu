@@ -122,3 +122,9 @@ config SCN2681
 
 config UPD7201
     bool
+
+config MC6850
+    bool
+
+config SCN2661
+    bool
