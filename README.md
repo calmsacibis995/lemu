@@ -136,6 +136,7 @@ a kit of one, add its link.
 | AmigaOS | Pegasos II (PowerPC G4) | [4.1 Final Edition Update 1](machines/pegasos2/aos41feu1/run.sh) |
 | Arthur | Acorn Archimedes 420 (ARM2) | [1.20](machines/acorn/ar120a420/run.sh) |
 | BeOS | BeBox (2 PowerPC 603e) | [1.1d7](machines/bebox/1.1d7/run.sh), [1.1d7.1](machines/bebox/1.1d7.1/run.sh), [DR8](machines/bebox/dr8/run.sh), [Preview Release](machines/bebox/pr/run.sh), [Preview Release 2](machines/bebox/pr2/run.sh), [R3](machines/bebox/r3/run.sh), [R4](machines/bebox/r4/run.sh), [R4.5](machines/bebox/r45/run.sh), [R5](machines/bebox/r5/run.sh) |
+| DG/UX | Data General AViiON 4600 (88100) | [R4.11MU03](machines/aviion/dgux411/run.sh) |
 | HP-UX | HP C3700 (64-bit PA-RISC) | [11i v1](machines/hppa/hpux64/run.sh) |
 | Lisa Office System | Apple Lisa (68000) | [1.0](machines/lisa/los10/run.sh), [1.2](machines/lisa/los12/run.sh) |
 | Lisa Office System | Apple Lisa 2 (68000) | [2.0](machines/lisa/los20/run.sh), [3.0](machines/lisa/los30/run.sh), [3.1](machines/lisa/los31/run.sh) |

@@ -279,6 +279,12 @@ url = "https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-ultimate-lemu.tar.
 
 [[kit]]
 system = "DG/UX"
+version = "R4.11MU03"
+machine = "Data General AViiON 4600 (88100)"
+run = "aviion/dgux411"
+
+[[kit]]
+system = "DG/UX"
 version = "R4.20"
 machine = "PC (Pentium)"
 run = "pc/dgux"
