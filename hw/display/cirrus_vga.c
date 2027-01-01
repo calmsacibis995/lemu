@@ -1476,12 +1476,16 @@ static void cirrus_vga_write_sr(CirrusVGAState * s, uint32_t val)
                s->vga.sr_index, val);
 #endif
         break;
-    case 0x15:                  // Memory size (read-only)
-        /* SR15 reports the DRAM size detected at power-on.  On real
-         * hardware it is read-only; the VGA BIOS writes here as if it
-         * were a scratch register, which corrupts the memory size the
-         * guest driver reads (it then places the hardware cursor
-         * pattern at the wrong VRAM offset).  Ignore writes. */
+    case 0x15:                  // Memory size
+        if (s->report_actual_vram) {
+            /* SR15 reports the DRAM size detected at power-on.  On real
+             * hardware it is read-only; the VGA BIOS writes here as if it
+             * were a scratch register, which corrupts the memory size the
+             * guest driver reads (it then places the hardware cursor
+             * pattern at the wrong VRAM offset).  Ignore writes. */
+            break;
+        }
+        s->vga.sr[s->vga.sr_index] = val;
         break;
     case 0x12:                  // Graphics Cursor Attribute
         s->vga.sr[0x12] = val;
@@ -3005,12 +3009,17 @@ static void cirrus_reset(void *opaque)
     } else {
         s->vga.sr[0x1F] = 0x22;         // MemClock
         s->vga.sr[0x17] = s->bustype;
-        /* Report the actual VRAM size so the guest driver computes
-         * the hardware cursor pattern address from the same base
-         * that real_vram_size uses. */
-        if (s->vga.vram_size >= 4 * MiB) {
-            s->vga.sr[0x0F] = CIRRUS_MEMSIZE_2M | CIRRUS_MEMSIZEEXT_DOUBLE;
-            s->vga.sr[0x15] = 0x04; /* memory size, 3=2MB, 4=4MB */
+        if (s->report_actual_vram) {
+            /* Report the actual VRAM size so the guest driver computes
+             * the hardware cursor pattern address from the same base
+             * that real_vram_size uses. */
+            if (s->vga.vram_size >= 4 * MiB) {
+                s->vga.sr[0x0F] = CIRRUS_MEMSIZE_2M | CIRRUS_MEMSIZEEXT_DOUBLE;
+                s->vga.sr[0x15] = 0x04; /* memory size, 3=2MB, 4=4MB */
+            } else {
+                s->vga.sr[0x0F] = CIRRUS_MEMSIZE_2M;
+                s->vga.sr[0x15] = 0x03; /* memory size, 3=2MB, 4=4MB */
+            }
         } else {
             s->vga.sr[0x0F] = CIRRUS_MEMSIZE_2M;
             s->vga.sr[0x15] = 0x03; /* memory size, 3=2MB, 4=4MB */
@@ -3169,11 +3178,16 @@ void cirrus_init_common(CirrusVGAState *s, Object *owner,
                           "cirrus-mmio", CIRRUS_PNPMMIO_SIZE);
     memory_region_set_flush_coalesced(&s->cirrus_mmio_io);
 
-    /* Use the actual configured VRAM size, not a hardcoded per-chip value.
-     * The GD5434 was added for the RM200 (2 MB) but is also used on the
-     * PowerStack with 4 MB; the address mask and cursor pattern location
-     * must match what the guest sees in SR15/SR0F. */
-    s->real_vram_size = s->vga.vram_size;
+    /* On the PowerStack (report_actual_vram), use the actual configured
+     * VRAM size so the address mask and cursor pattern location match
+     * what the guest sees in SR15/SR0F.  Other machines keep the
+     * hardcoded per-chip value. */
+    if (s->report_actual_vram) {
+        s->real_vram_size = s->vga.vram_size;
+    } else {
+        s->real_vram_size =
+            (s->device_id == CIRRUS_ID_CLGD5446) ? 4 * MiB : 2 * MiB;
+    }
 
     /* XXX: s->vga.vram_size must be a power of two */
     s->cirrus_addr_mask = s->real_vram_size - 1;
@@ -3280,6 +3294,8 @@ static const Property pci_vga_cirrus_properties[] = {
                      cirrus_vga.colorexpand_packed, false),
     DEFINE_PROP_BOOL("gd5434-pitch32", struct PCICirrusVGAState,
                      cirrus_vga.gd5434_pitch32, false),
+    DEFINE_PROP_BOOL("report-actual-vram", struct PCICirrusVGAState,
+                     cirrus_vga.report_actual_vram, false),
 };
 
 static void cirrus_vga_class_init(ObjectClass *klass, const void *data)

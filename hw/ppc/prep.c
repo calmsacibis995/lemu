@@ -845,7 +845,7 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
             if (vga_interface_type != VGA_NONE) {
                 PCIDevice *vga = pci_new(PCI_DEVFN(15, 0),
                                          "cirrus-vga-gd5434");
-
+                qdev_prop_set_bit(DEVICE(vga), "report-actual-vram", true);
                 pci_realize_and_unref(vga, pci_bus, &error_fatal);
             }
 
