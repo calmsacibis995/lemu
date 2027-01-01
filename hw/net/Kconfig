@@ -34,6 +34,10 @@ config PCNET_VL
     depends on ISA_BUS
     select PCNET_COMMON
 
+config ILACC
+    bool
+    select PCNET_COMMON
+
 config NEWS_LANCE
     bool
     select PCNET_COMMON
