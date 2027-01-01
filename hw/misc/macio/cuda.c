@@ -203,9 +203,21 @@ static void cuda_send_packet_to_host(CUDAState *s,
 static void cuda_adb_poll(void *opaque)
 {
     CUDAState *s = opaque;
+    MOS6522CUDAState *mcs = &s->mos6522_cuda;
+    MOS6522State *ms = MOS6522(mcs);
     ADBBusState *adb_bus = &s->adb_bus;
     uint8_t obuf[ADB_MAX_OUT_LEN + 2];
     int olen;
+
+    /* Never replace a packet while the host reads it: try the next time. */
+    if (!(ms->b & TIP)) {
+        return;
+    }
+    /* The host did not take the last packet yet: keep it and ask again. */
+    if (s->data_in_index == 0 && s->data_in_size > 0) {
+        cuda_delay_set_sr_int(s);
+        return;
+    }
 
     olen = adb_poll(adb_bus, obuf + 2, adb_bus->autopoll_mask);
     if (olen > 0) {
