@@ -1112,12 +1112,25 @@ static bool is_idle_loop(DisasContext *dc, uint32_t dest)
            !(dc->regs_read & dc->regs_written);
 }
 
-/* Maybe the idle loop of DG/UX, which has a counter: the helper looks */
+/* Maybe one of the idle loops of DG/UX: the helper compares all of it */
 static bool is_dgux_idle_loop(DisasContext *dc, uint32_t dest)
 {
-    return dc->idle_detect && dc->insn == M88K_DGUX_IDLE_BRANCH &&
-           dc->slot == SLOT_NONE && is_super(dc) &&
-           dest == (uint32_t)dc->base.pc_next - 24;
+    uint32_t size = (uint32_t)dc->base.pc_next - dest;
+
+    if (!dc->idle_detect || !is_super(dc)) {
+        return false;
+    }
+    switch (dc->insn) {
+    case M88K_DGUX_IDLE_BB1_24:
+        return dc->slot == SLOT_NONE && size == 24;
+    case M88K_DGUX_IDLE_BB1_16:
+        return dc->slot == SLOT_NONE && size == 16;
+    case M88K_DGUX_IDLE_SLOT:
+        /* After the delay slot, pc_next is the end of the loop */
+        return dc->slot == SLOT_COND && size == 44;
+    default:
+        return false;
+    }
 }
 
 static void gen_goto(DisasContext *dc, int n, uint32_t dest)

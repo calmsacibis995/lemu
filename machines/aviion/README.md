@@ -82,8 +82,6 @@ tests also says that they passed:
 - The Ethernet is `dgen0`. Addresses are in `/etc/hosts` and
   `/etc/tcpip.params`.
 - Stop: `init 0`, wait for `SCM>`, then quit LEMU. Restart: `init 6`.
-- LEMU knows the idle loop of its kernel and sleeps in it.
-  `-global mc88100-m88k-cpu.idle-detect=off` turns that off.
 - A kernel that was made on the 4600 has no graphics. For the 530, put the
   lines `kbd()` and `grfx()` into the system file in `/var/Build` and build
   the kernel again. It also boots on the 4600.
@@ -91,6 +89,11 @@ tests also says that they passed:
   `X11.man` from the CD-ROM of 5.4R3.10 with `admpackage -o load`, and then
   `admpackage -o setup`. If that was on the 4600, xdm has no screen: copy
   `Xservers.proto` to `Xservers` in `/var/X11/xdm`.
+
+## Idle
+
+LEMU knows the idle loops of the DG/UX kernels above and sleeps in them.
+`-global mc88100-m88k-cpu.idle-detect=off` turns that off.
 
 ## Graphics
 
