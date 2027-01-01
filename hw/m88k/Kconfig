@@ -4,11 +4,13 @@ config AVIION
     bool
     default y
     depends on M88K
+    select FRAMEBUFFER
     select ILACC
     select M48T59
     select MC88200
     select NCR700_SCSI
     select NMC93XX_EEPROM
+    select PS2
     select SCN2681
 
 config LUNA88K
