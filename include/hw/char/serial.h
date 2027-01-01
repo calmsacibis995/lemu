@@ -51,6 +51,7 @@ struct SerialState {
     bool loopback_msr;    /* loopback changes set the MSR delta bits */
     bool thre_defer;      /* raise THRE after a THR write a moment later */
     bool thre_kick;       /* turning on IER.THRI raises THRE at once */
+    bool irq_pulse;       /* the line drops between two interrupts */
     bool pace;            /* send and receive at the programmed speed */
     bool fifo;            /* off: a 16450, without FIFOs and FCR */
     QEMUBH *thre_bh;

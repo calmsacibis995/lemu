@@ -121,8 +121,16 @@ static inline void recv_fifo_put(SerialState *s, uint8_t chr)
     }
 }
 
+/*
+ * irq-pulse: with more than one interrupt pending, the first INS8250 drops
+ * its interrupt line for a moment after each one that the guest serves. The
+ * 16450 and later parts hold the line up until all are served. Co-Idris
+ * (1985) serves one interrupt a call and counts on the next edge at the PC's
+ * edge-triggered 8259: with a line that stays up, the port stops for good.
+ */
 static void serial_update_irq(SerialState *s)
 {
+    uint8_t old_iir = s->iir & 0x0f;
     uint8_t tmp_iir = UART_IIR_NO_INT;
 
     if ((s->ier & UART_IER_RLSI) && (s->lsr & UART_LSR_INT_ANY)) {
@@ -145,6 +153,10 @@ static void serial_update_irq(SerialState *s)
     s->iir = tmp_iir | (s->iir & 0xF0);
 
     if (tmp_iir != UART_IIR_NO_INT) {
+        /* the causes have higher numbers the more urgent they are */
+        if (s->irq_pulse && old_iir != UART_IIR_NO_INT && tmp_iir < old_iir) {
+            qemu_irq_lower(s->irq);
+        }
         qemu_irq_raise(s->irq);
     } else {
         qemu_irq_lower(s->irq);
@@ -1086,6 +1098,7 @@ static const Property serial_properties[] = {
     DEFINE_PROP_BOOL("loopback-msr", SerialState, loopback_msr, false),
     DEFINE_PROP_BOOL("thre-defer", SerialState, thre_defer, false),
     DEFINE_PROP_BOOL("thre-kick", SerialState, thre_kick, true),
+    DEFINE_PROP_BOOL("irq-pulse", SerialState, irq_pulse, false),
     DEFINE_PROP_BOOL("pace", SerialState, pace, false),
     DEFINE_PROP_BOOL("fifo", SerialState, fifo, true),
 };
