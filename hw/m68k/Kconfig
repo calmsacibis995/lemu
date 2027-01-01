@@ -48,6 +48,24 @@ config NCR_TOWER32
     select SCSI
     select WD33C93
 
+config OB68K1A
+    bool
+    default y
+    depends on M68K
+    select MC6840
+    select MC6850
+    select MC68230
+    select SMS5001
+
+config PD68
+    bool
+    default y
+    depends on M68K
+    select MC68230
+    select SCN2661
+    select WD1002SHD
+    select WD1772
+
 config LISA
     bool
     default y
