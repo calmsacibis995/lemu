@@ -629,6 +629,12 @@ url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minix200x86-lemu.tar.lz"
 
 [[kit]]
 system = "Minix"
+version = "2.0.0 SMP"
+machine = "PC (2 Pentiums)"
+url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minix200smpx86-lemu.tar.lz"
+
+[[kit]]
+system = "Minix"
 version = "2.0.2"
 machine = "PC (486)"
 url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minix202x86-lemu.tar.lz"

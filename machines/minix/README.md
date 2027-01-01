@@ -18,6 +18,7 @@ MacMinix 1.5 is in [../q800](../q800).
 | 1.5 | 486 AT (`-M isapc`), two hard disks, boot floppy | It has no boot loader for a hard disk. `at_winchester` waits for ever for a drive 1 that is not there, so there are two disks. `isa-fdc.no-wrap-seek=on` and `isa-serial.thre-kick=off` as above. |
 | 1.7.0 | 486, WD8003E | It has no NE2000 driver. |
 | 1.7.1 to 2.0.4 | 486, NE2000 (ISA) | |
+| 2.0.0 SMP | 2 Pentiums (`-smp 2,sockets=2`), 32 MB, NE2000 (ISA) | |
 | 3.1.0, 3.1.1 | Pentium III, NE2000 (ISA), `-icount shift=3` | They time the IDE disk with short loops. A fast host is too fast for them. |
 | 3.1.2 to 3.2.1 | Pentium III, NE2000 (PCI), Cirrus GD5446 | X.org hangs in the video BIOS of the standard VGA. |
 | 3.3.0 | Pentium III, NE2000 (PCI) | |
@@ -39,6 +40,14 @@ The disk is an installation from the 720 KB floppies with their own
 the second disk `/dev/hd7` is `/user`. boot.img is the original boot floppy
 (number 02) with the root device 0x0103 (`/dev/hd1`) at 0x27526, and the name
 `/dev/hd1` for `/dev/ram` at 0x275f4.
+
+## The disk of MINIX 2.0.0 SMP
+
+MINIX 2.0.0 with Minix SMP 1.0 (Jesus M. Alvarez Llorente, University of
+Extremadura, 2002). His kernel lost disk interrupts and hung when both CPUs
+were busy. The disk has a repaired kernel, with its source and the list of
+changes in /usr/src/kernel/CHANGES.SMP. The reboot needs LEMU 1b281ae217 (A20
+in port 92).
 
 ## The disk of Minix-vmd
 

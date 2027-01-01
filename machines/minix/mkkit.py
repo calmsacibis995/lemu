@@ -185,6 +185,28 @@ old('175', '1.7.5', 1996, 'MINIX 1.7.5 (1996), the last one before 2.0', FIX +
     SRV, True)
 old('200', '2.0.0', 1997, 'MINIX 2.0.0 (1996), the MINIX of the second '
     'edition of the book', FIX + SRV, True)
+args, card = pc(NE, cpu='pentium', mem=32, extra=['-smp 2,sockets=2'])
+guest('200smp', 'minix200smpx86-lemu', '2.0.0 SMP', args, card, cpu='Pentium',
+      roms='bios-256k.bin vgabios-stdvga.bin',
+      head='MINIX 2.0.0 with Minix SMP 1.0, for computers with more than one '
+           'processor',
+      where='a PC with two Pentiums: 32 MB, VGA, a 128 MB IDE disk and an '
+            'NE2000',
+      login=OLD.format(pw=PW),
+      use=OLDUSE + [
+          'F1 shows the processes and the processor (CPU) of each. F6 turns '
+          'CPU 0 off, F5 turns it on; F8 and F7 do that for CPU 1.',
+          'To see the difference, run two long programs at the same time: each '
+          'one gets a processor.'],
+      port=24220, net=FIX + SRV,
+      notes=['Minix SMP 1.0 is by Jesus M. Alvarez Llorente, University of '
+             'Extremadura, 2002. The original package and his thesis are in '
+             'ibmpc/2.0.0-smp on the server that has this kit.',
+             'His kernel lost interrupts of the disk and then hung when both '
+             'processors were busy. This disk has a repaired kernel. '
+             '/usr/src/kernel/CHANGES.SMP has the list of the changes, and '
+             'the source is next to it.'],
+      stop=HALT.format(cmd='shutdown -h now'))
 old('202', '2.0.2', 1998, 'MINIX 2.0.2 (1998)', FIX + SRV, True)
 old('203', '2.0.3', 2001, 'MINIX 2.0.3 (2001)', DYN + SRV +
     ' urlget gets files from web servers.', True)
