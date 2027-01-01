@@ -156,10 +156,6 @@ static int ne2000_buffer_full(NE2000State *s)
 {
     int avail, index, boundary;
 
-    if (s->stop <= s->start) {
-        return 1;
-    }
-
     index = s->curpag << 8;
     boundary = s->boundary << 8;
     if (index < boundary)
@@ -187,8 +183,17 @@ ssize_t ne2000_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
     printf("NE2000: received len=%zu\n", size);
 #endif
 
-    if (s->cmd & E8390_STOP || ne2000_buffer_full(s))
+    if (s->cmd & E8390_STOP || s->stop <= s->start) {
         return -1;
+    }
+    /*
+     * Let the frame wait in the net queue until the guest moves BNRY. If it
+     * were dropped, a TCP peer would back off for many seconds: the ring of
+     * an 8-bit card holds only four full frames.
+     */
+    if (ne2000_buffer_full(s)) {
+        return 0;
+    }
 
     /* XXX: check this */
     if (s->rxcr & 0x10) {
@@ -334,9 +339,7 @@ void ne2000_ioport_write(void *opaque, uint32_t addr, uint32_t val)
                 (s->dp8390_rx && val << 8 == NE2000_PMEM_END)) {
                 s->boundary = val;
                 /* The guest took frames out of the ring: there is room again */
-                if (s->dp8390_rx) {
-                    qemu_flush_queued_packets(qemu_get_queue(s->nic));
-                }
+                qemu_flush_queued_packets(qemu_get_queue(s->nic));
             }
             break;
         case EN0_IMR:

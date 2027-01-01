@@ -80,10 +80,22 @@ static void ne2k_send(int fd, size_t size)
                     sizeof(len) + size);
 }
 
+static void ne2k_wait_curr(QPCIDevice *dev, QPCIBar bar, uint8_t old,
+                           uint8_t new)
+{
+    int i;
+
+    for (i = 0; i < 500 && ne2k_curr(dev, bar) == old; i++) {
+        g_usleep(10 * 1000);
+    }
+    g_assert_cmphex(ne2k_curr(dev, bar), ==, new);
+}
+
 /*
  * A frame that would fill the ring up to the boundary page must not get in:
  * with the current page equal to the boundary, the ring looks empty and the
- * next frame overwrites the ones that the guest has not read.
+ * next frame overwrites the ones that the guest has not read. It waits until
+ * the guest moves the boundary.
  */
 static void test_ring_full(void *obj, void *data, QGuestAllocator *alloc)
 {
@@ -106,10 +118,7 @@ static void test_ring_full(void *obj, void *data, QGuestAllocator *alloc)
 
     /* 3 of the 9 free pages */
     ne2k_send(sv[0], 600);
-    for (i = 0; i < 500 && ne2k_curr(dev, bar) == RING_START + 1; i++) {
-        g_usleep(10 * 1000);
-    }
-    g_assert_cmphex(ne2k_curr(dev, bar), ==, RING_START + 4);
+    ne2k_wait_curr(dev, bar, RING_START + 1, RING_START + 4);
 
     /* the other 6, then one that would overwrite the first */
     ne2k_send(sv[0], 1514);
@@ -119,13 +128,12 @@ static void test_ring_full(void *obj, void *data, QGuestAllocator *alloc)
         g_assert_cmphex(ne2k_curr(dev, bar), ==, RING_START + 4);
     }
 
-    /* the guest reads the first frame: now there is room */
+    /* the guest reads the first frame: room for the second, not the third */
     qpci_io_writeb(dev, bar, NE_BNRY, RING_START + 3);
-    ne2k_send(sv[0], 600);
-    for (i = 0; i < 500 && ne2k_curr(dev, bar) == RING_START + 4; i++) {
-        g_usleep(10 * 1000);
-    }
-    g_assert_cmphex(ne2k_curr(dev, bar), ==, RING_START + 7);
+    ne2k_wait_curr(dev, bar, RING_START + 4, RING_START);
+    /* and the second */
+    qpci_io_writeb(dev, bar, NE_BNRY, RING_STOP - 1);
+    ne2k_wait_curr(dev, bar, RING_START, RING_START + 3);
 }
 
 static void ne2k_sockets_clear(void *sv)
