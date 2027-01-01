@@ -724,6 +724,7 @@ static const VMStateDescription vmstate_i8259_pic = {
     .name = "i8259-pic",
     .version_id = 1,
     .minimum_version_id = 1,
+    .needed = i8259_pic_latched_intack_needed,
     .fields = (const VMStateField[]) {
         VMSTATE_END_OF_LIST()
     },
