@@ -66,5 +66,7 @@ luna68k_gpu_irq(int level) "level %d"
 luna68k_gpu_request(int n, uint32_t val) "request %d <- 0x%08x"
 luna68k_gpu_host_irq(uint32_t vector) "0x%08x"
 luna68k_gpu_command(uint32_t data) "0x%08x"
+luna68k_gpu_planes_read(uint64_t addr, unsigned size, uint32_t val) "0x%05"PRIx64" size %u = 0x%08x"
+luna68k_gpu_planes_write(uint64_t addr, unsigned size, uint64_t val) "0x%05"PRIx64" size %u <- 0x%08"PRIx64
 luna68k_gpu_read(uint64_t addr, unsigned size, uint32_t val) "reg 0x%03"PRIx64" size %u = 0x%08x"
 luna68k_gpu_write(uint64_t addr, unsigned size, uint64_t val) "reg 0x%03"PRIx64" size %u <- 0x%08"PRIx64

@@ -47,6 +47,7 @@
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/isa/isa.h"
+#include "hw/misc/unimp.h"
 #include "hw/m68k/luna68k.h"
 #include "hw/rtc/mc146818rtc.h"
 #include "hw/timer/am9513.h"
@@ -741,6 +742,13 @@ static void luna68k_init(MachineState *machine)
     sysbus_mmio_map(sbd, 0, 0xe0000000);
     sysbus_mmio_map(sbd, 1, 0xe1e00000);
     sysbus_mmio_map(sbd, 2, 0xe1f00000);
+    sysbus_mmio_map(sbd, 3, 0xe1000000);
+    /*
+     * The window system MMW draws its pointer some lines above the planes
+     * when it is at the top of the screen, and must get no bus error.
+     */
+    create_unimplemented_device("luna68k-gpu.above-planes", 0xe0800000,
+                                8 * MiB);
     qdev_connect_gpio_out_named(dev, "host-irq", 0, s->irq[LIRQ_VIDEO]);
     s->gpu_nvram = luna68k_gpu_nvram(LUNA68K_GPU(dev));
 

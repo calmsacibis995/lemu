@@ -49,6 +49,11 @@ to the login.
   server. Archaic and Micropolis Legacy have a way around it.
 - `uwm` takes every click in a window, and the program gets none. The `.uwmrc` of the
   kit gives `uwm` only the clicks with Ctrl.
+- UniOS has an older window system too, GMW of Kyoto University (1989): `gmw`, or
+  `mmw` with Japanese menus, on the console. The right mouse button opens
+  the menu; draw the new window with the left one. Demos are in `/usr/demo/gmw`:
+  start them from a window there, for example `cd /usr/demo/gmw`, then `./clock &`.
+  The GKS demo `/usr/demo/gks/3d` opens a window and then hangs.
 - Without `>& /dev/null`, the next shutdown hangs, and then the kernel panics
   ("iinactive"). That is a bug of UniOS: X11 sets the console to "append", so
   the login shell keeps `/dev/console` locked while it waits for a command.
@@ -77,7 +82,7 @@ to the login.
 - The serial ports and the GPIB of the Ethernet board, the floppy controller
   and the printer port.
 - The drawing pipeline of the graphics board, but for the clearing of a box.
-  The console and the X server of UniOS do not need more.
+  The console and the window systems of UniOS do not need more.
 - A SCSI command that runs during `savevm`. The guest does it again.
 
 ## Notes
