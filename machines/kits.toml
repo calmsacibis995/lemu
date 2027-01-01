@@ -1,0 +1,1303 @@
+# The LEMU kits. machines/kits.go makes the tables in README.md from this file.
+#
+# To add a kit, copy a block, change it, and open a pull request:
+#
+#   [[kit]]
+#   system = "AIX"  # the operating system
+#   version = "4.1.5"  # the text of the link
+#   machine = "IBM 40P"  # write it the same way as its other kits
+#   run = "40p/aix41"  # optional: its folder in machines/, with run.sh
+#   url = "https://..."  # the download: one file, no login
+#   by = "your name"  # needed if the file is not on osarchive
+#
+# - If the system is already here with no url, add the url line to its block.
+# - Keep the versions of one system and machine together, oldest first. The
+#   README keeps that order.
+# - A kit is one portable folder: LEMU, the disk, the firmware, run.sh and
+#   run.cmd. See machines/release/README.md.
+# - No private kits. pc/vms923 is not here: its licences are for one person.
+
+[[kit]]
+system = "A/UX"
+version = "0.7"
+machine = "Apple Macintosh IIx (68030)"
+run = "macii/aux07"
+url = "https://osarchive.dmtr.ru/os/a-ux/Virtual/qemu/aux07macii-lemu.tar.lz"
+
+[[kit]]
+system = "A/UX"
+version = "1.1"
+machine = "Apple Macintosh IIx (68030)"
+run = "macii/aux11"
+url = "https://osarchive.dmtr.ru/os/a-ux/Virtual/qemu/aux11macii-lemu.tar.lz"
+
+[[kit]]
+system = "A/UX"
+version = "2.0"
+machine = "Apple Macintosh IIx (68030)"
+run = "macii/aux20"
+url = "https://osarchive.dmtr.ru/os/a-ux/Virtual/qemu/aux20macii-lemu.tar.lz"
+
+[[kit]]
+system = "A/UX"
+version = "3.1.1"
+machine = "Apple Quadra 800 (68040)"
+run = "q800/aux311"
+url = "https://osarchive.dmtr.ru/os/a-ux/Virtual/qemu/aux311q800-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "PS/2 1.3"
+machine = "PC (486)"
+run = "pc/aix13"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix13ps2-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "PS/2 1.3, TCF cluster of 2"
+machine = "PC (486)"
+run = "pc/aix13tcf"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix13ps2-tcf-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "3.2.5"
+machine = "IBM RS/6000 7006-41T (PowerPC 601)"
+run = "7006/aix325"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix325rs6000-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "4.1.5"
+machine = "IBM RS/6000 40P (PowerPC)"
+run = "40p/aix41"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix415rs6k-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "4.3.3"
+machine = "IBM RS/6000 40P (PowerPC)"
+run = "40p/aix43"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix433rs6k-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "5.1"
+machine = "IBM RS/6000 40P (PowerPC)"
+run = "40p/aix51"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix51rs6k-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "5.1"
+machine = "HP i2000 (Itanium)"
+run = "ia64/aix51"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix51i2000-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "5.3"
+machine = "IBM pSeries (POWER7 to POWER9)"
+run = "pseries/aix53"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix53pseries-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "6.1"
+machine = "IBM pSeries (POWER7 to POWER9)"
+run = "pseries/aix61"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix61pseries-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "7.1"
+machine = "IBM pSeries (POWER7 to POWER9)"
+run = "pseries/aix71"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix71pseries-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "7.2"
+machine = "IBM pSeries (POWER7 to POWER9)"
+run = "pseries/aix72"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix72pseries-lemu.tar.lz"
+
+[[kit]]
+system = "AIX"
+version = "7.3"
+machine = "IBM pSeries (POWER7 to POWER9)"
+run = "pseries/aix73"
+url = "https://osarchive.dmtr.ru/os/aix/Virtual/aix73pseries-lemu.tar.lz"
+
+[[kit]]
+system = "AmigaOS"
+version = "4.0"
+machine = "AmigaOne (PowerPC G4)"
+run = "amigaone/aos40"
+
+[[kit]]
+system = "AmigaOS"
+version = "4.1"
+machine = "ACube Sam440ep (PowerPC 440EP)"
+run = "sam440ep/aos41"
+
+[[kit]]
+system = "AmigaOS"
+version = "4.1 Final Edition Update 1"
+machine = "Pegasos II (PowerPC G4)"
+run = "pegasos2/aos41feu1"
+
+[[kit]]
+system = "Arthur"
+version = "1.20"
+machine = "Acorn Archimedes 420 (ARM2)"
+run = "acorn/ar120a420"
+
+[[kit]]
+system = "Atari System V"
+version = "1.1-06"
+machine = "Atari TT030 (68030)"
+run = "ataritt/asv"
+url = "https://osarchive.dmtr.ru/os/asv/virt/ataritt-asv1106-ultimate-lemu.tar.lz"
+
+[[kit]]
+system = "Atari System V"
+version = "1.1-06, Crazy Dots II"
+machine = "Atari TT030 (68030)"
+run = "ataritt/asvcd"
+url = "https://osarchive.dmtr.ru/os/asv/virt/ataritt-asv1106-crazydots-lemu.tar.lz"
+
+[[kit]]
+system = "Atari TOS"
+version = "3.06"
+machine = "Atari TT030 (68030)"
+run = "ataritt/tos"
+url = "https://osarchive.dmtr.ru/os/tos/virt/ataritt-tos306-ultimate-lemu.tar.lz"
+
+[[kit]]
+system = "BeOS"
+version = "1.1d7"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/1.1d7"
+
+[[kit]]
+system = "BeOS"
+version = "1.1d7.1"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/1.1d7.1"
+
+[[kit]]
+system = "BeOS"
+version = "DR8"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/dr8"
+
+[[kit]]
+system = "BeOS"
+version = "Preview Release"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/pr"
+
+[[kit]]
+system = "BeOS"
+version = "Preview Release 2"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/pr2"
+
+[[kit]]
+system = "BeOS"
+version = "R3"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/r3"
+
+[[kit]]
+system = "BeOS"
+version = "R4"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/r4"
+
+[[kit]]
+system = "BeOS"
+version = "R4.5"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/r45"
+
+[[kit]]
+system = "BeOS"
+version = "R5"
+machine = "BeBox (2 PowerPC 603e)"
+run = "bebox/r5"
+
+[[kit]]
+system = "DEC OSF/1"
+version = "2.0"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/osf20"
+url = "https://osarchive.dmtr.ru/os/decunix/Virtual/osf20axp-lemu.tar.lz"
+
+[[kit]]
+system = "DEC OSF/1"
+version = "3.0"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/osf30"
+url = "https://osarchive.dmtr.ru/os/decunix/Virtual/osf30axp-lemu.tar.lz"
+
+[[kit]]
+system = "DEC OSF/1"
+version = "3.2B"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/osf32b"
+url = "https://osarchive.dmtr.ru/os/decunix/Virtual/osf32baxp-lemu.tar.lz"
+
+[[kit]]
+system = "Dell UNIX"
+version = "2.2"
+machine = "PC (Pentium)"
+run = "pc/dellunix"
+url = "https://osarchive.dmtr.ru/os/dellunix/virt/dellunix22-lemu.tar.lz"
+
+[[kit]]
+system = "Dell UNIX"
+version = "2.2.1"
+machine = "PC (Pentium)"
+run = "pc/dellunix221"
+url = "https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-vanilla-lemu.tar.lz"
+
+[[kit]]
+system = "Dell UNIX"
+version = "2.2.1 with apps"
+machine = "PC (Pentium)"
+run = "pc/dellunix221apps"
+url = "https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-apps-lemu.tar.lz"
+
+[[kit]]
+system = "Dell UNIX"
+version = "2.2.1 Ultimate"
+machine = "PC (Atom N270)"
+run = "pc/dellunix221ultimate"
+url = "https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-ultimate-lemu.tar.lz"
+
+[[kit]]
+system = "DG/UX"
+version = "R4.20"
+machine = "PC (Pentium)"
+run = "pc/dgux"
+url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux420x86-lemu.tar.lz"
+
+[[kit]]
+system = "Digital UNIX"
+version = "3.2C"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/osf32c"
+url = "https://osarchive.dmtr.ru/os/decunix/Virtual/osf32caxp-lemu.tar.lz"
+
+[[kit]]
+system = "Digital UNIX"
+version = "3.2G"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/osf32g"
+url = "https://osarchive.dmtr.ru/os/decunix/Virtual/osf32gaxp-lemu.tar.lz"
+
+[[kit]]
+system = "Digital UNIX"
+version = "4.0G"
+machine = "AlphaServer ES40 (Alpha)"
+run = "es40/decunix40"
+url = "https://osarchive.dmtr.ru/os/decunix/Virtual/decunix40es40-lemu.tar.lz"
+
+[[kit]]
+system = "DYNIX/ptx"
+version = "4.1.3"
+machine = "Sequent Symmetry (4 i486)"
+run = "sequent/ptx413"
+url = "https://osarchive.dmtr.ru/os/dynix/dynixptx413x86-lemu.tar.lz"
+
+[[kit]]
+system = "FreeMiNT"
+version = "1.19"
+machine = "Atari TT030 (68030)"
+run = "ataritt/mint"
+url = "https://osarchive.dmtr.ru/os/mint/Virtual/ataritt-freemint119-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "7.0"
+machine = "HP 9000/370 (68030)"
+run = "hp300/hpux70"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux70-hp9k370-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "7.0, installed from tapes"
+machine = "HP 9000/370 (68030)"
+run = "hp300/hpux70tape"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux70tape-hp9k370-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "9.10"
+machine = "HP 9000/370 (68030)"
+run = "hp300/hpux910"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux910-hp9k370-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "9.05"
+machine = "HP 9000/715 (PA-RISC)"
+run = "hppa/hpux905"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux905-715-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "9.07"
+machine = "HP 9000/715 (PA-RISC)"
+run = "hppa/hpux907"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux907-715-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "9.07 with OpenView NNM"
+machine = "HP 9000/715 (PA-RISC)"
+run = "hppa/hpux907nnm"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux907-715-nnm-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "10.20"
+machine = "HP B160L (4 PA-RISC)"
+run = "hppa/hpux1020"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux1020b160l-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "10.20 with OpenView NNM"
+machine = "HP B160L (4 PA-RISC)"
+run = "hppa/hpux1020nnm"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux1020b160l-nnm-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "11.00"
+machine = "HP B160L (4 PA-RISC)"
+run = "hppa/hpux1100"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux1100b160l-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "11i v1"
+machine = "HP B160L (4 PA-RISC)"
+run = "hppa/hpux11v1"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux11v1b160l-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "11i v1"
+machine = "HP C3700 (64-bit PA-RISC)"
+run = "hppa/hpux64"
+
+[[kit]]
+system = "HP-UX"
+version = "11i v2"
+machine = "HP C3700 (64-bit PA-RISC)"
+run = "hppa/hpux11v2"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux11v2c3700-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "11i v3"
+machine = "HP A400 (64-bit PA-RISC)"
+run = "hppa/hpux11v3"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux11v3a400-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "11i v1.5 (11.20)"
+machine = "HP i2000 (Itanium)"
+run = "ia64/hpux1120"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux1120i2000-lemu.tar.lz"
+
+[[kit]]
+system = "HP-UX"
+version = "11i v3"
+machine = "HP Integrity rx2660 (Itanium 2)"
+run = "ia64/hpux1131"
+url = "https://osarchive.dmtr.ru/os/hpux/Qemu/hpux11v3rx2660-lemu.tar.lz"
+
+[[kit]]
+system = "ICL DRS/NX"
+version = "V7L7"
+machine = "PC (Pentium)"
+run = "pc/icldrsnx"
+url = "https://osarchive.dmtr.ru/os/unixware/virt/icldrsnx77x86-lemu.tar.lz"
+
+[[kit]]
+system = "INTERACTIVE 386/ix"
+version = "2.0"
+machine = "PC AT (486)"
+run = "pc/ix20"
+url = "https://osarchive.dmtr.ru/os/interactiveunix/2.x/386ix20x86-lemu.tar.lz"
+
+[[kit]]
+system = "INTERACTIVE UNIX"
+version = "2.2"
+machine = "PC AT (486)"
+run = "pc/isc22"
+url = "https://osarchive.dmtr.ru/os/interactiveunix/2.x/isc22x86-lemu.tar.lz"
+
+[[kit]]
+system = "INTERACTIVE UNIX"
+version = "3.0"
+machine = "PC AT (486)"
+run = "pc/isc30"
+url = "https://osarchive.dmtr.ru/os/interactiveunix/3.x/isc30x86-lemu.tar.lz"
+
+[[kit]]
+system = "INTERACTIVE UNIX"
+version = "4.0"
+machine = "PC AT (486)"
+run = "pc/isc40"
+url = "https://osarchive.dmtr.ru/os/interactiveunix/4.x/isc40x86-lemu.tar.lz"
+
+[[kit]]
+system = "INTERACTIVE UNIX"
+version = "4.1"
+machine = "PC AT (486)"
+run = "pc/isc41"
+url = "https://osarchive.dmtr.ru/os/interactiveunix/4.x/isc41x86-lemu.tar.lz"
+
+[[kit]]
+system = "IRIX"
+version = "5.3"
+machine = "SGI Indy (MIPS)"
+run = "indy/irix53"
+url = "https://osarchive.dmtr.ru/os/irix/Virtual/indy-irix53-lemu.tar.lz"
+
+[[kit]]
+system = "IRIX"
+version = "6.5.22"
+machine = "SGI Indy (MIPS)"
+run = "indy/irix65"
+url = "https://osarchive.dmtr.ru/os/irix/Virtual/indy-irix65-lemu.tar.lz"
+
+[[kit]]
+system = "Lisa Office System"
+version = "1.0"
+machine = "Apple Lisa (68000)"
+run = "lisa/los10"
+
+[[kit]]
+system = "Lisa Office System"
+version = "1.2"
+machine = "Apple Lisa (68000)"
+run = "lisa/los12"
+
+[[kit]]
+system = "Lisa Office System"
+version = "2.0"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/los20"
+
+[[kit]]
+system = "Lisa Office System"
+version = "3.0"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/los30"
+
+[[kit]]
+system = "Lisa Office System"
+version = "3.1"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/los31"
+
+[[kit]]
+system = "Lisa Workshop"
+version = "2.0 with BASIC-Plus"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/basic20"
+
+[[kit]]
+system = "Lisa Workshop"
+version = "2.0"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/lpw20"
+
+[[kit]]
+system = "Lisa Workshop"
+version = "3.0"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/lpw30"
+
+[[kit]]
+system = "Mac OS"
+version = "7.5.3"
+machine = "Apple Quadra 800 (68040)"
+run = "q800/macos753"
+url = "https://osarchive.dmtr.ru/os/macos/qemu/macos753q800-lemu.tar.lz"
+
+[[kit]]
+system = "MachTen"
+version = "2.3"
+machine = "Apple Quadra 800 (68040)"
+run = "q800/machten23"
+url = "https://osarchive.dmtr.ru/os/machten/Virtual/machten23q800-lemu.tar.lz"
+
+[[kit]]
+system = "MachTen"
+version = "4.1.4"
+machine = "Apple Power Mac G4"
+run = "mac99/machten414"
+url = "https://osarchive.dmtr.ru/os/machten/Virtual/machten414mac99-lemu.tar.lz"
+
+[[kit]]
+system = "MacMinix"
+version = "1.5"
+machine = "Apple Quadra 800 (68040)"
+run = "q800/macminix"
+url = "https://osarchive.dmtr.ru/os/minix/mac/macminix15q800-lemu.tar.lz"
+
+[[kit]]
+system = "MacWorks XL"
+version = "3.0"
+machine = "Apple Macintosh XL (68000)"
+run = "lisa/macxl"
+
+[[kit]]
+system = "MorphOS"
+version = "3.21"
+machine = "Pegasos II (PowerPC G4)"
+run = "pegasos2/morphos"
+
+[[kit]]
+system = "NCR UNIX"
+version = "3.01"
+machine = "NCR Tower 1632 (68010)"
+run = "ncr-tower/ncrunix301"
+url = "https://osarchive.dmtr.ru/os/mpras/ncrunix301-tower1632-lemu.tar.lz"
+
+[[kit]]
+system = "NCR UNIX"
+version = "System V.3"
+machine = "NCR Tower 32/200 (68020)"
+run = "ncr-tower32/ncrunixv3"
+url = "https://osarchive.dmtr.ru/os/mpras/ncrunixv3-tower32-lemu.tar.lz"
+
+[[kit]]
+system = "NCR UNIX"
+version = "MP-RAS 3.02.05"
+machine = "PC (Pentium III)"
+run = "pc/mpras"
+url = "https://osarchive.dmtr.ru/os/mpras/mpras30205x86-lemu.tar.lz"
+
+[[kit]]
+system = "NetBSD"
+version = "1.6.2"
+machine = "Atari TT030 (68030)"
+run = "ataritt/netbsd162"
+url = "https://osarchive.dmtr.ru/os/netbsd/virt/ataritt-netbsd162-lemu.tar.lz"
+
+[[kit]]
+system = "NetBSD"
+version = "6.1.4"
+machine = "Atari TT030 (68030)"
+run = "ataritt/netbsd614"
+url = "https://osarchive.dmtr.ru/os/netbsd/virt/ataritt-netbsd614-lemu.tar.lz"
+
+[[kit]]
+system = "NetBSD"
+version = "3.1"
+machine = "OMRON LUNA-88K (88100)"
+run = "luna88k/netbsd31"
+url = "https://osarchive.dmtr.ru/os/netbsd/virt/luna88k-netbsd31-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "3.2"
+machine = "Sony NEWS (68030)"
+run = "news/newsos32"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos32-pws1560-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "3.3"
+machine = "Sony NEWS (68030)"
+run = "news/newsos33"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos33-nws1580-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "4.1C"
+machine = "Sony NEWS (68030)"
+run = "news/newsos41c"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos41c-nws1250-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "4.1R"
+machine = "Sony NEWS (MIPS)"
+run = "news/newsos41r"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos41r-nws3260-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "4.2.1R"
+machine = "Sony NEWS (MIPS)"
+run = "news/newsos421"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos421-nws5000x-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "5.0.1U"
+machine = "Sony NEWS (MIPS)"
+run = "news/newsos501"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos501-nws3260-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "5.0.2U"
+machine = "Sony NEWS (MIPS)"
+run = "news/newsos502"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos502-nws3260-lemu.tar.lz"
+
+[[kit]]
+system = "NEWS-OS"
+version = "6.1.2"
+machine = "Sony NEWS (MIPS)"
+run = "news/newsos612"
+url = "https://osarchive.dmtr.ru/os/newsos/virtual/newsos612-nws4000-lemu.tar.lz"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "0.8"
+machine = "NeXT Computer (68030)"
+run = "next/ns08computer"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "0.9"
+machine = "NeXT Computer (68030)"
+run = "next/ns09computer"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "1.0"
+machine = "NeXT Computer (68030)"
+run = "next/ns10computer"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "1.0a"
+machine = "NeXT Computer (68030)"
+run = "next/ns10acomputer"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "2.2"
+machine = "NeXT Computer (68030)"
+run = "next/ns22computer"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "2.0"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/ns20cube"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "2.1"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/ns21color"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "3.0"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/ns30station"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "3.1"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/ns31turbo"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "3.2"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/ns32cube"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "3.3"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/ns33station"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "3.3, Turbo Color"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/ns33turbocolor"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "3.3"
+machine = "PC (Pentium)"
+run = "pc/ns33"
+
+[[kit]]
+system = "NeXTSTEP"
+version = "3.3"
+machine = "Sun SPARCstation 20"
+run = "sun4m/ns33"
+
+[[kit]]
+system = "OpenBSD"
+version = "8.0"
+machine = "OMRON LUNA-88K (88100)"
+run = "luna88k/openbsd80"
+url = "https://osarchive.dmtr.ru/os/openbsd/virt/luna88k-openbsd80-lemu.tar.lz"
+
+[[kit]]
+system = "OPENSTEP"
+version = "4.0"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/os40cubeturbo"
+
+[[kit]]
+system = "OPENSTEP"
+version = "4.2"
+machine = "NeXTcube and NeXTstation (68040)"
+run = "next/os42color"
+
+[[kit]]
+system = "OPENSTEP"
+version = "4.2"
+machine = "PC (Pentium II)"
+run = "pc/os42"
+
+[[kit]]
+system = "OPENSTEP"
+version = "4.2"
+machine = "Sun SPARCstation 20"
+run = "sun4m/os42"
+
+[[kit]]
+system = "OpenVMS"
+version = "1.5-1H1"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/vms15"
+url = "https://osarchive.dmtr.ru/os/vms/Virtual/vms15axp-lemu.tar.lz"
+
+[[kit]]
+system = "OpenVMS"
+version = "8.4"
+machine = "AlphaServer ES40 (Alpha)"
+run = "es40/openvms84"
+url = "https://osarchive.dmtr.ru/os/vms/Virtual/openvms84es40-lemu.tar.lz"
+
+[[kit]]
+system = "OpenVMS"
+version = "8.4"
+machine = "HP Integrity rx2660 (Itanium 2)"
+run = "ia64/vms84"
+url = "https://osarchive.dmtr.ru/os/vms/Virtual/openvms84rx2660-lemu.tar.lz"
+
+[[kit]]
+system = "OS/2"
+version = "Warp PowerPC Edition"
+machine = "IBM 40P (PowerPC)"
+run = "40p/os2"
+url = "https://osarchive.dmtr.ru/os/os2/virtual/os2powerpc-lemu.tar.lz"
+
+[[kit]]
+system = "OS/2"
+version = "PowerPC Beta 1"
+machine = "IBM 40P (PowerPC)"
+run = "40p/os2beta1"
+
+[[kit]]
+system = "PC/IX"
+version = "1.0"
+machine = "IBM PC XT (8088)"
+run = "xt/pcix10"
+url = "https://osarchive.dmtr.ru/os/interactiveunix/1.x/pcix10xt-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "1.1 demo"
+machine = "IBM PC XT (8088)"
+run = "xt/qnx11"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx11xt-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "1.2"
+machine = "IBM PC XT (8088)"
+run = "xt/qnx12"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx12xt-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "2.15"
+machine = "PC (486)"
+run = "pc/qnx215"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx215x86-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "2.21"
+machine = "PC (486)"
+run = "pc/qnx221"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx221x86-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "4.25"
+machine = "PC (Pentium III)"
+run = "pc/qnx425"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx425x86-lemu.tar.lz"
+
+[[kit]]
+system = "RISC iX"
+version = "1.21"
+machine = "Acorn R140 (ARM2)"
+run = "acorn/riscix121r140"
+
+[[kit]]
+system = "RISC iX"
+version = "1.21"
+machine = "Acorn A540 (ARM3)"
+run = "acorn/riscix121a540"
+
+[[kit]]
+system = "RISC OS"
+version = "2.00"
+machine = "Acorn A3000 (ARM2)"
+run = "acorn/ro200a3000"
+
+[[kit]]
+system = "RISC OS"
+version = "3.10"
+machine = "Acorn A5000 (ARM3)"
+run = "acorn/ro310a5000"
+
+[[kit]]
+system = "RISC OS"
+version = "3.50"
+machine = "Acorn Risc PC (ARM)"
+run = "acorn/ro350rpc600"
+
+[[kit]]
+system = "RISC OS"
+version = "3.60"
+machine = "Acorn Risc PC (ARM)"
+run = "acorn/ro360rpc700"
+
+[[kit]]
+system = "RISC OS"
+version = "3.71"
+machine = "Acorn Risc PC (ARM)"
+run = "acorn/ro371rpcsa"
+
+[[kit]]
+system = "RISC/os"
+version = "4.52"
+machine = "MIPS RS2030 (R2000A)"
+run = "rc2030/riscos452"
+url = "https://osarchive.dmtr.ru/os/risc_os/VM/riscos452rs2030-lemu.tar.lz"
+
+[[kit]]
+system = "SCO XENIX 386"
+version = "2.3.4"
+machine = "PC AT (486)"
+run = "pc/xenix234"
+url = "https://osarchive.dmtr.ru/os/xenix/sco/VMs/xenix234x86-lemu.tar.lz"
+
+[[kit]]
+system = "SerenityOS"
+version = "December 2026"
+machine = "PC (x86-64)"
+run = "pc/serenity"
+url = "https://osarchive.dmtr.ru/os/serenityos/serenityos-x86_64-lemu.tar.lz"
+
+[[kit]]
+system = "SINIX-N"
+version = "5.45"
+machine = "Siemens Nixdorf RM200 (MIPS)"
+run = "rm200/sinix545"
+url = "https://osarchive.dmtr.ru/os/sinix/virt/sinixn545-lemu.tar.lz"
+
+[[kit]]
+system = "SINIX-Z"
+version = "5.42"
+machine = "PC (Pentium II)"
+run = "pc/sinixz"
+url = "https://osarchive.dmtr.ru/os/sinix/virt/sinixz542-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.1"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol21"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol21-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.2"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol22"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol22-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.3"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol23"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol23-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.4"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol24"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol24-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.5"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol25"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol25-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.5.1"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol251"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol251-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.6"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol26"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol26-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "7"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol7"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol7-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "8"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol8"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol8-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "9"
+machine = "Sun SPARCstation 20"
+run = "sun4m/sol9"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol9-ss20-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.6"
+machine = "Sun Ultra 2 (UltraSPARC)"
+run = "ultra2/sol26"
+
+[[kit]]
+system = "Solaris"
+version = "7"
+machine = "Sun Ultra 2 (UltraSPARC)"
+run = "ultra2/sol7"
+
+[[kit]]
+system = "Solaris"
+version = "8"
+machine = "Sun Ultra 2 (UltraSPARC)"
+run = "ultra2/sol8"
+
+[[kit]]
+system = "Solaris"
+version = "9"
+machine = "Sun Ultra 2 (UltraSPARC)"
+run = "ultra2/sol9"
+
+[[kit]]
+system = "Solaris"
+version = "10"
+machine = "Sun Ultra 2 (UltraSPARC)"
+run = "ultra2/sol10"
+
+[[kit]]
+system = "Solaris"
+version = "7"
+machine = "Sun Ultra 5 (UltraSPARC-IIi)"
+run = "sun4u/sol7"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol7-ultra-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "8"
+machine = "Sun Ultra 5 (UltraSPARC-IIi)"
+run = "sun4u/sol8"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol8-ultra-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "9"
+machine = "Sun Ultra 5 (UltraSPARC-IIi)"
+run = "sun4u/sol9"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol9-ultra-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "10"
+machine = "Sun Ultra 5 (UltraSPARC-IIi)"
+run = "sun4u/sol10"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol10-ultra-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "11.4"
+machine = "Sun sun4v logical domain (UltraSPARC T2)"
+run = "sun4v-ldom/sol11"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol11-ldom-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "7"
+machine = "PC (x86)"
+run = "pc/sol7"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol7-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "8"
+machine = "PC (x86)"
+run = "pc/sol8"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol8-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "9"
+machine = "PC (x86)"
+run = "pc/sol9"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol9-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "10"
+machine = "PC (x86)"
+run = "pc/sol10"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol10-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "11.4"
+machine = "PC (x86)"
+run = "pc/sol11"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol11-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.5.1"
+machine = "IBM 40P (PowerPC)"
+run = "40p/solaris"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/powerpc/sol251powerpc-lemu.tar.lz"
+
+[[kit]]
+system = "SunOS"
+version = "4.0.2"
+machine = "Sun386i (386)"
+run = "sun386i/sunos402"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sun386i/sunos402-sun386i-lemu.tar.lz"
+
+[[kit]]
+system = "SunOS"
+version = "4.1.4"
+machine = "Sun SPARCstation 5"
+run = "sun4m/sunos414"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/SunOS414/sunos414-lemu.tar.lz"
+
+[[kit]]
+system = "Tru64 UNIX"
+version = "5.1B"
+machine = "AlphaServer ES40 (Alpha)"
+run = "es40/tru6451"
+url = "https://osarchive.dmtr.ru/os/decunix/Virtual/tru6451es40-lemu.tar.lz"
+
+[[kit]]
+system = "UniOS-U"
+version = "1.40"
+machine = "OMRON LUNA-68K (68030)"
+run = "luna68k/unios140"
+url = "https://osarchive.dmtr.ru/os/unios/virt/luna68k-unios140-lemu.tar.lz"
+
+[[kit]]
+system = "UniPlus+"
+version = "1.4"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/uniplus14"
+
+[[kit]]
+system = "UniStride"
+version = "2.1"
+machine = "Stride 440 (68010)"
+run = "stride/unistride21"
+url = "https://osarchive.dmtr.ru/os/unistride/unistride21-stride440-lemu.tar.lz"
+
+[[kit]]
+system = "UnixWare"
+version = "1.0"
+machine = "PC (Pentium)"
+run = "pc/unixware10"
+url = "https://osarchive.dmtr.ru/os/unixware/virt/unixware10x86-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.1"
+machine = "MIPS Magnum (Jazz)"
+run = "jazz/nt31"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt31mips-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.51"
+machine = "MIPS Magnum (Jazz)"
+run = "jazz/nt351"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt351-jazz-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "4.0"
+machine = "MIPS Magnum (Jazz)"
+run = "jazz/nt40"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt4-jazz-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.51"
+machine = "Siemens Nixdorf RM200 and RM300 (MIPS)"
+run = "rm200/nt351"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt351-rm200-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "4.0"
+machine = "Siemens Nixdorf RM200 and RM300 (MIPS)"
+run = "rm200/nt40"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt4-rm200-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "4.0, 2 CPUs"
+machine = "Siemens Nixdorf RM200 and RM300 (MIPS)"
+run = "rm200/nt40smp"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt4-rm200-smp-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "4.0 Server, 4 CPUs"
+machine = "Siemens Nixdorf RM200 and RM300 (MIPS)"
+run = "rm200/nt40srv"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt4srv-rm300-smp4-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.1"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/nt31"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-axp/nt31axp-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.51"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/nt351"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-axp/nt351axp-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "4.0"
+machine = "DEC Jensen (Alpha)"
+run = "jensen/nt40"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-axp/nt40axp-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.51"
+machine = "IBM 40P (PowerPC)"
+run = "40p/nt351"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ppc/nt351powerpc-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "4.0"
+machine = "IBM 40P (PowerPC)"
+run = "40p/nt"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ppc/nt40powerpc-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.1"
+machine = "PC (x86)"
+run = "pc/nt31"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt31x86-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "3.51"
+machine = "PC (x86)"
+run = "pc/nt351"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt351x86-lemu.tar.lz"
+
+[[kit]]
+system = "Windows NT"
+version = "4.0"
+machine = "PC (x86)"
+run = "pc/nt40"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt40x86-lemu.tar.lz"
+
+[[kit]]
+system = "Windows Server"
+version = "2003"
+machine = "Itanium 2 virtual PC"
+run = "ia64/w2k3"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k3ia64-lemu.tar.lz"
+
+[[kit]]
+system = "Windows Server"
+version = "2008"
+machine = "Itanium 2 virtual PC"
+run = "ia64/w2k8"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k8ia64-lemu.tar.lz"
+
+[[kit]]
+system = "Windows XP"
+version = "PiXP RC1"
+machine = "ARM64 virtual machine"
+run = "virt/pixp"
+url = "https://osarchive.dmtr.ru/os/winnt/VMs/qemu-arm/pixp-arm64-lemu.tar.lz"
+
+[[kit]]
+system = "XENIX"
+version = "3.0"
+machine = "Apple Lisa 2 (68000)"
+run = "lisa/xenix30"
+
+[[kit]]
+system = "xv6"
+version = "RISC-V"
+machine = "RISC-V virtual machine"
+run = "riscv-virt/xv6"
+
+[[kit]]
+system = "xv6"
+version = "x86-64"
+machine = "PC (x86-64)"
+run = "pc/xv6"

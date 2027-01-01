@@ -54,6 +54,12 @@ used by AI agents, so AI-written code is welcome here.
 - **Before a release,** run the feature check (see
   `machines/<machine>/release/README.md`). A guest that boots can still
   be missing a window, its sound or the git id.
+- **Kit list:** after you publish a kit, or add a guest folder with a
+  `run.sh`, add it to `machines/kits.toml` and run `go run machines/kits.go`. It
+  writes the kit tables in README.md: don't edit those by hand.
+- **Kit links from pull requests:** a kit has programs in it. Look inside
+  the download before you merge its link, then run
+  `go run machines/kits.go -links`.
 - **Finding your way in the QEMU code:** use the skill in
   `.agents/skills/qemu-codebase`.
 
