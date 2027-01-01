@@ -180,6 +180,7 @@ struct AviionState {
     qemu_irq cpu_irq;
     uint32_t ist, ien;
     uint32_t exist, exien;
+    uint32_t ien_other[3], exien_other[3];  /* of the CPUs that are missing */
 
     uint32_t virl, viv;
     uint8_t gcs[16];
@@ -413,6 +414,12 @@ static bool aviion_dma_reg(AviionState *s, hwaddr addr, uint32_t **reg)
     return false;
 }
 
+/* The register of CPU 1, 2 or 3 among those for each CPU: 0, 1 or 2 */
+static int aviion_cpu_index(hwaddr addr)
+{
+    return ctz32(extract32(addr, 3, 3));
+}
+
 static int aviion_pit_index(hwaddr addr)
 {
     return ctz32(extract32(addr, 2, 4));
@@ -430,6 +437,15 @@ static bool aviion_reg_read(AviionState *s, hwaddr addr, uint32_t *val)
         return true;
     case 0x3100:
         *val = 0xffffffff;
+        return true;
+    case 0x4004:
+    case 0x403c:
+        *val = s->ien;
+        return true;
+    case 0x4008:
+    case 0x4010:
+    case 0x4020:
+        *val = s->ien_other[aviion_cpu_index(addr)];
         return true;
     case 0x4040:
         *val = s->ist;
@@ -489,6 +505,15 @@ static bool aviion_reg_read(AviionState *s, hwaddr addr, uint32_t *val)
         return true;
     case 0xdf00 ... 0xdf04:
         *val = 0;
+        return true;
+    case 0xe004:
+    case 0xe03c:
+        *val = s->exien;
+        return true;
+    case 0xe008:
+    case 0xe010:
+    case 0xe020:
+        *val = s->exien_other[aviion_cpu_index(addr)];
         return true;
     case 0xe040:
         *val = s->exist;
@@ -559,13 +584,18 @@ static bool aviion_reg_write(AviionState *s, hwaddr addr, uint32_t val)
     case 0x3104:                        /* speaker */
     case 0x3108:                        /* watchdog */
         return true;
-    case 0x4004:
     case 0x403c:
+        for (int i = 0; i < ARRAY_SIZE(s->ien_other); i++) {
+            s->ien_other[i] = val;
+        }
+        /* fall through */
+    case 0x4004:
         s->ien = val;
         break;
-    case 0x4008:                        /* the other CPUs */
+    case 0x4008:
     case 0x4010:
     case 0x4020:
+        s->ien_other[aviion_cpu_index(addr)] = val;
         return true;
     case 0x4080:
         s->ist |= aviion_swi_bits(val);
@@ -621,13 +651,18 @@ static bool aviion_reg_write(AviionState *s, hwaddr addr, uint32_t val)
         return true;
     case 0xdf00 ... 0xdf04:
         return true;
-    case 0xe004:
     case 0xe03c:
+        for (int i = 0; i < ARRAY_SIZE(s->exien_other); i++) {
+            s->exien_other[i] = val;
+        }
+        /* fall through */
+    case 0xe004:
         s->exien = val;
         break;
     case 0xe008:
     case 0xe010:
     case 0xe020:
+        s->exien_other[aviion_cpu_index(addr)] = val;
         return true;
     case 0xf004:
     case 0xf008:
@@ -871,6 +906,8 @@ static void aviion_machine_reset(MachineState *machine, ResetType type)
 
     s->ist = s->ien = 0;
     s->exist = s->exien = 0;
+    memset(s->ien_other, 0, sizeof(s->ien_other));
+    memset(s->exien_other, 0, sizeof(s->exien_other));
     s->virl = s->viv = 0;
     memset(s->gcs, 0, sizeof(s->gcs));
     /* Only the loss of power clears it */
@@ -1034,7 +1071,7 @@ static int aviion_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_aviion = {
     .name = "aviion",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = aviion_post_load,
     .fields = (const VMStateField[]) {
@@ -1066,6 +1103,8 @@ static const VMStateDescription vmstate_aviion = {
         VMSTATE_UINT32(eeprom_reg, AviionState),
         VMSTATE_UINT32(config, AviionState),
         VMSTATE_UINT8_ARRAY(duscc, AviionState, 64),
+        VMSTATE_UINT32_ARRAY_V(ien_other, AviionState, 3, 2),
+        VMSTATE_UINT32_ARRAY_V(exien_other, AviionState, 3, 2),
         VMSTATE_END_OF_LIST()
     }
 };

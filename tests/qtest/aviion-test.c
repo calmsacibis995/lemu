@@ -21,6 +21,9 @@
 
 #define SRST            0xfff83100
 #define IEN             0xfff84004
+#define IEN_CPU1        0xfff84008
+#define IEN_CPU3        0xfff84020
+#define IEN_ALL         0xfff8403c
 #define IST             0xfff84040
 #define SETSWI          0xfff84080
 #define CLRSWI          0xfff84084
@@ -30,6 +33,9 @@
 #define ERROR_IOTO      0x8000
 #define ERROR_NELA      0x4000
 #define WHOAMI          0xfff88018
+#define EXIEN           0xfff8e004
+#define EXIEN_CPU2      0xfff8e010
+#define EXIEN_ALL       0xfff8e03c
 #define EXIST           0xfff8e040
 #define EXIST_RTC       (1u << 31)
 #define EXIST_PIT0      (1u << 27)
@@ -88,6 +94,29 @@ static void test_registers(void)
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readl(qts, UCS) & UCS_PUP, ==, UCS_PUP);
     g_assert_cmphex(qtest_readl(qts, IST), ==, 0);
+    qtest_quit(qts);
+}
+
+/* All CPUs have their enable registers, also those that are missing */
+static void test_enables(void)
+{
+    QTestState *qts = board_init("");
+
+    qtest_writel(qts, IEN_ALL, 0x11);
+    qtest_writel(qts, IEN, 0x22);
+    qtest_writel(qts, IEN_CPU3, 0x33);
+    g_assert_cmphex(qtest_readl(qts, IEN), ==, 0x22);
+    g_assert_cmphex(qtest_readl(qts, IEN_CPU1), ==, 0x11);
+    g_assert_cmphex(qtest_readl(qts, IEN_CPU3), ==, 0x33);
+
+    qtest_writel(qts, EXIEN_ALL, 0x44);
+    qtest_writel(qts, EXIEN, 0x55);
+    g_assert_cmphex(qtest_readl(qts, EXIEN), ==, 0x55);
+    g_assert_cmphex(qtest_readl(qts, EXIEN_CPU2), ==, 0x44);
+
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, IEN), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, EXIEN_CPU2), ==, 0);
     qtest_quit(qts);
 }
 
@@ -227,6 +256,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/aviion/registers", test_registers);
+    qtest_add_func("/aviion/enables", test_enables);
     qtest_add_func("/aviion/lan-id", test_lan_id);
     qtest_add_func("/aviion/lan-order", test_lan_order);
     qtest_add_func("/aviion/narrow", test_narrow);
