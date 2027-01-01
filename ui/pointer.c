@@ -190,6 +190,7 @@ typedef struct QemuPointer {
     /* open loop: the biggest step the guest takes as it is; 0: unknown */
     bool cal_done;
     int cal_step;
+    bool ones_apart;            /* single counts must not come close together */
     double gain_x, gain_y;      /* px one count moves; 0: unknown */
     double err_x, err_y;        /* how far off the gain may be, as a part */
     double drift;               /* px the position may be off, from that */
@@ -3198,7 +3199,11 @@ static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
  * that moved: then it wiggles half as far, the other way, up and left,
  * then across the other diagonal, then down and right again, as one of
  * them stays on what the pointer is over, even on a small button.
+ * While nothing is known of how the guest speeds the mouse up, these go
+ * in single counts: NeXTSTEP makes 120 px of 3 steps of 4 counts.
  */
+#define POINTER_WIGGLE_ONE_MS   20      /* between single counts: closer ones
+                                         * come to the guest as one */
 #define POINTER_WIGGLE_PX       8       /* px a wiggle in small steps goes */
 #define POINTER_WIGGLE_COUNTS   48      /* ... in this many counts at most */
 
@@ -3222,7 +3227,7 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     int wig_counts = POINTER_WIGGLE, wig_step = POINTER_WIGGLE_STEP;
     int wig_ms = POINTER_WIGGLE_STEP_MS, dir = 1;
     int grow = 0, turn = 0, turns = flat ? 3 : ARRAY_SIZE(pointer_turns);
-    bool found, waited, late;
+    bool found, waited, late, measured = false;
 
     if (sure_out) {
         *sure_out = false;
@@ -3235,9 +3240,13 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     if (p && p->cal_done && p->cal_w == w && p->cal_h == h &&
         p->cal_step && p->cal_step < POINTER_WIGGLE_STEP && gx > 0 &&
         gy > 0) {
+        measured = true;
         wig_step = p->cal_step;
         if (qemu_input_rel_paced(con)) {
             wig_ms = 0;         /* each step waits for the guest to take it */
+        }
+        if (wig_step == 1 && p->ones_apart) {
+            wig_ms = POINTER_WIGGLE_ONE_MS;     /* ... and may add them up */
         }
         wig_counts = MAX(POINTER_WIGGLE,
                          MIN(POINTER_WIGGLE_COUNTS,
@@ -3267,6 +3276,11 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         PointerMoved m = { 0 }, mb = { 0 };
         char why_back[160];
 
+        if (turn && (!measured || wig_step == 1)) {
+            /* it may have gone too far to see: single counts, apart */
+            wig_step = 1;
+            wig_ms = POINTER_WIGGLE_ONE_MS;
+        }
         fwd = (PointerRange) { 0 };
         pointer_wiggle_range(wig, gx, &lo, &hi);
         fwd.x_lo = sx > 0 ? lo : -hi;
@@ -3386,6 +3400,9 @@ back_again:
             /* the guest lost a part of a wiggle */
             *x = MAX(0, MIN(w - 1, m.hx + m.dx + mb.dx));
             *y = MAX(0, MIN(h - 1, m.hy + m.dy + mb.dy));
+        }
+        if (measured && turn && wig_ms == POINTER_WIGGLE_ONE_MS) {
+            p->ones_apart = true;
         }
         if (sure_out) {
             *sure_out = m.middle || m.bar || m.side;
@@ -3650,6 +3667,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->cal_w = w;
     p->cal_h = h;
     p->cal_step = 0;
+    p->ones_apart = false;
     p->fast_n = 0;
     p->step_cap = p->cap_clean = 0;
     p->tick_slow = false;
