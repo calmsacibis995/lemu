@@ -5878,6 +5878,71 @@ static void test_debug_mmio(void)
 }
 
 /*
+ * A BIOS that goes to protected mode, then reads the version of the APIC
+ * and writes its timer, in a loop.  At f000:0000, after a far jump:
+ *
+ *  0000  cli / lgdt cs:[0048]
+ *  0008  mov eax,cr0 / or al,1 / mov cr0,eax
+ *  0010  jmp 0008:000f0018
+ *  0018  mov ax,0010 / mov ds,ax
+ *  001e  mov eax,[fee00030]              loop
+ *  0023  mov dword [fee00380],12345678
+ *  002d  jmp 001e
+ *  0030  the GDT: nothing, code, data
+ *  0048  its length and address
+ */
+static char *debug_bios_apic(void)
+{
+    static const uint8_t code[] = {
+        0xfa, 0x2e, 0x66, 0x0f, 0x01, 0x16, 0x48, 0x00,
+        0x0f, 0x20, 0xc0, 0x0c, 0x01, 0x0f, 0x22, 0xc0,
+        0x66, 0xea, 0x18, 0x00, 0x0f, 0x00, 0x08, 0x00,
+        0x66, 0xb8, 0x10, 0x00, 0x8e, 0xd8,
+        0xa1, 0x30, 0x00, 0xe0, 0xfe,
+        0xc7, 0x05, 0x80, 0x03, 0xe0, 0xfe, 0x78, 0x56, 0x34, 0x12,
+        0xeb, 0xef, 0x90,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0x00, 0x00, 0x00, 0x9b, 0xcf, 0x00,
+        0xff, 0xff, 0x00, 0x00, 0x00, 0x93, 0xcf, 0x00,
+        0x17, 0x00, 0x30, 0x00, 0x0f, 0x00,
+    };
+
+    return debug_bios_code(code, sizeof(code));
+}
+
+/*
+ * The value of a register of 4 bytes is as the CPU has it, both ways.  The
+ * APIC fills whole pages: smaller regions get their accesses another way.
+ */
+static void test_debug_mmio_order(void)
+{
+    g_autofree char *bios = debug_bios_apic();
+    QTestState *qts;
+    QDict *ret, *watch;
+
+    qts = qtest_initf("-accel tcg -machine pc -nodefaults -vga none "
+                      "-bios %s -S", bios);
+
+    ret = debug_ok(qts, "debug-run", "{'watch': {'address': '0xfee00030',"
+                   " 'physical': true, 'access': 'read'}}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    g_assert_cmpint(qdict_get_int(watch, "size"), ==, 4);
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x50014");
+    qobject_unref(ret);
+
+    ret = debug_ok(qts, "debug-run", "{'watch': {'address': '0xfee00380',"
+                   " 'physical': true}}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    g_assert_cmpint(qdict_get_int(watch, "size"), ==, 4);
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x12345678");
+    qobject_unref(ret);
+    qtest_quit(qts);
+    unlink(bios);
+}
+
+/*
  * A BIOS that counts down in a loop of one instruction, writes 0x1000,
  * then stays in a jump to itself.  At f000:0000, after a far jump:
  *
@@ -9122,6 +9187,7 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/debug/ports", test_debug_ports);
         qtest_add_func("/mcp/debug/ports-mapped", test_debug_ports_mapped);
         qtest_add_func("/mcp/debug/mmio", test_debug_mmio);
+        qtest_add_func("/mcp/debug/mmio-order", test_debug_mmio_order);
         qtest_add_func("/mcp/debug/trace", test_debug_trace);
         qtest_add_func("/mcp/debug/history", test_debug_history);
         qtest_add_func("/mcp/debug/mask", test_debug_mask);
