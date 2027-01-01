@@ -6,7 +6,8 @@ This is a System V Release 4.2. No installation disk of it is known: this system
 Sony's desktop: hold the right mouse button down for the menus. Tools: sxfiler (files), sxedit (editor), sxmail, sxcal (calendar), sxbitmap, sxparam and sxsetup (settings).
 More colours: write /dev/fb0 depth:16 or /dev/fb0 depth:24 in /etc/X0.screens, then init 6. Now it is 256 colours.
 Japanese: write LANG=ja_JP.SJIS in /etc/sysinfo, then init 6. Now it is LANG=C, English.
-There is no C compiler on this disk. ksh, vi and Sony's demos (/usr/sony/demo) are here.
+ksh, vi and Sony's demos (/usr/sony/demo) are here. Sony's C compiler is not.
+GNU tools are in /usr/local/bin: gcc 2.95.3 (C only), gmake 3.79.1, bash 2.05b and the binutils 2.9.1 (as, ld, ar, nm). The C header files that this disk lacks come from NEWS-OS 5.0.2U. Source and patches: https://files.42718.net/mirror/tenox/os/newsos/virtual/newsos-gnu-src.tar.lz
 The boot ROM of the NWS-4000 is lost. The one here (rom/nws4000-monitor.bin) was written for LEMU from scratch; its source is in LEMU's machines/news/monitor. The licence on the disk is tied to the machine-id in run.sh: without it the system does not start.
 SimCity (Micropolis): type simcity & in a terminal (right mouse button: Application, Terminal Emulator). Its files are in /usr/SimCity.
 Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.

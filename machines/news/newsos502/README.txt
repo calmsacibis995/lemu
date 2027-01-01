@@ -4,6 +4,7 @@ Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.3
 The machine starts from Sony's ROMs (in rom) and boots NEWS-OS to a login in about 10 to 20 seconds.
 This is a System V Release 4, installed in QEMU from Sony's tapes. Log in as root in the window on the screen: there is no password (Return, Return). It starts X11R5 with Motif: mwm, terminals, a clock and an icon box.
 The MIPS C compiler (cc, in /usr/ccs/bin and /usr/ucb), make, vi, ksh, the PBM picture tools and tcpdump. Manuals: man.
+GNU tools are in /usr/local/bin: gcc 2.95.3 (C only), gmake 3.79.1 and bash 2.05b. gcc makes static programs here. Source and patches: https://files.42718.net/mirror/tenox/os/newsos/virtual/newsos-gnu-src.tar.lz
 Sony's kernel has a bug that can stop a pipe for ever when a program writes much to it. /stand/unix has a fix of a few instructions; Sony's own kernel is /stand/unix.orig.
 Go to / before the shutdown command (cd /): elsewhere it refuses.
 SimCity (Micropolis): type simcity & in a terminal of X11. Its files are in /usr/SimCity.

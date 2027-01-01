@@ -5,6 +5,7 @@ The machine starts from Sony's ROMs (in rom) and boots NEWS-OS to a login in abo
 This is a System V Release 4, installed in QEMU from Sony's tapes. Log in as root: there is no password.
 X11R4 with Motif: type startx. mwm starts with terminals, a clock and an icon box. Also here: xv, xloadimage and the PBM picture tools.
 The MIPS C compiler (cc, in /usr/ccs/bin and /usr/ucb), make, vi, ksh. Manuals: man.
+GNU tools are in /usr/local/bin: gcc 2.95.3 (C only), gmake 3.79.1 and bash 2.05b. Source and patches: https://files.42718.net/mirror/tenox/os/newsos/virtual/newsos-gnu-src.tar.lz
 Sony's kernel has a bug that can stop a pipe for minutes when a program writes much to it. /stand/unix has a fix of a few instructions; Sony's own kernel is /stand/unix.orig.
 Go to / before the shutdown command (cd /): elsewhere it refuses.
 SimCity (Micropolis): type simcity & in a terminal of X11. Its files are in /usr/SimCity.

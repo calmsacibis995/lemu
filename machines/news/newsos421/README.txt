@@ -6,6 +6,7 @@ This is a 4.3BSD with Sony's additions, installed in QEMU from Sony's CD-ROM wit
 Sony's desktop: the session window has menus that start the tools. Hold the mouse button down to keep a menu open. Tools: sxfiler (files), sxedit (editor), sxmail, sxcal (calendar), sxbitmap and sxparam (settings).
 Plain X11R5: /usr/sony/etc/dmset -n asks for a reboot and then gives a text login on the screen; startx there starts twm. /usr/sony/etc/dmset brings the NEWS window back.
 Sony's C compiler (cc), and in /usr/unsupported/bin the free software that Sony packed: gcc, g++, gmake, bash, perl, emacs and tex. The BSD games are in /usr/games. Manuals: man in English; in Japanese after setenv LANG ja_JP.SJIS, in the window of jterm &. Sony's demos, with their sources: /usr/sony/demo.
+Newer GNU tools are in /usr/local/bin: gcc 2.95.3 (C only), gmake 3.79.1 and bash 2.05b. Source and patches: https://files.42718.net/mirror/tenox/os/newsos/virtual/newsos-gnu-src.tar.lz
 eject fd does nothing here: Sony's driver for this machine does not send it to the drive.
 SimCity (Micropolis): type simcity & in a terminal (in the session window: Application, Terminal Emulator). Its files are in /usr/SimCity.
 Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
