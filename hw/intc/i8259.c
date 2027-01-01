@@ -74,6 +74,13 @@ struct I8259PICState {
     /* Vector from a CPU acknowledge, for the following processor INTACK read. */
     int latched_intack;
     bool latched_intack_valid;
+    /* True when the last pic_read_irq() returned a spurious vector (no real
+     * interrupt was pending).  Callers that auto-EOI on acknowledge must
+     * not clear an ISR bit for a spurious vector — no ISR bit was set. */
+    bool last_ack_spurious;
+    /* True when the last pic_read_intack() consumed a latched vector
+     * (false means it fell through to a fresh pic_read_irq). */
+    bool last_intack_latched;
 #ifdef DEBUG_IRQ_LATENCY
     int64_t irq_time[ISA_NUM_IRQS];
 #endif
@@ -218,6 +225,7 @@ int pic_read_irq(I8259PICState *s)
 
     /* A new acknowledge supersedes any unconsumed CPU-acknowledge vector. */
     s->latched_intack_valid = false;
+    s->last_ack_spurious = false;
     irq = i8259_get_irq(pcs);
     if (irq >= 0) {
         int irq2;
@@ -229,6 +237,7 @@ int pic_read_irq(I8259PICState *s)
             } else {
                 /* spurious IRQ on slave controller */
                 irq2 = 7;
+                s->last_ack_spurious = true;
             }
             intno = scs->irq_base + irq2;
             i8259_intack(pcs, irq);
@@ -253,6 +262,7 @@ int pic_read_irq(I8259PICState *s)
         /* spurious IRQ on host controller */
         irq = 7;
         intno = pcs->irq_base + irq;
+        s->last_ack_spurious = true;
     }
 
 #ifdef DEBUG_IRQ_LATENCY
@@ -272,14 +282,25 @@ void pic_latch_intack(I8259PICState *s, int intno)
     s->latched_intack_valid = true;
 }
 
+bool pic_last_ack_spurious(I8259PICState *s)
+{
+    return s->last_ack_spurious;
+}
+
 int pic_read_intack(I8259PICState *s)
 {
     if (s->latched_intack_valid) {
         s->latched_intack_valid = false;
+        s->last_intack_latched = true;
         return s->latched_intack;
     }
-
+    s->last_intack_latched = false;
     return pic_read_irq(s);
+}
+
+bool pic_last_intack_latched(I8259PICState *s)
+{
+    return s->last_intack_latched;
 }
 
 void i8259_end_of_interrupt(I8259PICState *s, int intno)

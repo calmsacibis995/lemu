@@ -30,6 +30,7 @@
 #include "migration/vmstate.h"
 #include "hw/audio/pcspk.h"
 #include "qom/object.h"
+#include "trace.h"
 
 #define TYPE_I82378 "i82378"
 OBJECT_DECLARE_SIMPLE_TYPE(I82378State, I82378)
@@ -193,7 +194,12 @@ static void i82378_ext_int_ack(void *opaque, int irq, int level)
     intno = pic_read_irq(isa_pic);
     /* The following processor INTACK read reports this same acknowledge. */
     pic_latch_intack(isa_pic, intno);
-    if (s->ack_eoi) {
+    trace_i82378_ext_int_ack(intno, pic_last_ack_spurious(isa_pic),
+                             s->ack_eoi);
+    if (s->ack_eoi && !pic_last_ack_spurious(isa_pic)) {
+        /* Only auto-EOI real interrupts.  A spurious acknowledge set no
+         * ISR bit; clearing one here would corrupt an unrelated
+         * in-service interrupt. */
         i8259_end_of_interrupt(isa_pic, intno);
     }
 }
