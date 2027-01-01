@@ -1,5 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+config AVIION
+    bool
+    default y
+    depends on M88K
+    select ILACC
+    select M48T59
+    select MC88200
+    select NCR700_SCSI
+    select NMC93XX_EEPROM
+    select SCN2681
+
 config LUNA88K
     bool
     default y

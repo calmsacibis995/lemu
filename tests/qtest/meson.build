@@ -259,6 +259,7 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
 
 qtests_m88k = \
   (config_all_devices.has_key('CONFIG_LUNA88K') ? ['m88k-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_AVIION') ? ['aviion-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \

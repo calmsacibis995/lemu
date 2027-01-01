@@ -6,4 +6,5 @@
 # CONFIG_TEST_DEVICES=n
 
 # Boards are selected by default, uncomment to keep out of the build.
+# CONFIG_AVIION=n
 # CONFIG_LUNA88K=n
