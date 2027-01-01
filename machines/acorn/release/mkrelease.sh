@@ -10,11 +10,13 @@
 # never kept in the QEMU source tree. Hard discs are compressed qcow2.
 # riscix121a540: RISC iX 1.21 on the A540. MEDIADIR holds riscos310.rom, cmos.bin,
 # the AKA31 SCSI card's ROM aka31.rom and the SCSI disc hd.qcow2, set up for
-# the kit: network, root password, X11 and the boot into RISC iX.
+# the kit: network, root password, X11 and the boot into RISC iX. cmos.bin has
+# the 1152x896 mono monitor, cmos-colour.bin the 640x480 colour one.
 # BINDIR is STAGE/arm from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
 # riscix121r140: RISC iX 1.21 on the R140. MEDIADIR holds riscos310.rom, cmos.bin
-# and the two ST506 discs st0.qcow2 and st1.qcow2, set up for the kit.
+# and cmos-colour.bin (as for the A540), and the two ST506 discs st0.qcow2 and
+# st1.qcow2, set up for the kit.
 # ro310a5000: RISC OS 3.10 on the A5000. MEDIADIR holds riscos310.rom, cmos.bin,
 # the IDE hard disc hd.qcow2 (formatted with HForm) and the RISC OS 3.10
 # floppies apps1.adf, apps2.adf and support.adf, and the AEH54 Ethernet card's ROM
@@ -50,13 +52,13 @@ ro200a3000)
     ;;
 riscix121a540)
     rom=riscos310.rom
-    extra=aka31.rom
+    extra="aka31.rom cmos-colour.bin"
     disc=hd.qcow2
     floppies=
     ;;
 riscix121r140)
     rom=riscos310.rom
-    extra=
+    extra=cmos-colour.bin
     disc="st0.qcow2 st1.qcow2"
     floppies=
     ;;

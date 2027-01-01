@@ -317,15 +317,24 @@ a real machine, set up for the kit:
   <https://4corn.co.uk/articles/riscixhints/>.
 - Root's password is `password`; `/etc/ttys` lists the network ttys as
   secure, though root logins over telnet are still refused.
-- CMOS: `MonitorType 1` and `Mode 27` (RISC iX's `rc.X` will not run X on
-  monitor type 0), `SCSIFSDiscs 1`, `FileSystem SCSI`, `SCSIFSDrive 4`,
-  `Boot`, `NoCaps`, and RISCiXFS's `Device sd0` (the major digit is
-  needed), `Unit 0`, `Partition 0`.
+- `guest` has the password `guest` and may log in over telnet. Set a password with `mkpasswd` on a copy of `/etc/passwd`: logins
+  read the hashed `passwd.dir` and `passwd.pag`.
+- CMOS: `cmos.bin` has `MonitorType 2` and `Mode 23`, the 1152x896 mono
+  monitor (X11 runs at 1152x900, one bit); `cmos-colour.bin` has
+  `MonitorType 1` and `Mode 27`, 640x480 in 16 colours. `./run.sh colour`
+  takes the second one. RISC iX's `rc.X` picks the X server by the monitor
+  type and will not run X on type 0. Both have `SCSIFSDiscs 1`,
+  `FileSystem SCSI`, `SCSIFSDrive 4`, `Boot`, `NoCaps`, and RISCiXFS's
+  `Device sd0` (the major digit is needed), `Unit 0`, `Partition 0`.
 - X11: type `x` at the console `login:` prompt (xdm, then a Motif or MIT
   session), as RISC iX intends.
 
 What the guest needed from the hardware:
 
+- The high resolution mono monitor (type 2): VIDC makes 288x896 in 4 bpp,
+  and a shift register on the board turns each pixel into four at 96 MHz.
+  `acorn_vidc.c` shows that mode as 1152x896, two colours; the pointer's
+  position has two more bits there.
 - AKA31: the card's RAM is read on data lines 0-15 and written from lines
   16-31; drivers count on a disc's pace (DMA in 512-byte bursts each
   100 us, the disconnection reported 2.5 ms after Select-and-Transfer):
@@ -367,7 +376,7 @@ card fitted for the move:
   `/usr/bin`, so `/etc/rc` makes `/etc/mtab` with `: >` instead of `cat`.
 - RISC OS 3.10, as RISCiXFS crashes RISC OS 2.00 when it mounts root.
   `$.!RISCiX` and `$.!Boot` are on ADFS::4; CMOS: `FileSystem ADFS`,
-  `Drive 4`, `Boot`, `MonitorType 1`, `Mode 27`, RISCiXFS `Device st0`.
+  `Drive 4`, `Boot`, RISCiXFS `Device st0`, and the same two monitors.
 - RISC iX's st driver issues command &FF at start; the controller takes
   it as a no-op, as Arculator does.
 

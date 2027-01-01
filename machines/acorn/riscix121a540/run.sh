@@ -11,6 +11,10 @@ Linux-x86_64) q=bin/linux-x86_64/qemu-system-arm ;;
 Linux-aarch64) q=bin/linux-aarch64/qemu-system-arm ;;
 *) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
 esac
+# ./run.sh starts with the 1152x896 mono monitor, ./run.sh colour with the
+# 640x480 colour one: each has its own CMOS RAM file.
+cmos=cmos.bin
+case "$1" in colour|color) cmos=cmos-colour.bin; shift ;; esac
 # RISC OS 3.10 (riscos310.rom) starts, runs $.!Boot from the SCSI disc
 # (hd.qcow2) and that boots RISC iX; hold Shift at power on to stay in RISC OS.
 # The SCSI card's ROM is aka31.rom; cmos.bin holds the CMOS RAM (*Configure).
@@ -23,7 +27,7 @@ exec "$q" \
 	-name "RISC iX 1.21 ARM3 A540" \
 	-M a540,scsi-rom=aka31.rom -m 8M -bios riscos310.rom \
 	-icount shift=6,align=on,sleep=on \
-	-drive file=cmos.bin,format=raw,if=mtd \
+	-drive "file=$cmos,format=raw,if=mtd" \
 	-drive file=hd.qcow2,format=qcow2,if=scsi,index=0 \
 	-nic user,hostfwd=tcp:127.0.0.1:2323-:23 \
 	-monitor stdio \
