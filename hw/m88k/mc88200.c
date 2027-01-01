@@ -380,10 +380,8 @@ static unsigned mc88200_cache_index(MC88200State *s, hwaddr addr)
            extract32(addr, 2, 2);
 }
 
-static uint64_t mc88200_read(void *opaque, hwaddr addr, unsigned size)
+static uint32_t mc88200_read_reg(MC88200State *s, hwaddr addr)
 {
-    MC88200State *s = opaque;
-
     switch (addr) {
     case R_IDR:
         return s->idr;
@@ -416,10 +414,23 @@ static uint64_t mc88200_read(void *opaque, hwaddr addr, unsigned size)
     return 0xffffffff;
 }
 
+/*
+ * The chip drives the whole word, and the CPU takes its bytes: DG/UX reads
+ * the lower half of the SSR.
+ */
+static uint64_t mc88200_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return extract32(mc88200_read_reg(opaque, addr & ~3),
+                     (4 - size - (addr & 3)) * 8, size * 8);
+}
+
 static void mc88200_write(void *opaque, hwaddr addr, uint64_t val,
                           unsigned size)
 {
     MC88200State *s = opaque;
+
+    val <<= (4 - size - (addr & 3)) * 8;
+    addr &= ~3;
 
     switch (addr) {
     case R_IDR:
@@ -473,7 +484,7 @@ static const MemoryRegionOps mc88200_ops = {
     .read = mc88200_read,
     .write = mc88200_write,
     .endianness = DEVICE_BIG_ENDIAN,
-    .impl.min_access_size = 4,
+    .impl.min_access_size = 1,
     .impl.max_access_size = 4,
 };
 
