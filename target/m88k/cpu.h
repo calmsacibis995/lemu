@@ -224,4 +224,7 @@ G_NORETURN void m88k_raise(CPUM88KState *env, int excp, uintptr_t ra);
 #define TB_FLAGS_PSR    (PSR_MODE | PSR_SFD1 | PSR_MXM)
 #define TB_FLAGS_DFLAG  1
 
+/* The branch of the idle loop of DG/UX, bb1 lo,r13,.-24 */
+#define M88K_DGUX_IDLE_BRANCH   0xd94dfffa
+
 #endif /* M88K_CPU_H */

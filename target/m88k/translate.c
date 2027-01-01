@@ -45,6 +45,7 @@ typedef struct DisasContext {
     uint32_t flags;
     int mem_idx;
     bool idle_detect;
+    uint32_t insn;              /* the current one */
 
     /* The branch before the current instruction, and the one that it is */
     SlotKind slot, new_slot;
@@ -1111,12 +1112,23 @@ static bool is_idle_loop(DisasContext *dc, uint32_t dest)
            !(dc->regs_read & dc->regs_written);
 }
 
+/* Maybe the idle loop of DG/UX, which has a counter: the helper looks */
+static bool is_dgux_idle_loop(DisasContext *dc, uint32_t dest)
+{
+    return dc->idle_detect && dc->insn == M88K_DGUX_IDLE_BRANCH &&
+           dc->slot == SLOT_NONE && is_super(dc) &&
+           dest == (uint32_t)dc->base.pc_next - 24;
+}
+
 static void gen_goto(DisasContext *dc, int n, uint32_t dest)
 {
     if (is_idle_loop(dc, dest)) {
         tcg_gen_movi_i32(cpu_pc, dest);
         gen_helper_idle(tcg_env, dc->loads ? dc->load_addr : cpu_pc,
                         tcg_constant_i32(dc->loads));
+    } else if (is_dgux_idle_loop(dc, dest)) {
+        tcg_gen_movi_i32(cpu_pc, dest);
+        gen_helper_dgux_idle(tcg_env);
     }
     if (translator_use_goto_tb(&dc->base, dest)) {
         tcg_gen_goto_tb(n);
@@ -1431,6 +1443,7 @@ static void m88k_tr_translate_insn(DisasContextBase *dcb, CPUState *cs)
 
     /* What is known about the result of cmp is for the next branches only */
     tcg_set_insn_start_param(dc->base.insn_start, 2, insn);
+    dc->insn = insn;
 
     if (!decode(dc, insn)) {
         unsigned major = insn >> 26;

@@ -17,6 +17,7 @@ DEF_HELPER_FLAGS_2(fldcr, TCG_CALL_NO_WG, i32, env, i32)
 DEF_HELPER_FLAGS_3(fstcr, TCG_CALL_NO_WG, void, env, i32, i32)
 DEF_HELPER_1(rte, void, env)
 DEF_HELPER_FLAGS_3(idle, TCG_CALL_NO_WG, void, env, i32, i32)
+DEF_HELPER_1(dgux_idle, void, env)
 
 DEF_HELPER_FLAGS_3(fadd_s, TCG_CALL_NO_WG, i32, env, i32, i32)
 DEF_HELPER_FLAGS_3(fsub_s, TCG_CALL_NO_WG, i32, env, i32, i32)

@@ -26,6 +26,7 @@
 #define IDLE_NS         (1 * SCALE_MS)
 #define IDLE_RAM_LOOPS  50
 #define IDLE_RAM_NS     (10 * SCALE_MS)
+#define IDLE_DGUX_NS    (3 * SCALE_MS)
 
 const char *m88k_exception_name(int index)
 {
@@ -416,6 +417,57 @@ void HELPER(idle)(CPUM88KState *env, uint32_t addr, uint32_t loads)
     env->idle = true;
     timer_mod(cpu->idle_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                                (ram ? IDLE_RAM_NS : IDLE_NS));
+    cs->halted = 1;
+    cs->exception_index = EXCP_HLT;
+    cpu_loop_exit(cs);
+}
+
+/*
+ * The idle loop of DG/UX looks 10000 times at the flag which says that there
+ * is work, and then once at the lists of the threads. The translator calls
+ * this from its branch back, with the PC at the start of the loop. Let the
+ * host sleep until an interrupt, or for as long as an MC88100 needs for the
+ * loop, and then end it.
+ */
+void HELPER(dgux_idle)(CPUM88KState *env)
+{
+    static const uint32_t loop[] = {
+        0x15bb0810,             /* ld     r13,r27,0x810 (the number of the CPU) */
+        0xf1ada007,             /* mak    r13,r13,0<7> */
+        0xf5ad0c07,             /* ld.bu  r13,r13,r7 */
+        0xedad0004,             /* bcnd.n ne0,r13,.+16 */
+        0x616b0001,             /* addu   r11,r11,1 */
+        0xf5ab7c0c,             /* cmp    r13,r11,r12 */
+        M88K_DGUX_IDLE_BRANCH,  /* bb1    lo,r13,.-24 */
+    };
+    M88KCPU *cpu = env_archcpu(env);
+    CPUState *cs = CPU(cpu);
+    const uint8_t *code;
+
+    if (env->idle_pc != env->pc) {
+        env->idle_pc = env->pc;
+        env->idle_count = 0;
+    }
+    if (++env->idle_count < IDLE_RAM_LOOPS || (env->cr[CR_PSR] & PSR_IND)) {
+        return;
+    }
+    env->idle_count = 0;
+    if ((env->pc & ~TARGET_PAGE_MASK) + sizeof(loop) > TARGET_PAGE_SIZE) {
+        return;
+    }
+    code = tlb_vaddr_to_host(env, env->pc, MMU_INST_FETCH, MMU_CODE_SUPER_IDX);
+    if (!code) {
+        return;
+    }
+    for (int i = 0; i < ARRAY_SIZE(loop); i++) {
+        if (ldl_be_p(code + 4 * i) != loop[i]) {
+            return;
+        }
+    }
+    env->r[11] = env->r[12] - 1;
+    env->idle = true;
+    timer_mod(cpu->idle_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                               IDLE_DGUX_NS);
     cs->halted = 1;
     cs->exception_index = EXCP_HLT;
     cpu_loop_exit(cs);
