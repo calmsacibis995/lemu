@@ -69,13 +69,28 @@ static bool vidc_interlaced(AcornVIDCState *s)
     return ((s->control >> 6) & 1) && lines <= 300;
 }
 
+/*
+ * The high resolution mono monitor (monitor type 2, mode 23) has its own
+ * socket on the A400, A500 and R200 machines: each 4-bit pixel of VIDC
+ * goes through a shift register there and comes out as four pixels at
+ * 96 MHz, so a frame of 288 by 896 in 4 bpp shows 1152 by 896.  No other
+ * mode is so tall and so narrow.
+ */
+static bool vidc_hires_mono(AcornVIDCState *s)
+{
+    int w = (vidc_raw(s, VIDC_HDER) - (int)vidc_raw(s, VIDC_HDSR)) * 2;
+    int h = vidc_raw(s, VIDC_VDER) - (int)vidc_raw(s, VIDC_VDSR);
+
+    return vidc_bpp_shift(s) == 2 && w > 0 && w <= 400 && h >= 800;
+}
+
 /* Display area, from the timing registers (as MAME works them out) */
 static void vidc_geometry(AcornVIDCState *s, int *w, int *h)
 {
     int x0 = vidc_raw(s, VIDC_HDSR), x1 = vidc_raw(s, VIDC_HDER);
     int y0 = vidc_raw(s, VIDC_VDSR), y1 = vidc_raw(s, VIDC_VDER);
 
-    *w = (x1 - x0) * 2;
+    *w = (x1 - x0) * (vidc_hires_mono(s) ? 8 : 2);
     *h = (y1 - y0) << vidc_interlaced(s);
     if (*w <= 0 || *w > 2048 || *h <= 0 || *h > 1024) {
         *w = 640;
@@ -132,11 +147,70 @@ void acorn_vidc_write(AcornVIDCState *s, uint32_t val)
 
 /* ---- display ---- */
 
+/* Four pixels of the mono monitor: a palette entry's low bits, bit 0 first */
+static void vidc_mono_pixels(uint32_t *dst, uint16_t entry)
+{
+    for (int i = 0; i < 4; i++) {
+        dst[i] = vidc_rgb((entry >> i) & 1 ? 0xfff : 0);
+    }
+}
+
 static uint8_t vidc_ram_byte(AcornVIDCState *s, uint32_t addr)
 {
     uint8_t *ram = memory_region_get_ram_ptr(s->ram);
 
     return ram[addr % s->ram_size];
+}
+
+/* The picture and the pointer on the high resolution mono monitor */
+static void vidc_draw_mono(AcornVIDCState *s, uint32_t *dst, int stride,
+                           int w, int h)
+{
+    AcornMEMCState *m = s->memc;
+    uint32_t addr = m->vinit;
+    /* the pointer's position has two more bits here, for the shifter */
+    int cx = (int)((s->regs[VIDC_HCSR] >> 11) & 0x1fff) -
+             (int)vidc_raw(s, VIDC_HDSR) * 8;
+    int cy0 = vidc_raw(s, VIDC_VCSR), cy1 = vidc_raw(s, VIDC_VCER);
+    int dy = vidc_raw(s, VIDC_VDSR);
+    uint32_t caddr = m->cinit;
+
+    for (int y = 0; y < h; y++) {
+        uint32_t *row = dst + y * stride;
+
+        for (int x = 0; x + 8 <= w; x += 8) {
+            uint8_t b = vidc_ram_byte(s, addr);
+
+            vidc_mono_pixels(row + x, s->palette[b & 15]);
+            vidc_mono_pixels(row + x + 4, s->palette[b >> 4]);
+            if (++addr >= m->vend + 16) {
+                addr = m->vstart;
+            }
+        }
+    }
+    if (!s->regs[VIDC_VCER]) {
+        return;
+    }
+    for (int y = cy0; y < cy1; y++) {
+        for (int x = 0; x < 32; x++) {
+            uint8_t b = vidc_ram_byte(s, caddr + x / 4);
+            unsigned c = (b >> (x % 4 * 2)) & 3;
+            uint32_t px[4];
+
+            if (!c || y < dy || y - dy >= h) {
+                continue;
+            }
+            vidc_mono_pixels(px, s->cursor_pal[c - 1]);
+            for (int i = 0; i < 4; i++) {
+                int sx = cx + x * 4 + i;
+
+                if (sx >= 0 && sx < w) {
+                    dst[(y - dy) * stride + sx] = px[i];
+                }
+            }
+        }
+        caddr += 8;
+    }
 }
 
 static bool vidc_update(void *opaque)
@@ -176,6 +250,12 @@ static bool vidc_update(void *opaque)
     end = m->vend + 16;
     addr = m->vinit;
     lines = vidc_interlaced(s) ? h / 2 : h;
+
+    if (vidc_hires_mono(s)) {
+        vidc_draw_mono(s, dst, stride, w, h);
+        qemu_console_update_full(s->con);
+        return true;
+    }
 
     for (int y = 0; y < lines; y++) {
         uint32_t *row = dst + (y << vidc_interlaced(s)) * stride;
