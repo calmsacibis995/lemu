@@ -128,6 +128,7 @@ void ne2000_reset(NE2000State *s)
 
     s->cmd = E8390_NODMA | E8390_STOP; /* DP8390 reset command: 0x21. */
     s->isr = ENISR_RESET;
+    s->imr = 0; /* the DP8390 clears it on reset */
     qemu_set_irq(s->irq, 0);
     memset(s->mem, 0, 32); /* Rebuild the fixed station-address PROM. */
     memcpy(s->mem, &s->c.macaddr, 6);
