@@ -119,6 +119,8 @@ open a pull request.
 | Windows NT | PC (x86) | [3.1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt31x86-lemu.tar.lz), [3.51](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt351x86-lemu.tar.lz), [4.0](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt40x86-lemu.tar.lz) |
 | Windows Server | Itanium 2 virtual PC | [2003](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k3ia64-lemu.tar.lz), [2008](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k8ia64-lemu.tar.lz) |
 | Windows XP | ARM64 virtual machine | [PiXP RC1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-arm/pixp-arm64-lemu.tar.lz) |
+| xv6 | RISC-V virtual machine | [RISC-V](https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-riscv64-lemu.tar.lz) |
+| xv6 | PC (x86-64) | [x86-64](https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-x86_64-lemu.tar.lz) |
 <!-- kits end -->
 
 ### No kit link yet
@@ -156,8 +158,6 @@ a kit of one, add its link.
 | Solaris | Sun Ultra 2 (UltraSPARC) | [2.6](machines/ultra2/sol26/run.sh), [7](machines/ultra2/sol7/run.sh), [8](machines/ultra2/sol8/run.sh), [9](machines/ultra2/sol9/run.sh), [10](machines/ultra2/sol10/run.sh) |
 | UniPlus+ | Apple Lisa 2 (68000) | [1.4](machines/lisa/uniplus14/run.sh) |
 | XENIX | Apple Lisa 2 (68000) | [3.0](machines/lisa/xenix30/run.sh) |
-| xv6 | RISC-V virtual machine | [RISC-V](machines/riscv-virt/xv6/run.sh) |
-| xv6 | PC (x86-64) | [x86-64](machines/pc/xv6/run.sh) |
 <!-- wanted end -->
 
 ## Build

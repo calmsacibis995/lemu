@@ -1295,9 +1295,11 @@ system = "xv6"
 version = "RISC-V"
 machine = "RISC-V virtual machine"
 run = "riscv-virt/xv6"
+url = "https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-riscv64-lemu.tar.lz"
 
 [[kit]]
 system = "xv6"
 version = "x86-64"
 machine = "PC (x86-64)"
 run = "pc/xv6"
+url = "https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-x86_64-lemu.tar.lz"
