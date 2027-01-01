@@ -32,6 +32,7 @@
 #include "qemu/timer.h"
 #include "qemu/log.h"
 #include "hw/isa/i8259_internal.h"
+#include "migration/vmstate.h"
 #include "trace.h"
 #include "qom/object.h"
 
@@ -693,6 +694,45 @@ static const Property i8259_pic_properties[] = {
     DEFINE_PROP_UINT16("level-irqs", I8259PICState, level_irqs, 0),
 };
 
+/*
+ * The latched INTACK vector is only valid between the CPU's external
+ * acknowledge and the following processor INTACK read.  Migrate it in a
+ * subsection that is only sent when a vector is actually latched, so
+ * machines that never use the latching path (the common case) produce
+ * the same migration stream as before.
+ */
+static bool i8259_pic_latched_intack_needed(void *opaque)
+{
+    I8259PICState *s = opaque;
+
+    return s->latched_intack_valid;
+}
+
+static const VMStateDescription vmstate_i8259_pic_latched_intack = {
+    .name = "i8259-pic/latched-intack",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = i8259_pic_latched_intack_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_INT32(latched_intack, I8259PICState),
+        VMSTATE_BOOL(latched_intack_valid, I8259PICState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static const VMStateDescription vmstate_i8259_pic = {
+    .name = "i8259-pic",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_i8259_pic_latched_intack,
+        NULL
+    },
+};
+
 static void i8259_pic_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -701,6 +741,7 @@ static void i8259_pic_class_init(ObjectClass *klass, const void *data)
     dc->realize = i8259_pic_realize;
     device_class_set_legacy_reset(dc, i8259_pic_reset);
     device_class_set_props(dc, i8259_pic_properties);
+    dc->vmsd = &vmstate_i8259_pic;
     ic->get_statistics = i8259_pic_get_statistics;
     ic->print_info = i8259_pic_print_info;
     /*
