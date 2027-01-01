@@ -3972,9 +3972,12 @@ static void test_serial_telnet(void)
     qobject_unref(telnet_ok(qts, "serial-write",
                             telnet_args("port", "telnet0", "text",
                                         "a\\r\\nb\\xff")));
+    /* a pause after each of the 5 characters, and after the last one */
     args = telnet_args("port", "telnet0", "text", "x\\r\\ny\\r");
-    qdict_put_int(args, "char-delay-ms", 1);
+    qdict_put_int(args, "char-delay-ms", 50);
+    start = g_get_monotonic_time();
     qobject_unref(telnet_ok(qts, "serial-write", args));
+    g_assert_cmpint(g_get_monotonic_time() - start, >=, 5 * 50 * 1000);
 
     /* the server says bye and hangs up: the wait ends at once */
     start = g_get_monotonic_time();

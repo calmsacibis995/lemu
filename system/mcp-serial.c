@@ -483,7 +483,8 @@ static bool coroutine_fn mcp_serial_send(McpSerialPort *port,
         pos += n;
         last_progress = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
         port->last_io_ms = last_progress;
-        if (delay && pos < data->len) {
+        /* after the last one too: the next call may go on with the text */
+        if (delay) {
             mcp_serial_sleep(ctx, delay);
         }
     }
