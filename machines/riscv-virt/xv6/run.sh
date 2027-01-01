@@ -14,6 +14,10 @@ esac
 # The shell is in the window and in the terminal. Ctrl-A c = QEMU monitor, Ctrl-A x = quit.
 # The kernel looks for each virtio device on a fixed bus number.
 # Network: QEMU user mode NAT. init sets 10.0.2.15. tcpecho: telnet 127.0.0.1 10907.
+# Second serial port: the LEMU serial gateway (-chardev bbs). In xv6: get FILE, put FILE, term.
+# BBS_DIR: the folder for the files.
+dir=${BBS_DIR:-files}
+mkdir -p files
 exec "$q" \
  -name "xv6 RISC-V VIRT" \
  -M virt -bios none -kernel kernel -m 128M -smp 3 \
@@ -25,4 +29,5 @@ exec "$q" \
  -device virtio-keyboard-device,bus=virtio-mmio-bus.2 \
  -device virtio-tablet-device,bus=virtio-mmio-bus.3 \
  -serial mon:stdio \
+ -chardev "bbs,id=gateway,dir=$dir" -serial chardev:gateway \
  "$@"

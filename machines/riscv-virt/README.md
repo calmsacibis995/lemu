@@ -35,6 +35,13 @@ What the patch adds:
 - `gfx()`: a program takes the screen, copies pixels to it and reads events
   (Linux's codes). The console comes back when it exits. `waitio()` waits for
   a socket, an event or some ticks. See `kernel/gfx.h`.
+- `kernel/serial.c`: the second serial port as the file `serial`, for the
+  serial gateway (`-chardev bbs,id=gw,dir=FOLDER -serial chardev:gw`), with
+  the programs `get`, `put` (YMODEM) and `term`. `start.c` looks in the device
+  tree if the port is there. The file `keys` gives the console's keys one at a
+  time. The x86-64 xv6 (`../pc/xv6`) has the same files.
+- `kernel/vt.h`: the screen's console is a VT100 of 80 columns, for telnet and
+  ssh in `term`.
 - Programs can read the `time` counter (10 MHz).
 - TCP: a new source port for each connection (slirp still has the old one),
   RST ends a connection, closed connections are freed, segments out of order

@@ -142,6 +142,7 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 r=$t/$k
 mkdir -p "$r/bin/share/qemu/keymaps"
+[ $g != xv6 ] || mkdir "$r/files"      # for the serial gateway
 
 for x in $disks; do
     qemu-img convert -O qcow2 "$vm/disk/$x.qcow2" "$r/$x.qcow2"

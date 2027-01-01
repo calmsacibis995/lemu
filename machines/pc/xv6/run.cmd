@@ -6,6 +6,7 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set arch=arm64
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set arch=arm64
 rem xv6 for x86-64 on a PC: see run.sh and README.txt.
 rem Ctrl-A c = QEMU monitor, Ctrl-A x = quit.
+if not exist files mkdir files
 bin\windows-%arch%\qemu-system-x86_64.exe ^
  -name "xv6 X86_64 PC" ^
  -M pc -m 512 -smp 2 ^
@@ -14,4 +15,5 @@ bin\windows-%arch%\qemu-system-x86_64.exe ^
  -vga std ^
  -nic none ^
  -serial mon:stdio ^
+ -chardev bbs,id=gateway,dir=files -serial chardev:gateway ^
  %*

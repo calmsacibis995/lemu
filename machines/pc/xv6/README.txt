@@ -6,13 +6,18 @@ Commands: ls shows them all. cat README, echo hi > f, wc f, mkdir d, grep xv6 RE
 Ctrl-P lists the processes. Ctrl-D in the shell starts a new shell.
 To stop, close the window or press Ctrl-A x in the terminal. xv6 has no shutdown command. Its file system has a log: nothing breaks.
 usertests runs xv6's own tests in about a minute, once on each new disk. The lines "trap 14" and "allocuvm out of memory" in it belong to the tests. The end must be ALL TESTS PASSED.
-This xv6 has no network and no X11. xv6 with TCP/IP and a web browser: xv6-riscv64-lemu.
+Files and other computers: xv6's second serial port has LEMU's serial gateway.
+- get FILE copies a file from this kit's files folder into xv6, put FILE copies one from xv6 to it. A file of xv6 has at most 70 KB and a name of 14 characters.
+- term opens the gateway's prompt, lemu>. help lists its commands: dir, telnet HOST, ssh USER@HOST. Ctrl-\ ends term.
+- BBS_DIR=/some/folder ./run.sh takes another folder. Give xv6-riscv64-lemu the same folder, and the two exchange files.
+
+This xv6 has no TCP/IP and no X11. xv6 with TCP/IP and a web browser: xv6-riscv64-lemu.
 
 Your own xv6: xv6.img and fs.img are the files that make writes. Copy yours over them.
 
 What is in it
 - jserv/xv6-x86_64 (commit 117208b, 2023-07-22), https://github.com/jserv/xv6-x86_64: Brian Swetland's 64-bit port of MIT's xv6, kept up by Jim Huang. MIT itself has only a 32-bit x86 xv6 (no longer developed) and a RISC-V one.
-- Changes, in the Makefile only: the programs have no debug data, because a file of xv6 has at most 70 KB, and one warning of newer GCCs is off. The patch: https://github.com/tenox7/lemu, machines/pc/xv6/xv6-x86_64.patch.
+- Changes: a driver for the second serial port (COM2) with get, put and term, a VT100 on the screen for telnet and ssh, a larger file system (4 MB), and the programs have no debug data, because a file of xv6 has at most 70 KB. The patch: https://github.com/tenox7/lemu, machines/pc/xv6/xv6-x86_64.patch.
 - LICENSE-xv6: the licence of xv6 (MIT). Built with GCC 14.2.
 An idle VM uses about 1% of a host core.
 macOS: if the binary is blocked, run xattr -cr . in this folder.

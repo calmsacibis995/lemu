@@ -13,12 +13,18 @@ Network: 10.0.2.15 on QEMU user mode NAT. init sets it at the start. ifconfig sh
 tcpecho answers what you send: type tcpecho in xv6, then telnet 127.0.0.1 10907 on your computer.
 Mouse: the pointer is absolute, and the window never grabs it. Only Archaic uses it.
 
+Files and other computers: xv6's second serial port has LEMU's serial gateway.
+- get FILE copies a file from this kit's files folder into xv6, put FILE copies one from xv6 to it. A file of xv6 has at most 268 KB and a name of 14 characters.
+- term opens the gateway's prompt, lemu>. help lists its commands: dir, telnet HOST, ssh USER@HOST. Ctrl-\ ends term.
+- BBS_DIR=/some/folder ./run.sh takes another folder. Give xv6-x86_64-lemu the same folder, and the two exchange files.
+MIT's own xv6 (run-mit.sh) has no driver for it.
+
 usertests -q runs xv6's own tests in about 3 minutes. The lines "usertrap(): unexpected scause" in it belong to the tests. The end must be ALL TESTS PASSED.
 
 Your own xv6: kernel and fs.img are the files that xv6's make writes (kernel/kernel and fs.img). Copy yours over kernel-mit and fs-mit.img and start ./run-mit.sh.
 
 What is in it
-- kernel, fs.img: pandax381/xv6-riscv-net by YAMAMOTO Masaya (commit 449c80d671, 2025-08-22: xv6 with the TCP/IP stack microps and virtio-net, https://github.com/pandax381/xv6-riscv-net), with changes for this kit: the screen (ramfb, 1024 x 768) with a text console, a keyboard and a mouse driver (virtio-input), the system calls gfx and waitio, TCP repairs (source ports, reset, closed connections, the order of segments on more than one CPU), a default gateway and larger kernel stacks. The patch: https://github.com/tenox7/lemu, machines/riscv-virt/xv6/xv6-riscv-lemu.patch.
+- kernel, fs.img: pandax381/xv6-riscv-net by YAMAMOTO Masaya (commit 449c80d671, 2025-08-22: xv6 with the TCP/IP stack microps and virtio-net, https://github.com/pandax381/xv6-riscv-net), with changes for this kit: the screen (ramfb, 1024 x 768) with a text console, a keyboard and a mouse driver (virtio-input), a driver for the second serial port with get, put and term, the system calls gfx and waitio, TCP repairs (source ports, reset, closed connections, the order of segments on more than one CPU), a default gateway and larger kernel stacks. The patch: https://github.com/tenox7/lemu, machines/riscv-virt/xv6/xv6-riscv-lemu.patch.
 - kernel-mit, fs-mit.img: mit-pdos/xv6-riscv (commit fa2ddcb, 2026-10-30, https://github.com/mit-pdos/xv6-riscv), no changes.
 - archaic: https://github.com/tenox7/archaic.
 - LICENSE-xv6: the licence of xv6 (MIT). Built with GCC 14.2.

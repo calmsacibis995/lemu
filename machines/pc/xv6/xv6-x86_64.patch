@@ -1,0 +1,1289 @@
+diff --git a/Makefile b/Makefile
+index 32aa498..eab044f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -24,6 +24,8 @@ HOST_CC ?= gcc
+ # specify OPT to enable optimizations. improves performance, but may make
+ # debugging more difficult
+ OPT ?= -O0
++# GCC 12 and newer: the shell's runcmd() never returns
++OPT += $(shell $(CROSS_COMPILE)gcc -Wno-infinite-recursion -E -x c /dev/null >/dev/null 2>&1 && echo -Wno-infinite-recursion)
+ 
+ OBJS := \
+ 	bio.o \
+@@ -44,6 +46,7 @@ OBJS := \
+ 	picirq.o \
+ 	pipe.o \
+ 	proc.o \
++	serial.o \
+ 	spinlock.o \
+ 	string.o \
+ 	swtch$(BITS).o \
+@@ -194,6 +197,8 @@ $(FS_DIR)/%: $(UOBJ_DIR)/%.o $(ULIB)
+ 	$(LD) $(LDFLAGS_user) -o $@ $^
+ 	$(OBJDUMP) -S $@ > $(OUT)/$*.asm
+ 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $(OUT)/$*.sym
++	# no debug data in the file system: a file has at most 70 KB
++	$(OBJCOPY) -S $@
+ 
+ $(FS_DIR)/forktest: $(UOBJ_DIR)/forktest.o $(ULIB)
+ 	@mkdir -p $(FS_DIR)
+@@ -224,15 +229,18 @@ UPROGS := \
+ 	chmod \
+ 	echo \
+ 	forktest \
++	get \
+ 	grep \
+ 	init \
+ 	kill \
+ 	ln \
+ 	ls \
+ 	mkdir \
++	put \
+ 	rm \
+ 	sh \
+ 	stressfs \
++	term \
+ 	usertests \
+ 	wc \
+ 	zombie
+diff --git a/include/defs.h b/include/defs.h
+index 6fbddfc..316c23b 100644
+--- a/include/defs.h
++++ b/include/defs.h
+@@ -165,6 +165,11 @@ extern uint     ticks;
+ void            tvinit(void);
+ extern struct spinlock tickslock;
+ 
++// serial.c
++void            serialinit(void);
++void            serialintr(void);
++void            serialtick(void);
++
+ // uart.c
+ void		uartearlyinit(void);
+ void            uartinit(void);
+diff --git a/include/file.h b/include/file.h
+index eefb34e..c4328e1 100644
+--- a/include/file.h
++++ b/include/file.h
+@@ -41,6 +41,8 @@ extern struct devsw devsw[];
+ // major device numbers
+ #define CONSOLE 1
+ #define CPUID   2
++#define SERIAL  3   // the second serial port
++#define KEYS    4   // the console's keys, one at a time
+ 
+ //PAGEBREAK!
+ // Blank page.
+diff --git a/include/param.h b/include/param.h
+index a7e90ef..045d8a7 100644
+--- a/include/param.h
++++ b/include/param.h
+@@ -10,5 +10,5 @@
+ #define MAXOPBLOCKS  10  // max # of blocks any FS op writes
+ #define LOGSIZE      (MAXOPBLOCKS*3)  // max data blocks in on-disk log
+ #define NBUF         (MAXOPBLOCKS*3)  // size of disk block cache
+-#define FSSIZE       1000  // size of file system in blocks
++#define FSSIZE       8000  // size of file system in blocks
+ 
+diff --git a/include/traps.h b/include/traps.h
+index 0bd1fd8..0b77918 100644
+--- a/include/traps.h
++++ b/include/traps.h
+@@ -31,6 +31,7 @@
+ 
+ #define IRQ_TIMER        0
+ #define IRQ_KBD          1
++#define IRQ_COM2         3
+ #define IRQ_COM1         4
+ #define IRQ_IDE         14
+ #define IRQ_ERROR       19
+diff --git a/kernel/console.c b/kernel/console.c
+index c00b9c0..a70aabe 100644
+--- a/kernel/console.c
++++ b/kernel/console.c
+@@ -139,35 +139,69 @@ panic(char *s)
+ #define CRTPORT 0x3d4
+ static ushort *crt = (ushort*)P2V(0xb8000);  // CGA memory
+ 
++#define VTROWS 24
++#define VTCOLS 80
++#define VTSCROLL(top, bot) scrollup(top, bot)
++
++static int
++vtpeek(int r, int c)
++{
++  ushort v = crt[r*80 + c];
++
++  return (v & 0x7f) | (v >> 8 == 0x70 ? 0x80 : 0);
++}
++
++static void
++vtpoke(int r, int c, int ch)
++{
++  crt[r*80 + c] = (ch & 0x7f) | (ch & 0x80 ? 0x7000 : 0x0700);  // black on white
++}
++
++static int
++scrollup(int top, int bot)
++{
++  int c;
++
++  memmove(crt + top*80, crt + (top+1)*80, sizeof(crt[0])*(bot-top)*80);
++  for(c = 0; c < 80; c++)
++    vtpoke(bot, c, ' ');
++  return 1;
++}
++
++#include "vt.h"
++
+ static void
+ cgaputc(int c)
+ {
++  static int started;
+   int pos;
+-  
+-  // Cursor position: col + 80*row.
+-  outb(CRTPORT, 14);
+-  pos = inb(CRTPORT+1) << 8;
+-  outb(CRTPORT, 15);
+-  pos |= inb(CRTPORT+1);
+ 
+-  if(c == '\n')
+-    pos += 80 - pos%80;
+-  else if(c == BACKSPACE){
+-    if(pos > 0) --pos;
+-  } else
+-    crt[pos++] = (c&0xff) | 0x0700;  // black on white
+-  
+-  if((pos/80) >= 24){  // Scroll up.
+-    memmove(crt, crt+80, sizeof(crt[0])*23*80);
+-    pos -= 80;
+-    memset(crt+pos, 0, sizeof(crt[0])*(24*80 - pos));
++  if(!started){
++    // go on below the BIOS's text
++    started = 1;
++    outb(CRTPORT, 14);
++    pos = inb(CRTPORT+1) << 8;
++    outb(CRTPORT, 15);
++    pos |= inb(CRTPORT+1);
++    if(pos >= 24*80){
++      memmove(crt, crt+80, sizeof(crt[0])*24*80);
++      pos = 23*80 + pos%80;
++    }
++    vt.row = pos/80;
++    vt.col = pos%80;
+   }
+-  
++
++  if(c == BACKSPACE)
++    vterase();
++  else
++    vtputc(c & 0xff);
++
++  // Cursor position: col + 80*row.
++  pos = vt.row*80 + (vt.col < 80 ? vt.col : 79);
+   outb(CRTPORT, 14);
+   outb(CRTPORT+1, pos>>8);
+   outb(CRTPORT, 15);
+   outb(CRTPORT+1, pos);
+-  crt[pos] = ' ' | 0x0700;
+ }
+ 
+ void
+@@ -193,17 +227,44 @@ struct {
+   uint r;  // Read index
+   uint w;  // Write index
+   uint e;  // Edit index
++  int raw; // keysread() has the keyboard
+ } input;
+ 
+ #define C(x)  ((x)-'@')  // Control-x
+ 
++extern int kbdgetc(void);
++
++static void
++rawkey(int c)
++{
++  if(c != 0 && input.e-input.r < INPUT_BUF){
++    input.buf[input.e++ % INPUT_BUF] = c;
++    input.w = input.e;
++    wakeup(&input.r);
++  }
++}
++
+ void
+ consoleintr(int (*getc)(void))
+ {
++  // kbd.h's KEY_HOME to KEY_DEL, as a terminal sends them
++  static char *keys[] = { "[H", "[F", "[A", "[B", "[D", "[C", "[5~", "[6~", "[2~", "[3~" };
++  char *s;
+   int c;
+ 
+   acquire(&input.lock);
+   while((c = getc()) >= 0){
++    if(input.raw){
++      if(getc == kbdgetc && c >= 0xe0 && c < 0xe0 + NELEM(keys)){
++        rawkey('\033');
++        s = keys[c - 0xe0];
++        rawkey(vt.app && s[1] >= 'A' && s[1] <= 'H' ? 'O' : *s);
++        while(*++s)
++          rawkey(*s);
++      } else
++        rawkey(c);
++      continue;
++    }
+     switch(c){
+     case C('Z'): // reboot
+       lidt(0,0);
+@@ -249,6 +310,7 @@ consoleread(struct inode *ip, char *dst, int n)
+   iunlock(ip);
+   target = n;
+   acquire(&input.lock);
++  input.raw = 0;
+   while(n > 0){
+     while(input.r == input.w){
+       if(proc->killed){
+@@ -259,6 +321,8 @@ consoleread(struct inode *ip, char *dst, int n)
+       sleep(&input.r, &input.lock);
+     }
+     c = input.buf[input.r++ % INPUT_BUF];
++    if(c == '\r')  // typed while it was raw
++      c = '\n';
+     if(c == C('D')){  // EOF
+       if(n < target){
+         // Save ^D for next time, to make sure
+@@ -278,6 +342,32 @@ consoleread(struct inode *ip, char *dst, int n)
+   return target - n;
+ }
+ 
++// Reads from the file "keys": each key at once, with no echo and no special keys.
++// consoleread() ends this.
++int
++keysread(struct inode *ip, char *dst, int n)
++{
++  int i;
++
++  iunlock(ip);
++  acquire(&input.lock);
++  input.raw = 1;
++  input.w = input.e;
++  while(input.r == input.w){
++    if(proc->killed){
++      release(&input.lock);
++      ilock(ip);
++      return -1;
++    }
++    sleep(&input.r, &input.lock);
++  }
++  for(i = 0; i < n && input.r != input.w; i++)
++    dst[i] = input.buf[input.r++ % INPUT_BUF];
++  release(&input.lock);
++  ilock(ip);
++  return i;
++}
++
+ int
+ consolewrite(struct inode *ip, char *buf, int n)
+ {
+@@ -301,6 +391,7 @@ consoleinit(void)
+ 
+   devsw[CONSOLE].write = consolewrite;
+   devsw[CONSOLE].read = consoleread;
++  devsw[KEYS].read = keysread;
+   cons.locking = 1;
+ 
+   picenable(IRQ_KBD);
+diff --git a/kernel/main.c b/kernel/main.c
+index 900b632..a6b06ba 100644
+--- a/kernel/main.c
++++ b/kernel/main.c
+@@ -29,6 +29,7 @@ main(void)
+   ioapicinit();    // another interrupt controller
+   consoleinit();   // I/O devices & their interrupts
+   uartinit();      // serial port
++  serialinit();    // the second one
+   pinit();         // process table
+   tvinit();        // trap vectors
+   binit();         // buffer cache
+diff --git a/kernel/serial.c b/kernel/serial.c
+new file mode 100644
+index 0000000..db132b1
+--- /dev/null
++++ b/kernel/serial.c
+@@ -0,0 +1,232 @@
++//
++// The second serial port (16550A) as the device file "serial", for LEMU's serial
++// gateway: see user/term.c, get.c and put.c. The console has the first port.
++//
++// read() gives what is there, and waits up to a second for the first byte:
++// 0 means that nothing came. write() waits while the other side holds CTS low.
++// Without a second port both give -1.
++//
++#include "types.h"
++#include "param.h"
++#include "spinlock.h"
++#include "fs.h"
++#ifdef __riscv
++#include "sleeplock.h"
++#include "file.h"
++#include "memlayout.h"
++#include "riscv.h"
++#include "proc.h"
++#include "defs.h"
++
++#define SECOND 10              // ticks
++#define in(r) (((volatile uchar*)UART1)[r])
++#define out(r, v) (((volatile uchar*)UART1)[r] = (v))
++#define there() uart1          // start.c looked for it
++#define dead() killed(myproc())
++#else
++#include "defs.h"
++#include "file.h"
++#include "mmu.h"
++#include "proc.h"
++#include "traps.h"
++#include "x86.h"
++
++#define SECOND 100
++#define COM2 0x2f8
++#define in(r) inb(COM2 + (r))
++#define out(r, v) outb(COM2 + (r), v)
++#define there() (in(LSR) != 0xff)
++#define dead() (proc->killed)
++#endif
++
++#define DATA 0
++#define IER  1                 // 1: interrupt when a byte comes
++#define FCR  2
++#define LCR  3
++#define MCR  4                 // DTR 1, RTS 2, OUT2 8 (a PC's interrupt line)
++#define LSR  5                 // byte there 1, room to send 0x20
++#define MSR  6                 // CTS 0x10
++
++#define BUFSIZE 4096
++
++static struct {
++  struct spinlock lock;
++  int on, full, waiting;
++  uint r, w;
++  uchar buf[BUFSIZE];
++} ser;
++
++// Take the bytes from the port. With no room left, stop the other side.
++static void
++fill(void)
++{
++  int full;
++
++  while(ser.w - ser.r < BUFSIZE && (in(LSR) & 1))
++    ser.buf[ser.w++ % BUFSIZE] = in(DATA);
++  full = ser.w - ser.r == BUFSIZE;
++  if(full != ser.full){
++    ser.full = full;
++    out(MCR, full ? 9 : 11);
++    out(IER, full ? 0 : 1);
++  }
++}
++
++void
++serialintr(void)
++{
++  acquire(&ser.lock);
++  if(ser.on)
++    fill();
++  wakeup(&ser);
++  release(&ser.lock);
++}
++
++// Each tick: read() looks at the time and write() at CTS again.
++void
++serialtick(void)
++{
++  if(ser.waiting)
++    wakeup(&ser);
++}
++
++static void
++waittick(void)
++{
++  ser.waiting++;
++  sleep(&ser, &ser.lock);
++  ser.waiting--;
++}
++
++// The bytes that are there, at most n, one at a time through put().
++static int
++serialget(int n, int (*put)(void*, int, int), void *arg)
++{
++  uint t0 = ticks;
++  int i;
++
++  acquire(&ser.lock);
++  while(ser.on && !dead()){
++    fill();
++    if(n <= 0 || ser.r != ser.w || ticks - t0 >= SECOND)
++      break;
++    waittick();
++  }
++  if(!ser.on || dead()){
++    release(&ser.lock);
++    return -1;
++  }
++  for(i = 0; i < n && ser.r != ser.w; i++){
++    if(put(arg, i, ser.buf[ser.r % BUFSIZE]) < 0)
++      break;
++    ser.r++;
++  }
++  fill();
++  release(&ser.lock);
++  return i;
++}
++
++static int
++serialput(int c)
++{
++  acquire(&ser.lock);
++  while(ser.on && !dead() && (in(LSR) & 0x20 && in(MSR) & 0x10) == 0)
++    waittick();
++  if(!ser.on || dead()){
++    release(&ser.lock);
++    return -1;
++  }
++  out(DATA, c);
++  release(&ser.lock);
++  return 0;
++}
++
++#ifdef __riscv
++struct dst { int user; uint64 a; };
++
++static int
++putbyte(void *arg, int i, int c)
++{
++  struct dst *d = arg;
++  char b = c;
++
++  return either_copyout(d->user, d->a + i, &b, 1);
++}
++
++static int
++serialread(int user, uint64 a, int n)
++{
++  struct dst d = { user, a };
++
++  return serialget(n, putbyte, &d);
++}
++
++static int
++serialwrite(int user, uint64 a, int n)
++{
++  uchar c;
++  int i;
++
++  for(i = 0; i < n; i++)
++    if(either_copyin(&c, user, a + i, 1) < 0 || serialput(c) < 0)
++      return i ? i : -1;
++  return i;
++}
++#else
++static int
++putbyte(void *arg, int i, int c)
++{
++  ((char*)arg)[i] = c;
++  return 0;
++}
++
++static int
++serialread(struct inode *ip, char *a, int n)
++{
++  int r;
++
++  iunlock(ip);
++  r = serialget(n, putbyte, a);
++  ilock(ip);
++  return r;
++}
++
++static int
++serialwrite(struct inode *ip, char *a, int n)
++{
++  int i;
++
++  iunlock(ip);
++  for(i = 0; i < n; i++)
++    if(serialput(a[i] & 0xff) < 0){
++      if(i == 0)
++        i = -1;
++      break;
++    }
++  ilock(ip);
++  return i;
++}
++#endif
++
++void
++serialinit(void)
++{
++  initlock(&ser.lock, "serial");
++  devsw[SERIAL].read = serialread;
++  devsw[SERIAL].write = serialwrite;
++  if(!there())
++    return;
++  out(IER, 0);
++  out(LCR, 0x80);              // 115200 bits/s on a PC; QEMU takes any speed
++  out(DATA, 1);
++  out(IER, 0);
++  out(LCR, 3);                 // 8 data bits, 1 stop bit, no parity
++  out(FCR, 0xc7);              // FIFOs on and empty, interrupt at 14 bytes or a pause
++  ser.on = 1;
++  out(MCR, 11);
++  out(IER, 1);
++#ifndef __riscv
++  picenable(IRQ_COM2);
++  ioapicenable(IRQ_COM2, 0);
++#endif
++}
+diff --git a/kernel/trap.c b/kernel/trap.c
+index d1b37bc..1244c67 100644
+--- a/kernel/trap.c
++++ b/kernel/trap.c
+@@ -55,6 +55,7 @@ trap(struct trapframe *tf)
+       ticks++;
+       wakeup(&ticks);
+       release(&tickslock);
++      serialtick();
+     }
+     lapiceoi();
+     break;
+@@ -66,6 +67,10 @@ trap(struct trapframe *tf)
+     kbdintr();
+     lapiceoi();
+     break;
++  case T_IRQ0 + IRQ_COM2:
++    serialintr();
++    lapiceoi();
++    break;
+   case T_IRQ0 + IRQ_COM1:
+     uartintr();
+     lapiceoi();
+diff --git a/kernel/vt.h b/kernel/vt.h
+new file mode 100644
+index 0000000..987b707
+--- /dev/null
++++ b/kernel/vt.h
+@@ -0,0 +1,215 @@
++//
++// The screen of the console as a small VT100, so that telnet and ssh through the
++// serial gateway (user/term.c) look right. The file that includes it has VTROWS,
++// VTCOLS, vtpeek() and vtpoke(). A cell is a 7-bit character, + 0x80: reverse.
++// As always in xv6, '\n' also goes to the start of the line: ESC D does not.
++//
++static struct {
++  int row, col;                // col can be VTCOLS: the next character wraps
++  int top, bot;                // what scrolls
++  int rev;
++  int app;                     // the arrow keys send ESC O, not ESC [
++  int priv;                    // ESC [ ? ...
++  int srow, scol;
++  int state, n, p[8];
++} vt = { .bot = VTROWS-1 };
++
++// Move the lines top to bot by n: up, or down if n < 0.
++static void
++vtscroll(int top, int bot, int n)
++{
++  int i, r, c, rows = bot - top + 1;
++
++#ifdef VTSCROLL
++  if(n == 1 && VTSCROLL(top, bot))
++    return;
++#endif
++  for(i = 0; i < rows; i++){
++    r = n > 0 ? top + i : bot - i;
++    for(c = 0; c < VTCOLS; c++)
++      vtpoke(r, c, r + n >= top && r + n <= bot ? vtpeek(r + n, c) : ' ');
++  }
++}
++
++static void
++vtdown(void)
++{
++  if(vt.row == vt.bot)
++    vtscroll(vt.top, vt.bot, 1);
++  else if(vt.row < VTROWS-1)
++    vt.row++;
++}
++
++static void
++vtclear(int r, int c, int r1, int c1)   // to r1, c1, without it
++{
++  for(; r < r1 || (r == r1 && c < c1); c++){
++    if(c >= VTCOLS){
++      c = -1;
++      r++;
++      continue;
++    }
++    vtpoke(r, c, ' ');
++  }
++}
++
++static int
++vtlimit(int v, int max)
++{
++  return v < 0 ? 0 : v > max ? max : v;
++}
++
++static void
++vtcsi(int c)
++{
++  int i, a = vt.p[0], n = a ? a : 1, row = vt.row, col = vtlimit(vt.col, VTCOLS-1);
++
++  switch(c){
++  case 'A': row = vtlimit(row - n, VTROWS-1); break;
++  case 'B': row = vtlimit(row + n, VTROWS-1); break;
++  case 'C': col = vtlimit(col + n, VTCOLS-1); break;
++  case 'D': col = vtlimit(col - n, VTCOLS-1); break;
++  case 'G': col = vtlimit(n - 1, VTCOLS-1); break;
++  case 'd': row = vtlimit(n - 1, VTROWS-1); break;
++  case 'H':
++  case 'f':
++    row = vtlimit(n - 1, VTROWS-1);
++    col = vtlimit(vt.p[1] - 1, VTCOLS-1);
++    break;
++  case 'J':
++    vtclear(a ? 0 : row, a ? 0 : col, a == 1 ? row : VTROWS-1, a == 1 ? col + 1 : VTCOLS);
++    break;
++  case 'K':
++    vtclear(row, a ? 0 : col, row, a == 1 ? col + 1 : VTCOLS);
++    break;
++  case 'X':
++    vtclear(row, col, row, vtlimit(col + n, VTCOLS));
++    break;
++  case 'L':
++  case 'M':
++    if(row >= vt.top && row <= vt.bot){
++      n = vtlimit(n, VTROWS);
++      vtscroll(row, vt.bot, c == 'M' ? n : -n);
++    }
++    break;
++  case 'P':
++    for(i = col; i < VTCOLS; i++)
++      vtpoke(row, i, n < VTCOLS - i ? vtpeek(row, i + n) : ' ');
++    break;
++  case '@':
++    for(i = VTCOLS-1; i >= col; i--)
++      vtpoke(row, i, n <= i - col ? vtpeek(row, i - n) : ' ');
++    break;
++  case 'm':
++    for(i = 0; i <= vt.n && i < 8; i++)
++      if(vt.p[i] == 0 || vt.p[i] == 27)
++        vt.rev = 0;
++      else if(vt.p[i] == 7)
++        vt.rev = 0x80;
++    return;
++  case 'r':
++    vt.top = vtlimit(n - 1, VTROWS-1);
++    vt.bot = vt.p[1] ? vtlimit(vt.p[1] - 1, VTROWS-1) : VTROWS-1;
++    if(vt.top >= vt.bot){
++      vt.top = 0;
++      vt.bot = VTROWS-1;
++    }
++    row = col = 0;
++    break;
++  default:
++    return;
++  }
++  vt.row = row;
++  vt.col = col;
++}
++
++static void
++vtescape(int c)
++{
++  int i;
++
++  if(vt.state == 1){           // after ESC
++    vt.state = 0;
++    switch(c){
++    case '[':
++      vt.state = 2;
++      vt.priv = vt.n = 0;
++      for(i = 0; i < 8; i++)
++        vt.p[i] = 0;
++      break;
++    case ']': vt.state = 4; break;
++    case '(':
++    case ')':
++    case '#': vt.state = 3; break;
++    case 'D': vtdown(); break;
++    case 'E': vt.col = 0; vtdown(); break;
++    case 'M':
++      if(vt.row == vt.top)
++        vtscroll(vt.top, vt.bot, -1);
++      else if(vt.row > 0)
++        vt.row--;
++      break;
++    case '7': vt.srow = vt.row; vt.scol = vt.col; break;
++    case '8': vt.row = vt.srow; vt.col = vt.scol; break;
++    }
++  } else if(vt.state == 2){    // ESC [ numbers letter
++    if(c >= '0' && c <= '9'){
++      if(vt.n < 8 && vt.p[vt.n] < 1000)
++        vt.p[vt.n] = vt.p[vt.n]*10 + c - '0';
++    } else if(c == ';'){
++      vt.n++;
++    } else if(c >= '<' && c <= '?'){
++      vt.priv = 1;
++    } else if(c >= '@'){
++      vt.state = 0;
++      if(!vt.priv)
++        vtcsi(c);
++      else if(vt.p[0] == 1 && (c == 'h' || c == 'l'))
++        vt.app = c == 'h';
++    }
++  } else if(vt.state == 3){    // one more character
++    vt.state = 0;
++  } else if(vt.state == 4){    // a window title, up to BEL or ESC \ .
++    if(c == 7)
++      vt.state = 0;
++  }
++}
++
++static void
++vtputc(int c)
++{
++  if(c == 0x1b)
++    vt.state = 1;
++  else if(vt.state)
++    vtescape(c);
++  else if(c == '\n'){
++    vt.col = 0;
++    vtdown();
++  } else if(c == '\r')
++    vt.col = 0;
++  else if(c == '\b'){
++    if(vt.col > 0)
++      vt.col = vtlimit(vt.col, VTCOLS-1) - 1;
++  } else if(c == '\t')
++    vt.col = vtlimit((vt.col + 8) & ~7, VTCOLS-1);
++  else if(c >= ' ' && c != 0x7f && (c < 0x80 || c >= 0xc0)){
++    if(vt.col == VTCOLS){
++      vt.col = 0;
++      vtdown();
++    }
++    vtpoke(vt.row, vt.col++, (c < 0x80 ? c : '?') | vt.rev);   // UTF-8: one ?
++  }
++}
++
++// The console's own backspace: back over the last character, and it goes.
++static void
++vterase(void)
++{
++  if(vt.col > 0)
++    vt.col--;
++  else if(vt.row > 0){
++    vt.row--;
++    vt.col = VTCOLS-1;
++  }
++  vtpoke(vt.row, vt.col, ' ');
++}
+diff --git a/user/gateway.h b/user/gateway.h
+new file mode 100644
+index 0000000..6fe42ce
+--- /dev/null
++++ b/user/gateway.h
+@@ -0,0 +1,35 @@
++//
++// What term, get and put share. They talk to LEMU's serial gateway on the second
++// serial port:  qemu-system-... -chardev bbs,id=gw,dir=FOLDER -serial chardev:gw
++//
++#ifdef __riscv
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "kernel/fcntl.h"
++#include "kernel/fs.h"
++#include "user/user.h"
++#define say(...) printf(__VA_ARGS__)
++#define quit(n) exit(n)
++#define waitchild() wait(0)
++#else
++#include "types.h"
++#include "stat.h"
++#include "fcntl.h"
++#include "fs.h"
++#include "user.h"
++#define say(...) printf(1, __VA_ARGS__)
++#define quit(n) exit()
++#define waitchild() wait()
++#endif
++
++static int port;
++
++static void
++openport(void)
++{
++  port = open("serial", O_RDWR);
++  if(port < 0 || read(port, "", 0) < 0){
++    say("no second serial port (qemu: -chardev bbs,id=gw,dir=FOLDER -serial chardev:gw)\n");
++    quit(1);
++  }
++}
+diff --git a/user/get.c b/user/get.c
+new file mode 100644
+index 0000000..0ab9f34
+--- /dev/null
++++ b/user/get.c
+@@ -0,0 +1,116 @@
++// get FILE...: copy files from the folder of LEMU's serial gateway.
++#include "ymodem.h"
++
++// One block into blk: its number, EOT, CAN, TIMEOUT or BAD. *len is its size.
++#define ENDED  256
++#define CANCEL 257
++
++static int
++block(int *len, int seconds)
++{
++  int c, i, num;
++
++  do {
++    if((c = next(seconds)) < 0)
++      return TIMEOUT;
++    if(c == EOT)
++      return ENDED;
++    if(c == CAN)
++      return next(2) == CAN ? CANCEL : BAD;
++  } while(c != SOH && c != STX);
++  *len = c == STX ? 1024 : 128;
++  num = next(2);
++  if(num < 0 || next(2) != 255 - num)
++    return BAD;
++  for(i = 0; i < *len + 2; i++){
++    if((c = next(2)) < 0)
++      return BAD;
++    blk[i] = c;
++  }
++  return crc16(blk, *len + 2) == 0 ? num : BAD;
++}
++
++// Ask with c until block want is in blk.
++static int
++wantblock(int want, int c, int *len, char *name)
++{
++  int r, tries;
++
++  for(tries = 0; tries < 10; tries++){
++    txc(c);
++    r = block(len, 5);
++    while(r == ((want - 1) & 255) && r != want){   // again: our ACK got lost
++      txc(ACK);
++      r = block(len, 5);
++    }
++    if(r == want || r == ENDED)
++      return r;
++    if(r == CANCEL)
++      stop("cancelled", name);
++    while(next(1) >= 0)
++      ;
++    if(c == ACK)
++      c = NAK;
++  }
++  stop("too many errors", name);
++  return 0;
++}
++
++static void
++get(char *name)
++{
++  int fd, r, len, n, size, want, total = 0;
++  char *info, *file = base(name);
++
++  if(strlen(file) > DIRSIZ){
++    say("%s: the name is too long for xv6 (%d)\n", file, DIRSIZ);
++    return;
++  }
++  command("sb ", name);
++  wantblock(0, 'C', &len, file);
++  for(info = (char*)blk; *info; info++)
++    ;
++  size = atoi(info + 1);
++  if(size > MAXFILE*BSIZE)
++    stop("too large for a file of xv6", file);
++  unlink(file);
++  if((fd = open(file, O_CREATE|O_WRONLY)) < 0)
++    stop("cannot create", file);
++  txc(ACK);
++  r = wantblock(want = 1, 'C', &len, file);
++  while(r != ENDED){
++    n = size - total < len ? size - total : len;
++    if(n > 0 && write(fd, blk, n) != n){
++      close(fd);
++      unlink(file);
++      stop("write error", file);
++    }
++    total += n;
++    want = (want + 1) & 255;
++    r = wantblock(want, ACK, &len, file);
++  }
++  close(fd);
++  txc(ACK);
++  wantblock(0, 'C', &len, file);             // no name: the end
++  txc(ACK);
++  expect("lemu> ", 0, 0);
++  if(total == size)
++    say("%s: %d bytes\n", file, total);
++  else
++    say("%s: only %d of %d bytes\n", file, total, size);
++}
++
++int
++main(int argc, char *argv[])
++{
++  int i;
++
++  if(argc < 2){
++    say("usage: get FILE...  (term, then dir, lists the files)\n");
++    quit(1);
++  }
++  openport();
++  for(i = 1; i < argc; i++)
++    get(argv[i]);
++  quit(0);
++}
+diff --git a/user/init.c b/user/init.c
+index 4c068e7..45b8f24 100644
+--- a/user/init.c
++++ b/user/init.c
+@@ -23,6 +23,8 @@ main(void)
+   dup(0);  // stderr
+ 
+   mknod("cpuid", CPUID, 1);
++  mknod("serial", SERIAL, 1);  // the second serial port
++  mknod("keys", KEYS, 1);
+ 
+   for(;;){
+     printf(1, "init: starting sh\n");
+diff --git a/user/put.c b/user/put.c
+new file mode 100644
+index 0000000..f807fbb
+--- /dev/null
++++ b/user/put.c
+@@ -0,0 +1,106 @@
++// put FILE...: copy files to the folder of LEMU's serial gateway.
++#include "ymodem.h"
++
++static uchar out[3];
++
++static void
++waitfor(int want, char *name)
++{
++  int c;
++
++  while((c = next(15)) != want)
++    if(c < 0 || (c == CAN && next(2) == CAN))
++      stop(c < 0 ? "no answer" : "cancelled", name);
++}
++
++// Send blk as block num and wait for its ACK.
++static void
++sendblock(int num, int len, char *name)
++{
++  int c, crc, tries;
++
++  out[0] = len == 1024 ? STX : SOH;
++  out[1] = num;
++  out[2] = 255 - num;
++  crc = crc16(blk, len);
++  blk[len] = crc >> 8;
++  blk[len+1] = crc;
++  for(tries = 0; tries < 10; tries++){
++    tx((char*)out, 3);
++    tx((char*)blk, len + 2);
++    while((c = next(10)) >= 0 && c != NAK){
++      if(c == ACK)
++        return;
++      if(c == CAN && next(2) == CAN)
++        stop("cancelled", name);
++    }
++  }
++  stop("too many errors", name);
++}
++
++static void
++decimal(char *p, int v)
++{
++  char d[12];
++  int n = 0;
++
++  do
++    d[n++] = '0' + v % 10;
++  while((v /= 10) > 0);
++  while(n > 0)
++    *p++ = d[--n];
++  *p = 0;
++}
++
++static void
++put(char *name)
++{
++  struct stat st;
++  int fd, n, len, num = 1, total = 0;
++  char *file = base(name);
++
++  if((fd = open(name, O_RDONLY)) < 0 || fstat(fd, &st) < 0 || st.type != T_FILE){
++    say("put: cannot open %s\n", name);
++    if(fd >= 0)
++      close(fd);
++    return;
++  }
++  command("rb", "");
++  waitfor('C', file);
++  memset(blk, 0, 128);
++  strcpy((char*)blk, file);
++  decimal((char*)blk + strlen(file) + 1, st.size);
++  sendblock(0, 128, file);
++  waitfor('C', file);
++  while((n = read(fd, blk, 1024)) > 0){
++    len = n > 128 ? 1024 : 128;
++    memset(blk + n, 0x1a, len - n);
++    sendblock(num, len, file);
++    num = (num + 1) & 255;
++    total += n;
++  }
++  close(fd);
++  txc(EOT);
++  waitfor(ACK, file);
++  waitfor('C', file);
++  memset(blk, 0, 128);
++  sendblock(0, 128, file);                   // no name: the end
++  expect("lemu> ", 0, 1);
++  if(total != st.size)
++    say("%s: read error after %d bytes\n", file, total);
++}
++
++int
++main(int argc, char *argv[])
++{
++  int i;
++
++  if(argc < 2){
++    say("usage: put FILE...\n");
++    quit(1);
++  }
++  openport();
++  for(i = 1; i < argc; i++)
++    put(argv[i]);
++  quit(0);
++}
+diff --git a/user/term.c b/user/term.c
+new file mode 100644
+index 0000000..15df4dc
+--- /dev/null
++++ b/user/term.c
+@@ -0,0 +1,60 @@
++// term: a terminal on the second serial port, for the lemu> prompt of LEMU's serial
++// gateway: help, dir, telnet HOST, ssh USER@HOST. Ctrl-\ ends it.
++#include "gateway.h"
++
++#define CTRL_BACKSLASH 0x1c
++
++static char in[512], out[1024];
++
++// From the port to the console. A lone '\n' goes down only: in xv6 that is ESC D.
++static void
++show(void)
++{
++  int i, n, m, last = 0;
++
++  while((n = read(port, in, sizeof(in)/2)) >= 0){
++    for(i = m = 0; i < n; last = in[i++]){
++      if(in[i] == '\n' && last != '\r'){
++        out[m++] = '\033';
++        out[m++] = 'D';
++      } else
++        out[m++] = in[i];
++    }
++    if(m && write(1, out, m) != m)
++      break;
++  }
++}
++
++int
++main(void)
++{
++  char buf[64];
++  int i, n, pid, keys;
++
++  openport();
++  if((keys = open("keys", O_RDONLY)) < 0){
++    say("term: no keys\n");
++    quit(1);
++  }
++  // 24 lines, as the gateway tells telnet and ssh hosts
++  say("\033[H\033[2J\033[1;24rterm: the second serial port. Ctrl-\\ ends it.\n");
++  pid = fork();
++  if(pid == 0){
++    show();
++    quit(0);
++  }
++  if(pid > 0){
++    write(port, "\r", 1);
++    while((n = read(keys, buf, sizeof(buf))) > 0){
++      for(i = 0; i < n && buf[i] != CTRL_BACKSLASH; i++)
++        if(buf[i] == '\n')
++          buf[i] = '\r';
++      if(write(port, buf, i) != i || i < n)
++        break;
++    }
++    kill(pid);
++    waitchild();
++  }
++  say("\033[0m\033[?1l\033[r\033[24;1H\n");
++  quit(0);
++}
+diff --git a/user/ymodem.h b/user/ymodem.h
+new file mode 100644
+index 0000000..33a8a2f
+--- /dev/null
++++ b/user/ymodem.h
+@@ -0,0 +1,138 @@
++// get and put: files from and to the gateway's folder, with YMODEM.
++#include "gateway.h"
++
++#define SOH 1
++#define STX 2
++#define EOT 4
++#define ACK 6
++#define NAK 0x15
++#define CAN 0x18
++
++#define TIMEOUT -1
++#define BAD     -2
++
++static uchar blk[1024 + 2];
++static uchar ibuf[512];
++static int ihave, inext;
++
++static void
++tx(char *s, int n)
++{
++  if(write(port, s, n) != n){
++    say("the serial port is gone\n");
++    quit(1);
++  }
++}
++
++static void
++txc(int c)
++{
++  char b = c;
++
++  tx(&b, 1);
++}
++
++// The next byte, or TIMEOUT after that many seconds without one.
++static int
++next(int seconds)
++{
++  while(inext == ihave){
++    if(seconds-- <= 0)
++      return TIMEOUT;
++    inext = 0;
++    if((ihave = read(port, ibuf, sizeof(ibuf))) < 0){
++      say("the serial port is gone\n");
++      quit(1);
++    }
++  }
++  return ibuf[inext++];
++}
++
++// Read up to one of two texts: 0 or 1, or TIMEOUT. What came before the
++// prompt (a message of the gateway) is shown if show is set.
++static int
++expect(char *a, char *b, int show)
++{
++  static char line[128];
++  int c, i, n = 0, la = strlen(a), lb = b ? strlen(b) : 0;
++
++  while((c = next(5)) >= 0){
++    if(c == '\r')
++      continue;
++    if(n == sizeof(line) - 1){
++      for(i = 1; i < n; i++)
++        line[i-1] = line[i];
++      n--;
++    }
++    line[n++] = c;
++    line[n] = 0;
++    if(n >= la && strcmp(line + n - la, a) == 0)
++      return 0;
++    if(b && n >= lb && strcmp(line + n - lb, b) == 0)
++      return 1;
++    if(c == '\n'){
++      if(show && n > 1)
++        say("%s", line);
++      n = 0;
++    }
++  }
++  return TIMEOUT;
++}
++
++static void
++prompt(void)
++{
++  while(read(port, ibuf, sizeof(ibuf)) > 0)   // old output
++    ;
++  tx("\r", 1);
++  if(expect("lemu> ", 0, 0) < 0){
++    say("no lemu> prompt. Start term, and end what runs there.\n");
++    quit(1);
++  }
++}
++
++// Type a command. The gateway starts, or says what is wrong.
++static void
++command(char *cmd, char *arg)
++{
++  prompt();
++  tx(cmd, strlen(cmd));
++  tx(arg, strlen(arg));
++  tx("\r", 1);
++  expect("\n", 0, 0);                         // the echo
++  if(expect("to stop.\n", "lemu> ", 1) != 0)
++    quit(1);
++}
++
++static int
++crc16(uchar *p, int n)
++{
++  int i, crc = 0;
++
++  while(n-- > 0){
++    crc ^= *p++ << 8;
++    for(i = 0; i < 8; i++)
++      crc = crc & 0x8000 ? crc << 1 ^ 0x1021 : crc << 1;
++  }
++  return crc & 0xffff;
++}
++
++static void
++stop(char *why, char *name)
++{
++  tx("\030\030\030\030\030", 5);
++  say("%s: %s\n", name, why);
++  expect("lemu> ", 0, 0);
++  quit(1);
++}
++
++static char*
++base(char *s)
++{
++  char *p = s;
++
++  for(; *s; s++)
++    if(*s == '/')
++      p = s + 1;
++  return p;
++}

@@ -24,7 +24,7 @@ sh "$here/../../release/sign-mac.sh" -c "$bin/macos-x86_64"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 r=$t/$name
-mkdir -p "$r/bin/share/qemu/keymaps"
+mkdir -p "$r/bin/share/qemu/keymaps" "$r/files"
 
 for f in $files; do cp "$vm/$f" "$r/"; chmod 644 "$r/$f"; done
 cp "$here/../$os"/run*.sh "$here/../$os/README.txt" "$r/"
