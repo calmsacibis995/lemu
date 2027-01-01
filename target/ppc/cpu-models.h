@@ -222,8 +222,8 @@ enum {
     CPU_POWERPC_603E7v2            = 0x00070201,
     CPU_POWERPC_603E7              = 0x00070200,
     CPU_POWERPC_603P               = 0x00070000,
-    /* XXX: missing 0x00040303 (604) */
     CPU_POWERPC_604                = 0x00040103,
+    CPU_POWERPC_604_v33            = 0x00040303,
     /* XXX: missing 0x00091203 */
     /* XXX: missing 0x00092110 */
     /* XXX: missing 0x00092120 */

@@ -1010,12 +1010,17 @@ static void ibm_40p_machine_init(MachineClass *mc)
 static void powerstack_machine_init(MachineClass *mc)
 {
     static GlobalProperty compat[] = {
-        /* PCI INT0-3 are level sensitive on IRQ9 and IRQ11 */
-        { "isa-i8259-pic", "level-irqs", "0x0a00" },
+        /* PCI INT0-3 are level sensitive on IRQ9 and IRQ11.
+         * IRQ15 is also level: the firmware routes PIRQ2 (SCSI) to IRQ15,
+         * and PCI interrupts are level-sensitive — edge triggering loses
+         * interrupts and forces the driver to poll. */
+        { "isa-i8259-pic", "level-irqs", "0x8a00" },
         /* The PowerStack PC87303 FDC has the National mode command 0x01 */
         { TYPE_ISA_FDC, "mode-command", "on" },
         /* The POSTLOOP-select input is pulled high on the PowerStack. */
         { "i8042", "inport-reply", "0xa0" },
+        /* Same i8042 reply ordering as the 40p, for NT mouse detection. */
+        { "i8042", "ctrl-reply-first", "on" },
         /* PPCBug reads SIST0/SIST1 twice and expects them to stay set
          * until cleared by a write of 1, as on the real 53C810. */
         { "lsi53c810", "sist-w1c", "off" },
@@ -1026,6 +1031,14 @@ static void powerstack_machine_init(MachineClass *mc)
         /* SCSI Gross Error detection and dynamic DFE for PPCBug self-tests. */
         { "lsi53c810", "sge-detect", "on" },
         { "lsi53c810", "dfe-dynamic", "on" },
+        /* Real 53C810 accuracy: same properties the 40p and 7006 use.
+         * Without these the SIP bit clears too early, stacked interrupts
+         * are lost, and NT's SCSI driver polls instead of taking
+         * interrupts — causing the extreme disk slowness. */
+        { "lsi53c810", "wait-phase-idle", "on" },
+        { "lsi53c810", "stack-sist", "on" },
+        { "lsi53c810", "sip-until-read", "on" },
+        { "lsi53c810", "reg-alias", "on" },
     };
 
     mc->desc = "Motorola PowerStack (Ultra 60x)",
@@ -1035,7 +1048,7 @@ static void powerstack_machine_init(MachineClass *mc)
     mc->default_ram_id = "powerstack.ram";
     mc->block_default_type = IF_SCSI;
     mc->default_boot_order = "c";
-    mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("603e_v2.2");
+    mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("604_v3.3");
     mc->default_display = "cirrus";
     mc->default_nic = "tulip";
     compat_props_add(mc->compat_props, compat, G_N_ELEMENTS(compat));
