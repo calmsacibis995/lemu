@@ -136,3 +136,8 @@
   written for it: no dump of Sony's is known. It loads and serves NEWS-OS 6.
   Its source is in machines/news/monitor, licensed GPL-2.0-or-later. It
   contains the font of ui/vgafont.c.
+
+- pcibios-edi.bin is a small option ROM for QNX 6.0 to 6.4 on PCs. Their boot
+  code loses the answer of the PCI BIOS when the BIOS returns its entry point
+  in EDI, as SeaBIOS does, and then QNX finds no PCI cards. Load it with
+  -option-rom pcibios-edi.bin. Its source is in pc-bios/optionrom.

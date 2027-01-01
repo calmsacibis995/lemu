@@ -71,6 +71,7 @@ blobs = [
   'multiboot_dma.bin',
   'linuxboot_dma.bin',
   'kvmvapic.bin',
+  'pcibios-edi.bin',
   'pvh.bin',
   's390-ccw.img',
   'slof.bin',
