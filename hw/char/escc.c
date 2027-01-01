@@ -801,7 +801,12 @@ static void escc_get_parameters(ESCCChannelState *s,
         data_bits = 8;
         break;
     }
-    speed = s->clock / ((s->wregs[W_BRGLO] | (s->wregs[W_BRGHI] << 8)) + 2);
+    if (s->rtxc_hz && !(s->wregs[W_MISC2] & MISC2_BRG_SRC)) {
+        speed = s->rtxc_hz / 2;
+    } else {
+        speed = s->clock;
+    }
+    speed /= (s->wregs[W_BRGLO] | (s->wregs[W_BRGHI] << 8)) + 2;
     switch (s->wregs[W_TXCTRL1] & TXCTRL1_CLKMSK) {
     case TXCTRL1_CLK1X:
         break;
@@ -1763,6 +1768,7 @@ static void escc_realize(DeviceState *dev, Error **errp)
                           ESCC_SIZE << s->it_shift);
 
     for (i = 0; i < 2; i++) {
+        s->chn[i].rtxc_hz = s->rtxc_frequency;
         s->chn[i].brk_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                            escc_break_timer, &s->chn[i]);
         s->chn[i].tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
@@ -1798,6 +1804,8 @@ static void escc_realize(DeviceState *dev, Error **errp)
 
 static const Property escc_properties[] = {
     DEFINE_PROP_UINT32("frequency", ESCCState, frequency,   0),
+    /* the clock at RTxC, for a baud rate generator that runs from it (0: PCLK) */
+    DEFINE_PROP_UINT32("rtxc-frequency", ESCCState, rtxc_frequency, 0),
     DEFINE_PROP_UINT32("it_shift",  ESCCState, it_shift,    0),
     DEFINE_PROP_BOOL("bit_swap",    ESCCState, bit_swap,    false),
     /*

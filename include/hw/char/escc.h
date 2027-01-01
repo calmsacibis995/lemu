@@ -58,6 +58,7 @@ typedef struct ESCCChannelState {
     bool vector_readback;   /* WR2 shared, read back as on a real SCC */
     bool lines_on;          /* DCD, SYNC and CTS are on */
     int clock;
+    uint32_t rtxc_hz;
     uint32_t vmstate_dummy;
     ESCCChnID chn; /* this channel, A (base+4) or B (base+0) */
     ESCCChnType type;
@@ -101,6 +102,7 @@ struct ESCCState {
     uint32_t disabled;
     bool modem_lines;
     uint32_t frequency;
+    uint32_t rtxc_frequency;
     uint32_t break_ms;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
     bool master_ie;             /* no interrupts without WR9's MIE */
