@@ -574,7 +574,16 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
         exit(1);
     }
     if (mc_type == PREP_MACHINE_POWERSTACK) {
-        cpu->sdr1_zero_direct_map = true;
+        /* The SDR1=0 direct-map passthrough and related PowerStack
+         * behaviors are only for 604-class CPUs.  The 603/603e use a
+         * software TLB whose miss path must not be bypassed — doing so
+         * corrupts the early boot and causes NT 3.51 to bugcheck with
+         * 0x79 MISMATCHED_HAL.  The older ARC firmware that needed the
+         * passthrough does not support the 604 anyway. */
+        uint32_t pvr_version = env->spr[SPR_PVR] >> 16;
+        if (pvr_version == 0x0004) {  /* 604 family only */
+            cpu->sdr1_zero_direct_map = true;
+        }
     }
     env->os_idle = ibm_40p_idle;
 

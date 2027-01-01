@@ -295,7 +295,12 @@ static int mmu6xx_get_physical_address(CPUPPCState *env, hwaddr *raddr,
      * - Instruction fetches >= 0x80000000 have A31 cleared by the
      *   bridge, mapping them to system memory (RAM code).
      * - Data accesses pass through unchanged so the MPC105 can route
-     *   them: 0x00000000-0x7FFFFFFF to RAM, 0x80000000+ to I/O space. */
+     *   them: 0x00000000-0x7FFFFFFF to RAM, 0x80000000+ to I/O space.
+     *
+     * This depends on a 604 or newer processor. 603/603e and older CPUs
+     * are not compatible with this workaround, as it causes a 0x79 BSOD
+     * under Windows NT 3.51.
+     */
     if (cpu->sdr1_zero_direct_map && env->spr[SPR_SDR1] == 0) {
         if (access_type == MMU_INST_FETCH) {
             *raddr = eaddr & 0x7FFFFFFFULL;  /* Clear A31 for MPC105 */
