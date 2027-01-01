@@ -376,24 +376,9 @@ int hreg_store_msr(CPUPPCState *env, target_ulong value, int alter_hv)
     if (likely(!(env->flags & POWERPC_FLAG_PPE42))) {
         if ((value ^ env->msr) & (R_MSR_IR_MASK | R_MSR_DR_MASK)) {
             cpu_interrupt_exittb(cs);
-            /* On PowerStack, IR/DR changes invalidate cached TBs — flush
-             * them so they are recreated with correct hflags.  Other
-             * platforms (e.g. 40p) keep the legacy behavior. */
-            if (env_archcpu(env)->sdr1_zero_direct_map) {
-                env->tlb_need_flush |= TLB_NEED_LOCAL_FLUSH;
-                queue_tb_flush(cs);
-            }
         }
-        /* LE changes affect HFLAGS_LE and HFLAGS_DATA_BE, which determine
-         * default_tcg_memop_mask (data path endianness).  On PowerStack,
-         * cached TBs must be flushed so they are recreated with the
-         * correct memop mask.  Other platforms (e.g. 40p) rely on the
-         * TB flags encoding hflags, same as master. */
         if ((value ^ env->msr) & (1ULL << MSR_LE)) {
             cpu_interrupt_exittb(cs);
-            if (env_archcpu(env)->sdr1_zero_direct_map) {
-                queue_tb_flush(cs);
-            }
         }
         if (unlikely((value ^ env->msr) & R_MSR_EP_MASK)) {
             env->excp_prefix = FIELD_EX64(value, MSR, EP) * 0xFFF00000;
