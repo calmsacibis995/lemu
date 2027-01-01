@@ -251,6 +251,7 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
                                                 'q800-reset-test',
                                                 'q800-absmouse-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MACII') ? ['macii-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_LISA') ? ['lisa-cops-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NEWS_68K') ? ['news-68k-test'] : []) + \
   (config_all_devices.has_key('CONFIG_LUNA68K') ? ['luna68k-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ATARI_TT') ? ['ataritt-seamless-test',

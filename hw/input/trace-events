@@ -63,6 +63,7 @@ lasips2_intr(unsigned int val) "%d"
 # lisa_cops.c
 lisa_cops_send(uint8_t b) "to the CPU 0x%02x"
 lisa_cops_command(uint8_t c) "command 0x%02x"
+lisa_cops_lost(uint8_t b) "the CPU lost 0x%02x"
 
 # news_hid.c
 news_hid_read(uint64_t addr, unsigned val) "reg %"PRIu64" -> 0x%02x"

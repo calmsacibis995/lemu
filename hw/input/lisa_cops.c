@@ -42,6 +42,8 @@
 
 /* ns between two bytes to the CPU */
 #define COPS_BYTE_NS        (300 * SCALE_US)
+/* ns until the COPS looks if the CPU lost the byte it holds */
+#define COPS_LOST_NS        (20 * SCALE_MS)
 
 #define CODE_RESET          0x80
 #define CODE_POWER          0xfb
@@ -147,7 +149,15 @@ static void cops_queue(LisaCopsState *s, uint8_t byte)
     }
 }
 
-/* Put the next byte on port A and tell the VIA with an edge on CA1 */
+/* An edge on CA1 tells the VIA that a byte is on port A */
+static void cops_strobe(LisaCopsState *s)
+{
+    timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + COPS_LOST_NS);
+    via6522_set_ca1(s->via, 0);
+    via6522_set_ca1(s->via, 1);
+}
+
+/* Put the next byte on port A and tell the VIA */
 static void cops_send_next(LisaCopsState *s)
 {
     if (!s->qcount) {
@@ -158,6 +168,7 @@ static void cops_send_next(LisaCopsState *s)
     s->qhead = (s->qhead + 1) % LISA_COPS_QUEUE;
     s->qcount--;
     s->presenting = true;
+    s->taken_back = false;
     trace_lisa_cops_send(s->out);
     /*
      * positive edge: the VIA latches port A.  The byte stays there until
@@ -165,16 +176,29 @@ static void cops_send_next(LisaCopsState *s)
      * boot ROM holds the keyboard in reset and waits 1.7 s before it reads
      * the $80 and the keyboard id.
      */
-    via6522_set_ca1(s->via, 0);
-    via6522_set_ca1(s->via, 1);
+    cops_strobe(s);
 }
 
 static void cops_timer(void *opaque)
 {
     LisaCopsState *s = opaque;
 
-    /* the gap after a byte */
-    cops_send_next(s);
+    if (!s->presenting) {
+        /* the gap after a byte */
+        cops_send_next(s);
+    } else if (!(s->via->ifr & VIA6522_IRQ_CA1)) {
+        /*
+         * The CPU cleared CA1's flag and did not read the byte, so it
+         * never will.  XENIX clears the flag after it reads a byte: when
+         * a serial interrupt comes in between, the next byte is here by
+         * then and its flag goes too.  Tell the CPU once more.
+         */
+        trace_lisa_cops_lost(s->out);
+        cops_strobe(s);
+    } else {
+        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  COPS_LOST_NS);
+    }
 }
 
 /* The byte on port A is done with: the next one after a gap */
@@ -194,6 +218,11 @@ void lisa_cops_ca2(LisaCopsState *s, int level)
     if (!level && s->presenting) {
         /* the CPU read the byte */
         cops_byte_done(s);
+    } else if (!level && s->taken_back && s->qcount) {
+        /* it read the byte a command took back: don't send that again */
+        s->taken_back = false;
+        s->qhead = (s->qhead + 1) % LISA_COPS_QUEUE;
+        s->qcount--;
     }
 }
 
@@ -395,6 +424,7 @@ static void cops_command(LisaCopsState *s, uint8_t cmd)
             s->qhead = (s->qhead + LISA_COPS_QUEUE - 1) % LISA_COPS_QUEUE;
             s->queue[s->qhead] = s->out;
             s->qcount++;
+            s->taken_back = true;
         }
         cops_byte_done(s);
     }
@@ -555,6 +585,7 @@ static void lisa_cops_reset_hold(Object *obj, ResetType type)
 
     s->qhead = s->qcount = 0;
     s->presenting = false;
+    s->taken_back = false;
     s->out = 0xff;
     s->crdy = false;
     s->last_ddra = 0;
@@ -625,7 +656,7 @@ static int lisa_cops_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_lisa_cops = {
     .name = "lisa-cops",
-    .version_id = 2,
+    .version_id = 3,
     .minimum_version_id = 2,
     .post_load = lisa_cops_post_load,
     .fields = (const VMStateField[]) {
@@ -657,6 +688,7 @@ static const VMStateDescription vmstate_lisa_cops = {
         VMSTATE_BOOL(clock_set_mode, LisaCopsState),
         VMSTATE_UINT8_ARRAY(clock_nibbles, LisaCopsState, 16),
         VMSTATE_INT32(clock_count, LisaCopsState),
+        VMSTATE_BOOL_V(taken_back, LisaCopsState, 3),
         VMSTATE_END_OF_LIST()
     }
 };
