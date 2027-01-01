@@ -38,6 +38,7 @@ the `-ppc-` ones.
 | 0034 cs4231 `intr` 0x39 | Linux on the SS-5: it read `intr` 9 as software interrupt 9 and left SBus level 5 masked, so playback stopped after the first buffer (`EIO`). `0x39` is an SBus interrupt at level 9, as the Sun PROM encodes it |
 | 0040 SRMMU tables from chunks of a larger heap | Solaris with 1 GB or more on the SS-20: `out of malloc memory (28)!`, then a kernel write fault in the firmware. Each 256-byte table took 512 bytes of a 256K heap |
 | 0052 a DBRI node on the SS-10 and the SS-20 | Sound on the SS-10 and the SS-20 under OpenBIOS: Solaris, SunOS 4, NetBSD and Linux found no sound chip, since they know the DBRI only by its node and OpenBIOS made none. It now makes `SUNW,DBRIe` with the `reg`, `intr` and `interrupts` that Sun's 2.25 PROMs give it, in slot e on the SS-20 and in slot f on the SS-10 |
+| 0058 sparc32: a `vme` node on the SS-600MP | SunOS 4.1.2 with patch 100542-10 (kernel, in the recommended patches) panicked at the boot: `BAD TRAP ... addr=feff1000`, `Data fault`. Its kernel reads a VMEbus register after every poke, and maps the registers only where it finds the PROM's `vme` node. The node is under the iommu, with the interface's registers and its I/O cache |
 
 ### sun4u
 

@@ -62,7 +62,7 @@ lacks.
 - An idle guest uses about 2% of a host core at the text console and 4% with
   OpenWindows, where it used 100%. The clock, disk and network are as fast as
   before.
-- It knows the loop of the 4.1.4 kernel. `-trace sparc_sunos_idle_match`
+- It knows the loop of the kernels of SunOS 4.1.2, 4.1.3, 4.1.3_U1 and 4.1.4. `-trace sparc_sunos_idle_match`
   prints a line when it finds it. It is off with more than one CPU.
 
 ## Solaris 2.x
@@ -331,6 +331,10 @@ qemu-system-sparc -M SS-600MP -m 256 -bios ss600mp.bin -nographic \
   is registers that read 0, enough for SunOS's driver to attach; no sound.
 - A frame buffer added after the install (`-vga cg3`) needs one reconfigure
   boot under Solaris (`boot disk -r`) before `/dev/fb` is there.
+- SunOS 4.1.2's GENERIC kernel has no driver for the cg3 on this machine:
+  use `-vga cg6 -g 1280x1024x8`. SunView and OpenWindows run on it.
+- SunOS 4.1.2's later kernels (patch 100542-10) need the PROM's `vme` node;
+  OpenBIOS has it since patch 0058.
 
 ## Testing a change
 
