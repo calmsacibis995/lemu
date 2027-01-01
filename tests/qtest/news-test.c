@@ -99,6 +99,23 @@ static bool timer_ticks(QTestState *qts)
     return qtest_readb(qts, INTST0) & INT0_TIMER;
 }
 
+/*
+ * The first tick comes late: after some periods in which the vCPU's thread
+ * was seen at work, which takes host time here
+ */
+static bool timer_starts(QTestState *qts)
+{
+    int i;
+
+    for (i = 0; i < 1000; i++) {
+        if (timer_ticks(qts)) {
+            return i >= 3;
+        }
+        g_usleep(1000);
+    }
+    return false;
+}
+
 /* 7 is what NEWS-OS writes for 100 Hz; 0xff stops the timer */
 static void test_timer(void)
 {
@@ -106,6 +123,7 @@ static void test_timer(void)
 
     g_assert_false(timer_ticks(qts));
     qtest_writeb(qts, ITIMER, 7);
+    g_assert_true(timer_starts(qts));
     g_assert_true(timer_ticks(qts));
     g_assert_true(timer_ticks(qts));
     qtest_writeb(qts, ITIMER, 0xff);
@@ -122,7 +140,7 @@ static void test_io_reset(void)
     qtest_writeb(qts, INTEN0, 0xfc);
     qtest_writeb(qts, ITIMER, 7);
     qtest_writeb(qts, POWER_PORT, POWER_ON);
-    g_assert_true(timer_ticks(qts));
+    g_assert_true(timer_starts(qts));
     qtest_writeb(qts, POWER_PORT, POWER_RESET);
     g_assert_cmphex(qtest_readb(qts, INTEN0), ==, 0);
     g_assert_false(timer_ticks(qts));
