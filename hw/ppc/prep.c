@@ -573,6 +573,9 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
         error_report("only 6xx bus is supported on this machine");
         exit(1);
     }
+    if (mc_type == PREP_MACHINE_POWERSTACK) {
+        cpu->sdr1_zero_direct_map = true;
+    }
     env->os_idle = ibm_40p_idle;
 
     /*
@@ -1017,6 +1020,9 @@ static void powerstack_machine_init(MachineClass *mc)
          * restart the SCRIPTS processor. */
         { "lsi53c810", "dsp-ssm-autostart", "off" },
         { "lsi53c810", "std-resumes", "on" },
+        /* SCSI Gross Error detection and dynamic DFE for PPCBug self-tests. */
+        { "lsi53c810", "sge-detect", "on" },
+        { "lsi53c810", "dfe-dynamic", "on" },
     };
 
     mc->desc = "Motorola PowerStack (Ultra 60x)",

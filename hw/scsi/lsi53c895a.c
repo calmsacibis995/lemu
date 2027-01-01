@@ -173,6 +173,8 @@ struct LSIState {
     bool stack_sist;
     bool sip_until_read;
     bool sist_w1c;
+    bool sge_detect;
+    bool dfe_dynamic;
     bool reg_alias;
     bool reject_sdtr;
     bool select_continue;
@@ -465,9 +467,11 @@ static uint8_t lsi_sfifo_pop(LSIState *s)
     uint8_t v;
 
     if (!s->sfifo_n) {
-        /* Data underflow: reading SCSI FIFO when empty is a SCSI Gross
-         * Error condition (LSI53C810A datasheet, SIST0 SGE bit). */
-        lsi_script_scsi_interrupt(s, LSI_SIST0_SGE, 0);
+        if (s->sge_detect) {
+            /* Data underflow: reading SCSI FIFO when empty is a SCSI Gross
+             * Error condition (LSI53C810A datasheet, SIST0 SGE bit). */
+            lsi_script_scsi_interrupt(s, LSI_SIST0_SGE, 0);
+        }
         return 0;
     }
     v = s->sfifo[0];
@@ -2257,7 +2261,7 @@ static uint8_t lsi_reg_readb(LSIState *s, int offset)
         ret = s->sbcl;
         break;
     case 0xc: /* DSTAT */
-        {
+        if (s->dfe_dynamic) {
             /* DFE (bit 7) reflects whether the DMA FIFO is empty.
              * It is 1 when all four lanes are empty, 0 when any lane
              * holds data (LSI53C810A datasheet, DSTAT register). */
@@ -2271,6 +2275,8 @@ static uint8_t lsi_reg_readb(LSIState *s, int offset)
                 }
             }
             ret = s->dstat | dfe;
+        } else {
+            ret = s->dstat | LSI_DSTAT_DFE;
         }
         s->dstat = 0;
         lsi_update_irq(s);
@@ -2774,7 +2780,7 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
         if (s->stest3 & 0x01) {
             if (s->sfifo_n < sizeof(s->sfifo)) {
                 s->sfifo[s->sfifo_n++] = val;
-            } else {
+            } else if (s->sge_detect) {
                 /* Data overflow: writing to a full SCSI FIFO is a SCSI
                  * Gross Error condition. */
                 lsi_script_scsi_interrupt(s, LSI_SIST0_SGE, 0);
@@ -3183,6 +3189,10 @@ static const Property lsi_properties[] = {
     DEFINE_PROP_BOOL("sip-until-read", LSIState, sip_until_read, false),
     /* SIST0/SIST1 are write-1-to-clear and stay set when read. */
     DEFINE_PROP_BOOL("sist-w1c", LSIState, sist_w1c, false),
+    /* Detect SCSI Gross Error conditions (SGE bit in SIST0). */
+    DEFINE_PROP_BOOL("sge-detect", LSIState, sge_detect, false),
+    /* Compute DSTAT DFE bit from actual DMA FIFO state. */
+    DEFINE_PROP_BOOL("dfe-dynamic", LSIState, dfe_dynamic, false),
     /* The 53C810 registers repeat at 0x80 in I/O; the MMIO BAR is 128 bytes. */
     DEFINE_PROP_BOOL("reg-alias", LSIState, reg_alias, false),
     /* Answer SDTR with MESSAGE REJECT instead of skipping it. */

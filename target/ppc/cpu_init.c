@@ -57,6 +57,8 @@
 static const Property powerpc_cpu_properties[] = {
     DEFINE_PROP_BOOL("rtas-stopped-state", PowerPCCPU,
                       rtas_stopped_state, true),
+    DEFINE_PROP_BOOL("sdr1-zero-direct-map", PowerPCCPU,
+                      sdr1_zero_direct_map, false),
 };
 
 static inline void vscr_init(CPUPPCState *env, uint32_t val)
