@@ -45,6 +45,20 @@ def pc(card, cpu='486', mem=16, vga='std', extra=()):
 
 NE = 'ne2k_isa,iobase=0x300,irq=9'
 P3 = dict(cpu='pentium3', mem=256)
+
+# A 486 AT for MINIX 1.5. It starts from a floppy and has its root on the hard
+# disk. at_winchester waits for ever for a drive 1 that is not there, so there
+# are two disks.
+AT = ['-M isapc,fd-bootchk=off -cpu 486 -m 4 -rtc base=localtime -vga std',
+      '-drive file={disk},if=none,id=hd0,format={fmt}',
+      '-device ide-hd,drive=hd0,bus=ide.0,unit=0',
+      '-drive file={disk2},if=none,id=hd1,format={fmt}',
+      '-device ide-hd,drive=hd1,bus=ide.0,unit=1',
+      '-drive file=boot.img,if=floppy,index=0,id=fd0,format=raw',
+      '-global isa-fdc.no-wrap-seek=on',
+      '-boot order=a,menu=off',
+      '-global isa-serial.thre-kick=off -serial null',
+      '-nic none']
 IC = ['-icount shift=3,sleep=on']
 
 GUESTS = {}
@@ -67,7 +81,7 @@ for key, v, date, book in (
         ('12', '1.2', '010188120000', '1987'),
         ('13', '1.3', '010189120000', '1988')):
     guest(key, 'minix%sxt-lemu' % key, v, XT, xt=True, cpu='8088',
-          roms='bios.bin vgabios-stdvga.bin',
+          roms='bios.bin vgabios.bin',
           where='an IBM PC XT: 640 KB, CGA, two floppy drives and a 10 MB '
                 'disk')
 
@@ -110,6 +124,27 @@ GUESTS['13'].update(
            'boot.img is his boot floppy with two changes: the root floppy is '
            'in drive B, and the disk driver uses 17 sectors a track, as IBM '
            'disks have. His was compiled for an RLL disk with 25.'])
+
+guest('15', 'minix15at-lemu', '1.5', AT, cpu='8086', at=True,
+      roms='bios.bin vgabios.bin',
+      head='MINIX 1.5 (Andrew S. Tanenbaum, 1991)',
+      where='a 486 AT: 4 MB, VGA and two 40 MB disks',
+      login='MINIX starts from the boot floppy (boot.img). At the menu press '
+            '= to start.\nLog in as root. The password is Geheim. It is the '
+            'password of all MINIX 1.5 floppies; the other user is ast '
+            '(Wachtwoord).',
+      use=['C: cc -o hello hello.c, then hello. Editors: elvis (vi), elle '
+           '(Emacs), mined. Kermit and zmodem are here too.',
+           '/ and /usr are on the first disk. /user is the second disk and is '
+           'empty: put your files there.',
+           'The source of MINIX is in /usr/src. To compile the kernel: in '
+           '/usr/src/kernel, cp klib88.x klib.x; cp mpx88.x mpx.x; make.'],
+      notes=['The floppies are the 720 KB set of Prentice-Hall, installed with '
+             'their own scripts (setup_root, setup_usr).',
+             'boot.img is the original boot floppy for an AT with one change: '
+             'the root device is /dev/hd1 and not the RAM disk. The menu (r) '
+             'can change it back.',
+             '/etc/rc mounts the hard disks and not the floppy.'])
 
 # MINIX 1.7 and 2.0 on a 486 with an NE2000
 OLD = ('The boot monitor waits for = or Enter; it goes on by itself after a '
@@ -177,7 +212,7 @@ VT = 'Alt-F2, Alt-F3 and Alt-F4 are more consoles.'
 
 def three(key, ver, head, use, net=NET3, notes=(), vga='cirrus',
           nic='ne2k_pci', extra=(), disk='2 GB', telnet=True, mem=256, pw=PW,
-          stop='shutdown'):
+          stop='shutdown', ssh=False):
     args, card = pc(nic, vga=vga, cpu='pentium3', mem=mem, extra=extra)
     guest(key, 'minix%sx86-lemu' % key, ver, args, card, cpu='X86',
           roms='bios-256k.bin vgabios-%s.bin %s' %
@@ -191,7 +226,7 @@ def three(key, ver, head, use, net=NET3, notes=(), vga='cirrus',
           else 0, net=net, notes=list(notes),
           login='MINIX starts by itself after a few seconds.\n'
                 'Log in as root. ' + pw,
-          stop=HALT.format(cmd=stop))
+          stop=HALT.format(cmd=stop), ssh=ssh)
 
 
 # 3.1.0 and 3.1.1 time their IDE and NE2000 drivers with loops that are too
@@ -219,13 +254,13 @@ three('317', '3.1.7', 'MINIX 3.1.7 (2010)',
       [CC31, 'The packages of the CD are installed: emacs, vim, perl, '
        'python, lynx, links and bash.', EDE, P31])
 three('318', '3.1.8', 'MINIX 3.1.8 (2010)',
-      [CC31, 'Also here: bash, vim, nano, links, figlet and GNU make.',
+      [CC31, 'Also here: bash, vim, nano, figlet and GNU make.',
        TWM.format(res='1280x1024'), STORE])
 three('320', '3.2.0', 'MINIX 3.2.0 (2012), the first one with clang and much '
       'of the NetBSD programs',
       ['C: clang -o hello hello.c, then ./hello. Editors: vi, vim, nano, '
        'mined. Manual: man NAME. The source of MINIX is in /usr/src.',
-       'Also here: bash, links, nethack, cowsay, figlet and GNU make.',
+       'Also here: bash, perl, nethack, cowsay, figlet and GNU make.',
        TWM.format(res='1152x768'), STORE],
       extra=['-no-reboot'],
       notes=['-no-reboot: shutdown of MINIX 3.2.0 starts the PC again. With '
@@ -241,15 +276,54 @@ three('330', '3.3.0', 'MINIX 3.3.0 (2014)',
        'Also here: bash, mc, lynx, links, perl, cowsay, figlet and GNU make. '
        'There is no X11 for 3.3.0.', STORE], vga='std', disk='4 GB',
       stop='shutdown -p now', net=NET3)
+three('340', '3.4.0', 'MINIX 3.4.0 rc6 (2017), the last MINIX',
+      ['C: clang -o hello hello.c, then ./hello. Editors: vi, vim, nano. '
+       'Manual: man NAME.',
+       'Also here: bash, mc, lynx, links, wget, perl, cowsay, figlet and GNU '
+       'make.',
+       'X11: startx gives twm with xterm (1024x768). exit in the window '
+       'named login ends X. Window Maker (wmaker) and nethack for X11 are '
+       'installed too.', STORE], vga='std', nic='e1000', disk='4 GB',
+      stop='shutdown -p now', net=DYN + ' MINIX has an ssh server.', ssh=True,
+      notes=['There are no ssh host keys in the kit: MINIX makes them at its '
+             'first start.'])
+
+
+# Minix-vmd, the MINIX with virtual memory: the same PC with more memory, and
+# a Cirrus for its XFree86 3.1.1
+args, card = pc(NE, mem=32, vga='cirrus')
+guest('vmd', 'minixvmd170x86-lemu', '1.7.0', args, card, cpu='486',
+      name='Minix-vmd', roms='bios-256k.bin vgabios-cirrus.bin',
+      head='Minix-vmd 1.7.0 (Philip Homburg and Kees J. Bot, 1996), the '
+           'MINIX with virtual memory',
+      where='a 486 PC: 32 MB, a Cirrus GD5446, a 512 MB IDE disk and an '
+            'NE2000',
+      login=OLD.format(pw=PW),
+      use=['C: cc -o hello hello.c, then ./hello. Editors: elvis (vi), joe, '
+           'mined. Manual: man NAME.',
+           'The source is in /usr/src: the kernel in /usr/src/sys, the '
+           'programs in /usr/src/cmd.',
+           'X11: startx gives XFree86 3.1.1 with vtwm (1024x768) after about '
+           '15 seconds. The left button on the background has the menus. '
+           'Ctrl-Alt-Backspace ends X.',
+           'In /opt: xv, xanim, mpeg_play, the web browser chimera, calc, elm, '
+           'mh, vmail and NCSA httpd.'],
+      port=24179, net=FIX + ' MINIX has telnet, ftp, rlogin and rsh, as '
+      'client and as server.',
+      stop=HALT.format(cmd='shutdown -h now'), notes=[
+          '/ is /dev/hd1a, /tmp is /dev/hd1b with the swap space, /usr is '
+          '/dev/hd1c.'])
 
 
 def lines(g, disk, fmt, nic, cont):
-    a = [x.format(disk=disk, fmt=fmt, nic=nic) for x in g['args']]
+    a = [x.format(disk=disk, disk2=disk.replace('.', 'b.'), fmt=fmt, nic=nic)
+         for x in g['args']]
     return ''.join(' %s %s\n' % (x, cont) for x in a)
 
 
 def title(g):
-    return 'MINIX %s %s' % (g['ver'], 'IBM PC XT' if g.get('xt') else
+    return '%s %s %s' % (g.get('name', 'MINIX'), g['ver'], 'IBM PC XT' if g.get('xt') else
+                            'AT' if g.get('at') else
                             g['cpu'] + ' PC' if g['cpu'] != 'X86' else
                             'X86 PC')
 
@@ -259,11 +333,17 @@ def nic(g, user=True, mac=None):
         return ''
     net = 'user' if user else '"${LEMU_NIC:-vmnet-bridged,ifname=en0}"'
     if user and g.get('port'):
-        net += ',hostfwd=tcp:127.0.0.1:%d-:23' % g['port']
+        net += ',hostfwd=tcp:127.0.0.1:%d-:%d' % (
+            g['port'], 22 if g.get('ssh') else 23)
     s = '-netdev %s,id=net0 -device %s,netdev=net0' % (net, g['card'])
     if mac:
         s += ',mac=' + mac
     return s
+
+
+def login(g):
+    return ('ssh -p %d root@localhost' if g.get('ssh') else
+            'telnet localhost %d') % g['port']
 
 
 def kit(g, d):
@@ -306,8 +386,8 @@ bin\\windows-%%arch%%\\qemu-system-i386.exe ^
     if g.get('net'):
         p.append(g['net'])
     if g.get('port'):
-        p.append('telnet localhost %d logs in over the network. The port '
-                 'listens on this computer only.' % g['port'])
+        p.append('%s logs in over the network. The port listens on this '
+                 'computer only.' % login(g))
     p += [g.get('stop', OLDSTOP),
           'macOS: if the binary is blocked, run xattr -cr . in this folder.']
     if g['notes']:
@@ -351,8 +431,8 @@ def vm(g, d):
     if g.get('net') and not lan:
         p.append('- ' + g['net'])
     if g.get('port'):
-        p.append('- `telnet localhost %d` with `./%s`.' %
-                 (g['port'], 'runs.sh' if lan else 'run.sh'))
+        p.append('- `%s` with `./%s`.' %
+                 (login(g), 'runs.sh' if lan else 'run.sh'))
     p += ['- ' + x for x in [g.get('stop', OLDSTOP)] + g['notes']]
     p += ['- Kit: %s.tar.lz, from machines/minix in LEMU (mkkit.py has the '
           'options of all MINIX versions).' % g['kit']]
@@ -364,7 +444,8 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     if a == ['-list']:
         for g in GUESTS.values():
-            print(g['key'], g['kit'], 'xt' if g.get('xt') else 'pc',
+            print(g['key'], g['kit'], 'xt' if g.get('xt') else 'at'
+                  if g.get('at') else 'pc',
                   g['roms'], sep='|')
     elif len(a) == 3 and a[0] == '-vm':
         vm(GUESTS[a[1]], a[2])

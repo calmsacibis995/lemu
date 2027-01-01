@@ -3,15 +3,16 @@
 # Pack a MINIX kit: run.sh, run.cmd and README.txt from ../mkkit.py, the disk
 # and files from VMDIR, the binaries from BINDIR
 # usage: pack.sh GUEST VMDIR BINDIR OUT.tar.lz
-#   GUEST   a key of ../mkkit.py -list: 11, 12, 13, 170, ... 340
+#   GUEST   a key of ../mkkit.py -list: 11, 12, 13, 170, ... 340, vmd
 #   VMDIR   holds minixGUEST.img (raw); 11, 12 and 13 also boot.img, root.img,
-#           ibm-xebec-62x0822-1985.bin and xt-model.bin; it is only read
+#           ibm-xebec-62x0822-1985.bin and xt-model.bin; 15 also minix15b.img
+#           (the second disk) and boot.img; it is only read
 #   BINDIR  STAGE/i386 of ../../release/stage.sh
 set -e
 [ $# -eq 4 ] || { echo "usage: $0 GUEST VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
-g=$1 vm=$2 bin=$3 files= fw=
+g=$1 vm=$2 bin=$3 files= fw= b=
 l=$(python3 "$here/../mkkit.py" -list | grep "^$g|") ||
     { echo "$0: no guest $g" >&2; exit 1; }
 k=$(echo "$l" | cut -d'|' -f2)
@@ -21,8 +22,9 @@ roms="kvmvapic.bin $(echo "$l" | cut -d'|' -f4)"
 case $l in
 *'|xt|'*) files="boot.img root.img"
     fw="ibm-xebec-62x0822-1985.bin xt-model.bin" ;;
+*'|at|'*) files=boot.img b=b ;;
 esac
-for f in minix$g.img $files $fw; do
+for f in minix$g.img ${b:+minix$g$b.img} $files $fw; do
     [ -f "$vm/$f" ] || { echo "$0: no $vm/$f" >&2; exit 1; }
 done
 plats="macos-arm64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64 windows-arm64"
@@ -38,8 +40,10 @@ trap 'rm -rf "$t"' EXIT
 r=$t/$k
 mkdir -p "$r/bin/share/qemu/keymaps"
 
-qemu-img convert -f raw -O qcow2 "$vm/minix$g.img" "$r/minix$g.qcow2"
-chmod 644 "$r/minix$g.qcow2"
+for x in "$g" ${b:+"$g$b"}; do
+    qemu-img convert -f raw -O qcow2 "$vm/minix$x.img" "$r/minix$x.qcow2"
+    chmod 644 "$r/minix$x.qcow2"
+done
 for x in $files; do cp "$vm/$x" "$r/"; chmod 644 "$r/$x"; done
 if [ -n "$fw" ]; then
     mkdir "$r/fw"
