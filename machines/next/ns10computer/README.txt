@@ -11,6 +11,7 @@ Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once: shut the guest down first, or its disk may need a check at the next boot.
 Network is QEMU user mode NAT: the guest gets 10.0.2.15 and the name next, and QEMU answers its bootparam, NetInfo and time requests. -M next-computer,nfs-share=/some/folder shares a host folder, which the guest mounts on /Net/nfs. The disk is set up for the Internet: the router 10.0.2.2 in /etc/hostconfig, the name server 10.0.2.3 in /etc/resolv.conf.
 Shut down: Log Out in the main menu, then Power at the login window; or as root, halt. Then quit in the monitor if QEMU is still running.
+Clock: NeXTSTEP 1.0 does not trust a clock that is more than 90 days away from the last date on its disk ("clock not set properly"). After a longer pause it goes on from the disk's date, and its date command knows no year after 1999.
 nvram.bin holds the NVRAM: the boot command, the Ethernet address, volume and brightness.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 

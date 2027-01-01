@@ -256,6 +256,11 @@ at ID 6:
 
 ## Gaps
 
+- NeXTSTEP 1.0 and 1.0a drop the clock chip's date when it is more than 90
+  days away from the root file system's (`fs_time`, "clock not set
+  properly"), and their `date` command knows no year after 1999: a disk from
+  2012 stays in 2012. The 1.0 kits' disks got a new `fs_time`, the big endian
+  word at 32 of the superblock (magic `0x011954` at 1372).
 - The 0.8 v31 and 1.0 v41 ROMs fail their SCC test (codes 5000f and 51): it
   needs the SCC's DMA in loopback.
 - The 2.5 v66 ROM fails its RTC test (code 91): it waits 1.1 s for the clock to
