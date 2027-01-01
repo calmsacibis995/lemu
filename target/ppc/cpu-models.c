@@ -440,6 +440,16 @@
                 "PowerPC 601v2")
     POWERPC_DEF("603",           CPU_POWERPC_603,                    603,
                 "PowerPC 603")
+    POWERPC_DEF("603_v1.1",      CPU_POWERPC_603_V11,                603,
+                "PowerPC 603 v1.1")
+    POWERPC_DEF("603_v2.0",      CPU_POWERPC_603_V20,                603,
+                "PowerPC 603 v2.0")
+    POWERPC_DEF("603_v3.0",      CPU_POWERPC_603_V30,                603,
+                "PowerPC 603 v3.0")
+    POWERPC_DEF("603_v3.1",      CPU_POWERPC_603_V31,                603,
+                "PowerPC 603 v3.1")
+    POWERPC_DEF("603_v3.2",      CPU_POWERPC_603_V32,                603,
+                "PowerPC 603 v3.2")
     POWERPC_DEF("603e_v1.1",     CPU_POWERPC_603E_v11,               603E,
                 "PowerPC 603e v1.1")
     POWERPC_DEF("603e_v1.2",     CPU_POWERPC_603E_v12,               603E,
