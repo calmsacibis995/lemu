@@ -50,8 +50,9 @@ seven.
 - The disks are installations made with the Previous emulator, but for
   3.0: Previous's 3.0 disk is empty, so ns30station is a fresh install
   from the NeXTSTEP 3.0 installer disk, made in LEMU (below).
-- 0.8 and 0.9 do not answer telnet. The others refuse root logins over
-  telnet; on 2.2, me logs in, and on 3.x and 4.x, make a user first.
+- 0.8 has no Internet programs and its kernel has no Internet sockets, so
+  it has no network. The others refuse root logins over telnet; on 0.9 to
+  2.2, me logs in, and on 3.x and 4.x, make a user first.
 
 Each kit also has `nvram.bin` (`-drive if=mtd`), the 64 bytes of NVRAM
 that the ROM keeps its settings in. [release/mkrelease.sh](release/mkrelease.sh)
@@ -118,8 +119,14 @@ driver for both and makes applications scroll.
   file outside the folder.
 - With no answers, NeXTSTEP waits a long time at boot for the network
   (Ctrl-C, or c on 2.2, skips it).
-- NeXTSTEP refuses root logins over telnet. NeXTSTEP 2.2 has a `me`
+- NeXTSTEP refuses root logins over telnet. NeXTSTEP 0.9 to 2.2 have a `me`
   account with no password; on 3.x and 4.x, make a user first.
+- The NetInfo and bootparam answers hold no router and no name server. As
+  installed, `/etc/hostconfig` has `ROUTER=-NO-` (to 2.2) or `-ROUTED-`
+  (3.0 on, which waits for a RIP router), so the guest gets no further than
+  10.0.2.0. The kits' disks have `ROUTER=10.0.2.2` there and `nameserver
+  10.0.2.3` in `/etc/resolv.conf`. NeXTSTEP 0.9's `/etc/rc` adds the route
+  with metric 0, which means this host: the kit's says 1.
 
 ## Optical disks
 
@@ -243,6 +250,10 @@ at ID 6:
 - The q800 still boots A/UX 3.0.1, 3.1 and 3.1.1 and System 7.1 to 7.5.3
   (the 68040, interrupt and ESP changes are shared).
 
+- 2027-01-01 on macOS (Apple silicon), the kits' disks with the router and
+  the name server set, after a normal boot: telnet by name to a host on the
+  Internet works on the 13 kits from ns09computer to os42color.
+
 ## Gaps
 
 - The 0.8 v31 and 1.0 v41 ROMs fail their SCC test (codes 5000f and 51): it
@@ -259,11 +270,18 @@ at ID 6:
 
 ## Making a kit
 
+For a root shell without a login, boot with `-s`: the NVRAM's boot command is
+the 12 bytes at 18, and bytes 30 and 31 are the checksum, the ones' complement
+of the ones' complement sum of the first fifteen big endian words. With a
+copy of `nvram.bin` that says `sd -s`, NeXTSTEP comes up in single-user mode
+with the disk writable, and `/usr/etc/halt -p` turns it off.
+
 1. Copy the VM's disk and NVRAM (`cp --reflink` or `cp -c`) and boot the
    copy with the kit's `run.sh` line.
 2. Log in, clear root's and the user's shell history, `/usr/adm/wtmp`,
    `/usr/adm/lastlog` and the logs in `/usr/adm`, and keep only `localhost`
    and `next` in `/etc/hosts`.
-3. Power off from the login window, so that the file systems are clean.
-4. Pack with `release/mkrelease.sh`, which converts the disk to a new
+3. Set the router and the name server (Network, above).
+4. Power off from the login window, so that the file systems are clean.
+5. Pack with `release/mkrelease.sh`, which converts the disk to a new
    qcow2 and leaves out what the guest never wrote.
