@@ -6142,38 +6142,59 @@ static void sparc_tr_insn_start(DisasContextBase *dcbase, CPUState *cs)
 
 #if !defined(CONFIG_USER_ONLY) && !defined(TARGET_SPARC64)
 /*
- * SunOS 4.1.4 spins in idlework() when it has nothing to run; see
+ * SunOS 4 spins in idlework() when it has nothing to run; see
  * sunos_idle.c. These are the last words of that loop, each with its mask:
  * the addresses of the kernel's variables and functions are left out, so
- * that a kernel linked at other addresses matches too.
+ * that a kernel linked at other addresses matches too. The registers are
+ * those of 4.1.3 to 4.1.4; 4.1.2 with its kernel patches uses others, and
+ * its loop is a word longer. So gen_sunos_idle() checks that the words use
+ * the registers consistently and that both branches go to the same top.
  */
+#define SUN_SETHI       { 0x01000000, 0xc1c00000 }
+/* ld [%r + lo], %r */
+#define SUN_LD          { 0xc0002000, 0xc1f82000 }
+/* ldsb [%r + lo], %r */
+#define SUN_LDSB        { 0xc0482000, 0xc1f82000 }
+/* tst %r */
+#define SUN_TST         { 0x80900000, 0xffffffe0 }
+
 static const uint32_t sunos_idle_loop[][2] = {
     { 0x24800004, 0xffffffff },     /*         ble,a check     spin <= 0 */
-    { 0x2d000000, 0xffc00000 },     /*          sethi %hi(Nrunnable), %l6 */
-    { 0x10bfffe7, 0xffffffff },     /*         b     top */
+    SUN_SETHI,                      /*          sethi %hi(Nrunnable), %l6 */
+    { 0x10800000, 0xffc00000 },     /*         b     top */
     { 0xba276001, 0xffffffff },     /*          dec  %i5       spin-- */
-    { 0xec05a000, 0xffffe000 },     /* check:  ld    [%l6 + lo], %l6 */
-    { 0x80900016, 0xffffffff },     /*         tst   %l6 */
+    SUN_LD,                         /* check:  ld    [%l6 + lo], %l6 */
+    SUN_TST,                        /*         tst   %l6 */
     { 0x12800006, 0xffffffff },     /*         bne   knock */
-    { 0x2f000000, 0xffc00000 },     /*          sethi %hi(whichqs), %l7 */
-    { 0xee05e000, 0xffffe000 },     /*         ld    [%l7 + lo], %l7 */
-    { 0x80900017, 0xffffffff },     /*         tst   %l7 */
+    SUN_SETHI,                      /*          sethi %hi(whichqs), %l7 */
+    SUN_LD,                         /*         ld    [%l7 + lo], %l7 */
+    SUN_TST,                        /*         tst   %l7 */
     { 0x2280000a, 0xffffffff },     /*         be,a  streams */
-    { 0x31000000, 0xffc00000 },     /*          sethi %hi(qrunflag), %i0 */
+    SUN_SETHI,                      /*          sethi %hi(qrunflag), %i0 */
     { 0x40000000, 0xc0000000 },     /* knock:  call  klock_knock */
     { 0x01000000, 0xffffffff },     /*          nop */
     { 0x80900008, 0xffffffff },     /*         tst   %o0 */
     { 0x22800005, 0xffffffff },     /*         be,a  streams */
-    { 0x31000000, 0xffc00000 },     /*          sethi %hi(qrunflag), %i0 */
+    SUN_SETHI,                      /*          sethi %hi(qrunflag), %i0 */
     { 0x40000000, 0xc0000000 },     /*         call  idle */
     { 0xba1023e8, 0xffffffff },     /*          mov  1000, %i5 spin = 1000 */
-    { 0x31000000, 0xffc00000 },     /*         sethi %hi(qrunflag), %i0 */
-    { 0xf04e2000, 0xffffe000 },     /* streams: ldsb [%i0 + lo], %i0 */
-    { 0x80900018, 0xffffffff },     /*         tst   %i0 */
-    { 0x02bfffd3, 0xffffffff },     /*         be    top       the helper */
+    SUN_SETHI,                      /*         sethi %hi(qrunflag), %i0 */
+    SUN_LDSB,                       /* streams: ldsb [%i0 + lo], %i0 */
+    SUN_TST,                        /*         tst   %i0 */
+    { 0x02bfffc0, 0xffffffc0 },     /*         be    top       the helper */
     { 0x01000000, 0xffffffff },     /*          nop */
 };
+#define SUNOS_IDLE_SPIN         2
 #define SUNOS_IDLE_BRANCH       22
+
+/* The sethi at w[hi], the load at w[lo] and the tst after it use one register */
+static bool sunos_idle_reg(const uint32_t *w, int hi, int lo)
+{
+    uint32_t r = extract32(w[hi], 25, 5);
+
+    return r && extract32(w[lo], 14, 5) == r && extract32(w[lo], 25, 5) == r &&
+           extract32(w[lo + 1], 0, 5) == r;
+}
 
 /* The address that the sethi at w[hi] and the load at w[lo] make */
 static target_ulong sunos_idle_addr(const uint32_t *w, int hi, int lo)
@@ -6211,6 +6232,13 @@ static void gen_sunos_idle(DisasContext *dc, CPUSPARCState *env)
     }
 
     top = dc->pc + 4 * sextract32(w[SUNOS_IDLE_BRANCH], 0, 22);
+    if (top != start + 4 * (SUNOS_IDLE_SPIN +
+                            sextract32(w[SUNOS_IDLE_SPIN], 0, 22)) ||
+        !sunos_idle_reg(w, 1, 4) || !sunos_idle_reg(w, 7, 8) ||
+        !sunos_idle_reg(w, 11, 20) || !sunos_idle_reg(w, 16, 20) ||
+        !sunos_idle_reg(w, 19, 20)) {
+        return;
+    }
     nrunnable = sunos_idle_addr(w, 1, 4);
     whichqs = sunos_idle_addr(w, 7, 8);
     qrunflag = sunos_idle_addr(w, 19, 20);
@@ -7830,7 +7858,8 @@ static void sparc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     dc->base.pc_next += 4;
 
 #if !defined(CONFIG_USER_ONLY) && !defined(TARGET_SPARC64)
-    if (insn == sunos_idle_loop[SUNOS_IDLE_BRANCH][0] && dc->sunos_idle) {
+    if ((insn & sunos_idle_loop[SUNOS_IDLE_BRANCH][1]) ==
+        sunos_idle_loop[SUNOS_IDLE_BRANCH][0] && dc->sunos_idle) {
         gen_sunos_idle(dc, cpu_env(cs));
     }
     if ((insn & SOLARIS_CALL_MASK) == SOLARIS_CALL && dc->solaris_idle) {

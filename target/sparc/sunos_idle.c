@@ -1,5 +1,5 @@
 /*
- * SunOS 4.1.4 on sun4m: halt the CPU in the idle loop
+ * SunOS 4.1.2 to 4.1.4 on sun4m: halt the CPU in the idle loop
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
