@@ -166,9 +166,12 @@ static int ne2000_buffer_full(NE2000State *s)
         avail = boundary - index;
     else
         avail = (s->stop - s->start) - (index - boundary);
-    if (avail < (MAX_ETH_FRAME_SIZE + 4))
-        return 1;
-    return 0;
+    /*
+     * The current page must not reach the boundary page: the DP8390 stops
+     * there (overflow). If it did, the next frame would find the two equal,
+     * as in an empty ring, and overwrite frames the guest has not read.
+     */
+    return avail <= ROUND_UP(MAX_ETH_FRAME_SIZE + 4, 256);
 }
 
 ssize_t ne2000_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
