@@ -654,7 +654,10 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
     if (mc_type == PREP_MACHINE_POWERSTACK) {
         /* The PIB hangs off IDSEL 11 on the PowerStack */
         i82378_dev = DEVICE(pci_new(PCI_DEVFN(11, 0), "i82378"));
-        qdev_prop_set_bit(i82378_dev, "ack-eoi", true);
+        /* ack-eoi disabled: NT writes manual EOIs and the auto-EOI
+         * clears the ISR before the handler runs, breaking interrupt
+         * priority and causing duplicate level-triggered interrupts. */
+        qdev_prop_set_bit(i82378_dev, "ack-eoi", false);
         qdev_prop_set_bit(i82378_dev, "pirq-routing", true);
     } else {
         i82378_dev = DEVICE(pci_new(PCI_DEVFN(0, 0), "i82378"));
