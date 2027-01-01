@@ -646,6 +646,8 @@ foreach dir : target_dirs
   endif
   qtest_env.set('G_TEST_DBUS_DAEMON', meson.project_source_root() / 'tests/dbus-daemon.sh')
   qtest_env.set('QTEST_QEMU_BINARY', './qemu-system-' + target_base)
+  qtest_env.set('G_TEST_SRCDIR', meson.current_source_dir())
+  qtest_env.set('G_TEST_BUILDDIR', meson.current_build_dir())
   if target_base == 'ia64'
     if have_ia64_firmware_build
       qtest_env.set('QTEST_IA64_FIRMWARE',
