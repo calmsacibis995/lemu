@@ -33,6 +33,7 @@
 #include "exec/tb-flush.h"
 #include "target/ppc/cpu.h"
 #include "qom/object.h"
+#include "migration/vmstate.h"
 #include "trace.h"
 
 OBJECT_DECLARE_SIMPLE_TYPE(MPC105State, MPC105_PCI_HOST_BRIDGE)
@@ -116,6 +117,14 @@ struct MPC105State {
     uint32_t ram_banks;
     bool powerstack_irqs;
 };
+
+/* The PCI function (device 0 function 0) carries the configuration
+ * registers.  It is a plain PCIDevice with no extra state of its own;
+ * the wrapper struct exists so it can have a VMStateDescription with a
+ * post_load that re-runs the register-derived updates. */
+typedef struct MPC105PCIState {
+    PCIDevice parent_obj;
+} MPC105PCIState;
 
 static inline uint32_t mpc105_reg(MPC105State *s, int reg)
 {
@@ -1011,6 +1020,34 @@ static void mpc105_pci_realize(PCIDevice *d, Error **errp)
     mpc105_pci_reset(DEVICE(d));
 }
 
+/*
+ * After migration the PCI config space is restored by the generic PCI
+ * vmstate, but the RAM bank mappings and the PICR1-derived settings (CPU
+ * byte order, ROM mapping) are computed from those registers and are not
+ * themselves migrated.  Re-run the updates so the loaded machine matches
+ * the saved one instead of staying in the post-reset configuration.
+ */
+static int mpc105_pci_post_load(void *opaque, int version_id)
+{
+    MPC105PCIState *d = opaque;
+    MPC105State *s = mpc105_host(&d->parent_obj);
+
+    mpc105_update_ram(s);
+    mpc105_update_picr1(s);
+    return 0;
+}
+
+static const VMStateDescription vmstate_mpc105_pci = {
+    .name = "mpc105-pci",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = mpc105_pci_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(parent_obj, MPC105PCIState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static void mpc105_pci_class_init(ObjectClass *klass, const void *data)
 {
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
@@ -1024,6 +1061,7 @@ static void mpc105_pci_class_init(ObjectClass *klass, const void *data)
     k->revision = 0x24;     // Use a revision found in a real chip for NT.
     k->class_id = PCI_CLASS_BRIDGE_HOST;
     device_class_set_legacy_reset(dc, mpc105_pci_reset);
+    dc->vmsd = &vmstate_mpc105_pci;
     dc->desc = "Motorola MPC105 PCI Bridge/Memory Controller";
     /* Reason: part of the host bridge, created by it */
     dc->user_creatable = false;
@@ -1039,7 +1077,7 @@ static const TypeInfo mpc105_types[] = {
     {
         .name = TYPE_MPC105_PCI_DEVICE,
         .parent = TYPE_PCI_DEVICE,
-        .instance_size = sizeof(PCIDevice),
+        .instance_size = sizeof(MPC105PCIState),
         .class_init = mpc105_pci_class_init,
         .interfaces = (const InterfaceInfo[]) {
             { INTERFACE_CONVENTIONAL_PCI_DEVICE },
