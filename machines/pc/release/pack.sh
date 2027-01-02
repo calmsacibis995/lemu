@@ -3,14 +3,14 @@
 # Pack a PC kit: the disks and firmware from VMDIR, run.sh, run.cmd and
 # README.txt from ../GUEST (ptx413: ../../sequent/ptx413), the binaries from
 # BINDIR
-# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|qnx60|qnx61|qnx621|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|qnx60|qnx61|qnx621|vms923|sol251|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds disk/DISK.qcow2 for each disk of the guest (GUEST.qcow2;
 #           aix13tcf: site1.qcow2 and site2.qcow2) and fw/928-n9.bin, for
 #           nt351 also fw/bios-nt351.bin (dellunix: fw/s3t64vp.bin only, the
 #           S3 Trio64V+ video BIOS; nt31: fw/bios-nt31.bin too; nt40: no fw/;
 #           dgux: fw/NCR307-810.BIN only, and the DG/UX install CD's .iso;
 #           sinixz, ns33: fw/aha1540b320_330.bin only; os42, unixware10, xenix234, ix20,
-#           isc22, isc30, isc40, isc41, icldrsnx, qnx215, qnx221, qnx425, qnx6*, ptx413 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
+#           isc22, isc30, isc40, isc41, icldrsnx, qnx215, qnx221, qnx425, qnx6*, ptx413, sol251 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
 #           serenity: no fw/ (OVMF keeps no settings), xv6: no disk/ and no fw/,
 #           but xv6.img, fs.img and LICENSE-xv6,
 #           qnx425: also disk/node2.qcow2 to node4.qcow2, overlays of qnx425.qcow2,
@@ -43,6 +43,7 @@
 # 6.2.1),
 # vms923 makes vms923x86-lemu (OpenVMS x86-64 V9.2-3, q35, UEFI; a private
 # kit, not for osarchive: VSI software and community licences),
+# sol251 makes sol251-x86-lemu (Solaris 2.5.1 for x86),
 # sol7, sol8, sol9 make sol7-x86-lemu, sol8-x86-lemu, sol9-x86-lemu (Solaris 7,
 # 8, 9 for x86, 32-bit), sol10 makes sol10-x86-lemu (Solaris 10, 64-bit),
 # sol11 makes sol11-x86-lemu (Solaris 11.4, q35),
@@ -52,7 +53,7 @@
 # (NeXTSTEP 3.3 for Intel).
 # xv6 makes xv6-x86_64-lemu (MIT's teaching Unix, the 64-bit PC port).
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|qnx60|qnx61|qnx621|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|qnx60|qnx61|qnx621|vms923|sol251|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3 files= bz2= src=$here/../$1 more=
@@ -102,6 +103,8 @@ qnx60|qnx61|qnx621) k=${g}x86-lemu disks=$g fw=
 # vgabios-stdvga.bin; bz2: firmware unpacked from pc-bios/NAME.bz2
 vms923) k=vms923x86-lemu disks=vms923 fw= roms="efi-e1000.rom vgabios-stdvga.bin"
     bz2=edk2-x86_64-code.fd files=nvram.fd ;;
+# the PCnet loads efi-pcnet.rom
+sol251) k=sol251-x86-lemu disks=sol251 fw= roms="bios-256k.bin vgabios-cirrus.bin efi-pcnet.rom" ;;
 # the 82557 (i82557b) loads pxe-eepro100.rom
 sol7|sol8|sol9) k=$g-x86-lemu disks=$g fw= roms="bios-256k.bin vgabios-cirrus.bin pxe-eepro100.rom" ;;
 sol10) k=sol10-x86-lemu disks=sol10 fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom" ;;

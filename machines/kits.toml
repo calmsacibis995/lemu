@@ -1291,6 +1291,13 @@ url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol11-ldom-lemu.t
 
 [[kit]]
 system = "Solaris"
+version = "2.5.1"
+machine = "PC (x86)"
+run = "pc/sol251"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol251-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
 version = "7"
 machine = "PC (x86)"
 run = "pc/sol7"
@@ -1337,6 +1344,27 @@ version = "4.0.2"
 machine = "Sun386i (386)"
 run = "sun386i/sunos402"
 url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sun386i/sunos402-sun386i-lemu.tar.lz"
+
+[[kit]]
+system = "SunOS"
+version = "4.1.2"
+machine = "Sun SPARCserver 600MP"
+run = "sun4m/sunos412"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sunos412-lemu.tar.lz"
+
+[[kit]]
+system = "SunOS"
+version = "4.1.3"
+machine = "Sun SPARCstation 10"
+run = "sun4m/sunos413"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sunos413-lemu.tar.lz"
+
+[[kit]]
+system = "SunOS"
+version = "4.1.3_U1"
+machine = "Sun SPARCstation 10"
+run = "sun4m/sunos413u1"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sunos413u1-lemu.tar.lz"
 
 [[kit]]
 system = "SunOS"

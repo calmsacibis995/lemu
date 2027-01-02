@@ -26,10 +26,10 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-mips64 | indy-irix53, indy-irix65 | `../indy/release/mkrelease.sh` |
 | qemu-system-mips64 | newsos41r-nws3260, newsos421-nws5000x, newsos501-nws3260, newsos502-nws3260, newsos612-nws4000 | `../news/release/mkrelease.sh` |
 | qemu-system-hppa | hpux1020b160l, hpux905-715, hpux907-715, hpux1100b160l, hpux11v1b160l, hpux11v2c3700, hpux11v3a400 | `../hppa/release/mkrelease.sh` |
-| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx215x86, qnx221x86, qnx425x86, qnx60x86, qnx61x86, qnx621x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86, dynixptx413x86 | `../pc/release/pack.sh` |
+| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx215x86, qnx221x86, qnx425x86, qnx60x86, qnx61x86, qnx621x86, xenix234x86, 386ix20x86, sol251-x86, sol7-x86, sol8-x86, sol9-x86, dynixptx413x86 | `../pc/release/pack.sh` |
 | qemu-system-i386 | minix11xt, minix12xt, minix13xt, minix170x86 to minix330x86 | `../minix/release/pack.sh` |
 | qemu-system-i386 | sunos402-sun386i | `../sun386i/release/mkrelease.sh` |
-| qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
+| qemu-system-sparc | sunos412 to sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol11-ldom | `../sun4v-ldom/release/mkrelease.sh` |
 | qemu-system-m68k | aux311q800, machten23q800, macos753q800, macminix15q800 | `../q800/release/mkrelease.sh` |
@@ -187,6 +187,7 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh qnx60 VMDIR STAGE/i386 qnx60x86-lemu.tar.lz      # also qnx61, qnx621
     sh ../pc/release/pack.sh xenix234 VMDIR STAGE/i386 xenix234x86-lemu.tar.lz
     sh ../pc/release/pack.sh vms923 VMDIR STAGE/x86_64 vms923x86-lemu.tar.lz
+    sh ../pc/release/pack.sh sol251 VMDIR STAGE/i386 sol251-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol7 VMDIR STAGE/i386 sol7-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol8 VMDIR STAGE/i386 sol8-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol9 VMDIR STAGE/i386 sol9-x86-lemu.tar.lz
@@ -205,6 +206,9 @@ these folders in place of their own build, for example:
     sh ../hppa/release/mkrelease.sh hpux11v2 VMDIR STAGE/hppa hpux11v2c3700-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux11v3 VMDIR STAGE/hppa hpux11v3a400-lemu.tar.lz
     sh ../sun386i/release/mkrelease.sh VMDIR STAGE/i386 sunos402-sun386i-lemu.tar.lz
+    sh ../sun4m/release/mkrelease.sh sunos412 VMDIR STAGE/sparc sunos412-lemu.tar.lz
+    sh ../sun4m/release/mkrelease.sh sunos413 VMDIR STAGE/sparc sunos413-lemu.tar.lz
+    sh ../sun4m/release/mkrelease.sh sunos413u1 VMDIR STAGE/sparc sunos413u1-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sunos414 VMDIR STAGE/sparc sunos414-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sol9 VMDIR STAGE/sparc sol9-ss20-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sol251 VMDIR STAGE/sparc sol251-ss20-lemu.tar.lz
