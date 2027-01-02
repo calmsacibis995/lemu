@@ -39,14 +39,16 @@ What the patch adds:
   serial gateway (`-chardev bbs,id=gw,dir=FOLDER -serial chardev:gw`), with
   the programs `get`, `put` (YMODEM) and `term`. `start.c` looks in the device
   tree if the port is there. The file `keys` gives the console's keys one at a
-  time. The x86-64 xv6 (`../pc/xv6`) has the same files.
+  time.
 - `kernel/vt.h`: the screen's console is a VT100 of 80 columns, for telnet and
   ssh in `term`.
 - Programs can read the `time` counter (10 MHz).
 - TCP: a new source port for each connection (slirp still has the old one),
   RST ends a connection, closed connections are freed, segments out of order
   are dropped, and one hart at a time takes packets from the queue: with two,
-  segments changed places and each page took seconds.
+  segments changed places and each page took seconds. When the table of
+  connections is full, the oldest one in TIME-WAIT goes.
+- Ethernet: each packet, in or out, lost a page of memory (4 KB).
 - `ifconfig net0 ADDRESS netmask MASK gateway ADDRESS`, and `init` sets the
   address for QEMU's user network.
 - Kernel stacks of 4 pages: the network runs on them, in interrupts too.
@@ -54,3 +56,16 @@ What the patch adds:
 The devices must be modern virtio (`-global virtio-mmio.force-legacy=false`),
 each on its own bus number, and the network device without checksum and
 segmentation offload.
+
+## xv6 for x86-64
+
+Its kit is in `../pc/xv6`. The patch there has the same TCP/IP, system calls and
+programs, for an e1000 network card, QEMU's `-vga std` and its vmmouse:
+
+    git clone https://github.com/jserv/xv6-x86_64 x64
+    cd x64
+    git checkout 117208b
+    git apply .../machines/pc/xv6/xv6-x86_64.patch
+    make HOST_CC=gcc CROSS_COMPILE=x86_64-linux-gnu-
+    (cd .../archaic/src && sh mkxv6 .../x64)
+    make HOST_CC=gcc CROSS_COMPILE=x86_64-linux-gnu- fs.img

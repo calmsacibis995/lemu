@@ -13,7 +13,7 @@ bin\windows-%arch%\qemu-system-x86_64.exe ^
  -drive file=xv6.img,index=0,media=disk,format=raw ^
  -drive file=fs.img,index=1,media=disk,format=raw ^
  -vga std ^
- -nic none ^
+ -nic user,model=e1000,hostfwd=tcp:127.0.0.1:10908-:7 ^
  -serial mon:stdio ^
  -chardev bbs,id=gateway,dir=files -serial chardev:gateway ^
  %*

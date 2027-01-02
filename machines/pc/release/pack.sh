@@ -124,7 +124,7 @@ os42) k=openstep42x86-lemu disks=os42 fw= roms="bios-256k.bin vgabios-stdvga.bin
 # the ET4000 loads vgabios.bin; am79c965 has no ROM
 ns33) k=nextstep33x86-lemu disks=ns33 fw=aha1540b320_330.bin roms="bios-256k.bin vgabios.bin" ;;
 # raw images: a user can put those of their own make in their place
-xv6) k=xv6-x86_64-lemu disks= fw= roms="bios-256k.bin vgabios-stdvga.bin"
+xv6) k=xv6-x86_64-lemu disks= fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom"
     files="xv6.img fs.img LICENSE-xv6" ;;
 *) echo "$0: no guest $g" >&2; exit 1 ;;
 esac
