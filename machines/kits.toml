@@ -281,18 +281,21 @@ url = "https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-ultimate-lemu.tar.
 system = "DG/UX"
 version = "5.4R3.00"
 machine = "Data General AViiON 530 (88100)"
+run = "aviion/dgux54r300"
 url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300-88k-lemu.tar.lz"
 
 [[kit]]
 system = "DG/UX"
 version = "5.4R3.00T, C2 Trusted"
 machine = "Data General AViiON 530 (88100)"
+run = "aviion/dgux54r300t"
 url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300t-88k-lemu.tar.lz"
 
 [[kit]]
 system = "DG/UX"
 version = "5.4R3.10"
 machine = "Data General AViiON 530 (88100)"
+run = "aviion/dgux54r310"
 url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r310-88k-lemu.tar.lz"
 
 [[kit]]
@@ -301,6 +304,13 @@ version = "R4.11MU03"
 machine = "Data General AViiON 530 (88100)"
 run = "aviion/dgux411"
 url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux411-88k-lemu.tar.lz"
+
+[[kit]]
+system = "DG/UX"
+version = "R4.11MU06"
+machine = "Data General AViiON 530 (88100)"
+run = "aviion/dgux411mu06"
+url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux411mu06-88k-lemu.tar.lz"
 
 [[kit]]
 system = "DG/UX"

@@ -7,8 +7,9 @@
 
 Both are `qemu-system-m88k`, with the same board: one MC88100 at 33 MHz, two
 MC88200, 128 MiB RAM, NCR 53C700 SCSI, Am79C900 (ILACC) Ethernet and serial
-ports. They run DG/UX 5.4R3.00 (also the C2 Trusted one, 5.4R3.00T), 5.4R3.10
-and R4.11MU03, and the 530 runs its X server, Motif and xdm.
+ports. They run DG/UX 5.4R3.00 (also the C2 Trusted one, 5.4R3.00T), 5.4R3.10,
+R4.11MU03 and R4.11MU06, and the 530 runs its X server, Motif, xdm and
+X.desktop.
 
 ## Start
 
@@ -45,6 +46,7 @@ At the PROM's prompt `SCM>`:
 | Command | |
 |---|---|
 | `b sd(ncsc(),3)` | boot the CD-ROM |
+| `b st(ncsc(0,7),4)` | boot the tape |
 | `b sd(ncsc(0,7),0,0)root:/dgux` | boot DG/UX from the disk |
 | `f`, then `1` | set the boot path. After that, `b` alone boots it |
 | `h` | help |
@@ -63,6 +65,14 @@ tests also says that they passed:
 |---|---|---|
 | 0x5774 | `60 21 02 7c` | `60 21 02 70` |
 
+## Kits
+
+`dgux411/` (R4.11MU03), `dgux411mu06/`, `dgux54r310/`, `dgux54r300/` and
+`dgux54r300t/` have the run scripts of the portable kits,
+`release/mkrelease.sh` packs them (see `../release/README.md`). The kits have
+the disk of an installed system, which starts X on the 530, and their
+`prom.bin` has the change above.
+
 ## DG/UX 5.4R3.00 and 5.4R3.10
 
 - Install on the 530: boot the CD-ROM and choose "Install Software" and "All
@@ -70,8 +80,26 @@ tests also says that they passed:
   (400000 and 1400000 blocks do).
 - The CD-ROM has X11, and the installer builds a kernel with the graphics.
 - Then set the run level, as for R4.11. DG/UX starts with the graphical login.
+- `/usr/opt/xdt/RUN` starts X.desktop 3.5 (IXI), which is on these CD-ROMs.
 - 5.4R3.00T has no login for root, and some failed ones lock the account. Log
   in as `proto`, with the password that the installer asked for, and use `su`.
+
+## X.desktop at the login
+
+xdm runs `.Xsession` in the home directory of the user, if there is one, and
+else `/usr/lib/X11/xdm/system.Xsession` (mwm and an xterm). So X.desktop needs
+no other user, only this file, with mode 755:
+
+    #!/bin/sh
+    PATH=${PATH}:/usr/bin/X11; export PATH
+    mwm &
+    xterm &
+    /usr/opt/xdt/bin/xdt3 || wait
+
+The session ends with X.desktop (File, Exit). X.desktop writes in the home
+directory. `proto` of 5.4R3.00T has `/` there and may not write in it: make
+`/home/proto`, give it to user 50 and group 100, and put its name under
+`*home_directory` in `/etc/tcb/aa/user/proto/attr_svc/base`.
 
 ## DG/UX R4.11MU03
 
@@ -89,6 +117,26 @@ tests also says that they passed:
   `X11.man` from the CD-ROM of 5.4R3.10 with `admpackage -o load`, and then
   `admpackage -o setup`. If that was on the 4600, xdm has no screen: copy
   `Xservers.proto` to `Xservers` in `/var/X11/xdm`.
+
+- `xdt` and `xdt.man` on the same CD-ROM are X.desktop.
+
+## DG/UX R4.11MU06
+
+- The last DG/UX for the 88000 (June 1999). It is on tape, in
+  <https://archive.org/details/dgux-r411-mu06-june99>: one file for each tape
+  file. Put them in one SIMH tape image, in their order, as records of 512
+  bytes, with a tape mark after each file, and use it as the tape drive:
+
+      -drive file=dgux411mu06.tap,format=raw,if=none,id=t0 \
+      -device scsi-tape,scsi-id=4,drive=t0
+
+- Install: boot the tape and choose "Install Software" and "All steps". On the
+  530 the installer builds a kernel with the graphics.
+- The rest is as for R4.11MU03. The tape has no X11 at all.
+- The `xdm` of 5.4R3.10 starts, but ends at the login, and X with it: it calls
+  `aa_get_session_kit`, which MU06 took out of `/usr/lib/libtrust.so.1`. Copy
+  that library from R4.11MU03 to `/usr/lib/libtrust.so.0`, and change the name
+  in `/usr/opt/X11/bin/xdm` from `libtrust.so.1` to `libtrust.so.0`.
 
 ## Idle
 
