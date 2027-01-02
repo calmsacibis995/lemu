@@ -138,6 +138,17 @@ int main(void)
 			/* openpic.c: edge, not level. The kernel turns an interrupt on again
 			 * before the driver has looked at the disk, so level never ends */
 			patch(0, 0x1e8b4, 0x64000040, 0x60000000);
+			/* No debug prints. They look like a crash: "Exception, DSI for
+			 * process SYSTEM" (exception.c: it maps a page for the disk
+			 * driver), "dequeue() already unready process" (proc.c) and the
+			 * start messages (main.c, kscreen.c). Real errors still show. */
+			patch(0, 0x1240c, 0x4bff8cc1, 0x60000000);
+			patch(0, 0x12424, 0x4bff8ca9, 0x60000000);
+			patch(0, 0x12690, 0x4bff8a3d, 0x60000000);
+			patch(0, 0x126b0, 0x4bff8a1d, 0x60000000);
+			patch(0, 0x07fc4, 0x48003109, 0x60000000);
+			patch(0, 0x06c18, 0x480044b5, 0x60000000);
+			patch(0, 0x140ac, 0x48007515, 0x60000000);
 		}
 		if (n == 11) {		/* macio: via.c, for LEMU's PMU. It has no answer to
 					 * "system ready": ask once, do not loop. And the number

@@ -26,7 +26,7 @@ packs it:
 
 It does the work of the port's boot monitor: it puts the 12 processes in
 memory, makes the page table and the parameters, and calls the kernel. The
-port has the addresses of one iBook G4 in it, so the loader changes 15
+port has the addresses of one iBook G4 in it, so the loader changes 22
 instructions in memory. It checks the old one first.
 
 | Process | Change |
@@ -34,6 +34,7 @@ instructions in memory. It checks the old one first.
 | kernel | the address of the screen (3 places) |
 | kernel | the number of CPUs in the OpenPIC: a real KeyLargo says 4, QEMU's says 1, and the kernel takes that as an error |
 | kernel | interrupts by edge, not level: it turns an interrupt on again before the driver has looked at the disk |
+| kernel | no test messages on the lower half of the screen (7 calls): each page that the disk driver asks for made one that looked like a crash. Real errors still show |
 | `at_wini` | PCI number, addresses and interrupt 13 of the KeyLargo's ATA bus (8 places) |
 | `macio` | ask the PMU "system ready" once: QEMU's has no answer to it |
 | `macio` | a key event is number 0x14, not 0x16 |
