@@ -2475,43 +2475,89 @@ static TCGv gen_munge_addr(DisasContext *ctx, TCGv addr, int op)
     return addr;
 }
 
-/* Load/store helpers for translator paths that emit the memory access
- * directly instead of going through the gen_qemu_* wrappers above.
- * They apply the same BIU munging: address XOR (gen_munge_addr) and
- * byte-lane flip (PHYS_MEMOP).  @mop is the program-view memop. */
-static void gen_ld_tl_munge(DisasContext *ctx, TCGv val, TCGv addr, MemOp mop)
+/*
+ * The address XOR only works for a naturally aligned access: the bytes of a
+ * misaligned one are not next to each other in the munged image, and can be
+ * in two doublewords.  A helper does those byte by byte.
+ */
+static bool munge_may_split(DisasContext *ctx, MemOp mop)
 {
-    tcg_gen_qemu_ld_tl(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
-                       PHYS_MEMOP(ctx, mop));
+    return ctx->platform_munge && (mop & MO_SIZE) != MO_8 &&
+           (mop & MO_SIZE) <= MO_64 && !(mop & MO_AMASK);
 }
 
-static void gen_st_tl_munge(DisasContext *ctx, TCGv val, TCGv addr, MemOp mop)
+static TCGv_i32 munge_desc(DisasContext *ctx, MemOp mop)
 {
-    tcg_gen_qemu_st_tl(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
-                       PHYS_MEMOP(ctx, mop));
+    return tcg_constant_i32(make_memop_idx(mop, ctx->mem_idx));
 }
 
-static void gen_ld_i32_munge(DisasContext *ctx, TCGv_i32 val, TCGv addr,
-                             MemOp mop)
-{
-    tcg_gen_qemu_ld_i32(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
-                        PHYS_MEMOP(ctx, mop));
+/*
+ * Loads and stores with the BIU munging: address XOR (gen_munge_addr) and
+ * byte-lane flip (PHYS_MEMOP).  @mop is the program-view memop.
+ */
+#define GEN_LD_MUNGE(sfx, type, from_i64)                                   \
+static void glue(glue(gen_ld_, sfx), _munge)(DisasContext *ctx, type val,   \
+                                             TCGv addr, MemOp mop)          \
+{                                                                           \
+    TCGLabel *slow = NULL, *done = NULL;                                    \
+                                                                            \
+    if (munge_may_split(ctx, mop)) {                                        \
+        slow = gen_new_label();                                             \
+        done = gen_new_label();                                             \
+        tcg_gen_brcondi_tl(TCG_COND_TSTNE, addr, memop_size(mop) - 1,       \
+                           slow);                                           \
+    }                                                                       \
+    glue(tcg_gen_qemu_ld_, sfx)(val, gen_munge_addr(ctx, addr, mop),        \
+                                ctx->mem_idx, PHYS_MEMOP(ctx, mop));        \
+    if (slow) {                                                             \
+        TCGv_i64 t = tcg_temp_new_i64();                                    \
+                                                                            \
+        tcg_gen_br(done);                                                   \
+        gen_set_label(slow);                                                \
+        gen_helper_ld_munged(t, tcg_env, addr, munge_desc(ctx, mop));       \
+        from_i64(val, t);                                                   \
+        gen_set_label(done);                                                \
+    }                                                                       \
 }
 
-static void gen_st_i32_munge(DisasContext *ctx, TCGv_i32 val, TCGv addr,
-                             MemOp mop)
-{
-    tcg_gen_qemu_st_i32(val, gen_munge_addr(ctx, addr, mop), ctx->mem_idx,
-                        PHYS_MEMOP(ctx, mop));
+#define GEN_ST_MUNGE(sfx, type, to_i64)                                     \
+static void glue(glue(gen_st_, sfx), _munge)(DisasContext *ctx, type val,   \
+                                             TCGv addr, MemOp mop)          \
+{                                                                           \
+    TCGLabel *slow = NULL, *done = NULL;                                    \
+                                                                            \
+    if (munge_may_split(ctx, mop)) {                                        \
+        slow = gen_new_label();                                             \
+        done = gen_new_label();                                             \
+        tcg_gen_brcondi_tl(TCG_COND_TSTNE, addr, memop_size(mop) - 1,       \
+                           slow);                                           \
+    }                                                                       \
+    glue(tcg_gen_qemu_st_, sfx)(val, gen_munge_addr(ctx, addr, mop),        \
+                                ctx->mem_idx, PHYS_MEMOP(ctx, mop));        \
+    if (slow) {                                                             \
+        TCGv_i64 t = tcg_temp_new_i64();                                    \
+                                                                            \
+        tcg_gen_br(done);                                                   \
+        gen_set_label(slow);                                                \
+        to_i64(t, val);                                                     \
+        gen_helper_st_munged(tcg_env, addr, t, munge_desc(ctx, mop));       \
+        gen_set_label(done);                                                \
+    }                                                                       \
 }
+
+GEN_LD_MUNGE(tl, TCGv, tcg_gen_trunc_i64_tl)
+GEN_LD_MUNGE(i32, TCGv_i32, tcg_gen_extrl_i64_i32)
+GEN_LD_MUNGE(i64, TCGv_i64, tcg_gen_mov_i64)
+GEN_ST_MUNGE(tl, TCGv, tcg_gen_extu_tl_i64)
+GEN_ST_MUNGE(i32, TCGv_i32, tcg_gen_extu_i32_i64)
+GEN_ST_MUNGE(i64, TCGv_i64, tcg_gen_mov_i64)
 
 #define GEN_QEMU_LOAD_TL(ldop, op)                                      \
 static void glue(gen_qemu_, ldop)(DisasContext *ctx,                    \
                                   TCGv val,                             \
                                   TCGv addr)                            \
 {                                                                       \
-    TCGv ma = gen_munge_addr(ctx, addr, op);                            \
-    tcg_gen_qemu_ld_tl(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op));      \
+    gen_ld_tl_munge(ctx, val, addr, op);                                \
 }
 
 GEN_QEMU_LOAD_TL(ld8u,  DEF_MEMOP(MO_UB))
@@ -2528,8 +2574,7 @@ static void glue(gen_qemu_, glue(ldop, _i64))(DisasContext *ctx,    \
                                              TCGv_i64 val,          \
                                              TCGv addr)             \
 {                                                                   \
-    TCGv ma = gen_munge_addr(ctx, addr, op);                        \
-    tcg_gen_qemu_ld_i64(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op)); \
+    gen_ld_i64_munge(ctx, val, addr, op);                           \
 }
 
 GEN_QEMU_LOAD_64(ld8u,  DEF_MEMOP(MO_UB))
@@ -2547,8 +2592,7 @@ static void glue(gen_qemu_, stop)(DisasContext *ctx,                    \
                                   TCGv val,                             \
                                   TCGv addr)                            \
 {                                                                       \
-    TCGv ma = gen_munge_addr(ctx, addr, op);                            \
-    tcg_gen_qemu_st_tl(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op));      \
+    gen_st_tl_munge(ctx, val, addr, op);                                \
 }
 
 #if defined(TARGET_PPC64) || !defined(CONFIG_USER_ONLY)
@@ -2565,8 +2609,7 @@ static void glue(gen_qemu_, glue(stop, _i64))(DisasContext *ctx,  \
                                               TCGv_i64 val,       \
                                               TCGv addr)          \
 {                                                                 \
-    TCGv ma = gen_munge_addr(ctx, addr, op);                      \
-    tcg_gen_qemu_st_i64(val, ma, ctx->mem_idx, PHYS_MEMOP(ctx, op)); \
+    gen_st_i64_munge(ctx, val, addr, op);                         \
 }
 
 GEN_QEMU_STORE_64(st8,  DEF_MEMOP(MO_UB))
