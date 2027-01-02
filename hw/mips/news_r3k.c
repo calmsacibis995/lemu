@@ -118,8 +118,11 @@ struct NewsR3KState {
     QEMUTimer *itimer;
     int64_t itimer_next;
     int64_t itimer_period;
+    int itimer_hold;            /* rounds of the vCPU before the first tick */
+    bool itimer_asked;
     uint16_t inten;
     uint16_t intst;
+    bool dma_line;              /* the DMAC's interrupt line */
     uint8_t debug;
     uint32_t dip;
     bool fdc_result;            /* an auxiliary command left a status byte */
@@ -145,14 +148,50 @@ static void news_set_irq(void *opaque, int n, int level)
     NewsR3KState *s = opaque;
 
     s->intst = deposit32(s->intst, n, 1, !!level);
+    if (n == NIRQ_DMA) {
+        s->dma_line = level;
+    }
     trace_news_r3k_irq(n, level, s->intst, s->inten);
     news_int_check(s);
+}
+
+/*
+ * NEWS-OS 5 starts the timer, with interrupts on, and only then sets up its
+ * count of ticks (clkstart() calls startrtclock() and then starthrclock();
+ * NEWS-OS 6 does it the other way around). A tick between the two makes the
+ * count negative: the clock of the kernel stops for good, and with it all
+ * that waits for a timeout. These few instructions take nowhere near a
+ * period, but a busy host may take the vCPU's thread away for longer, while
+ * the time goes on. So hold the first tick until the vCPU was seen at work
+ * in this many periods.
+ */
+#define ITIMER_HOLD 4
+
+static void news_itimer_seen(CPUState *cs, run_on_cpu_data data)
+{
+    NewsR3KState *s = data.host_ptr;
+
+    s->itimer_asked = false;
+    if (s->itimer_hold) {
+        s->itimer_hold--;
+    }
 }
 
 static void news_itimer(void *opaque)
 {
     NewsR3KState *s = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->itimer_hold) {
+        if (!s->itimer_asked) {
+            s->itimer_asked = true;
+            async_run_on_cpu(CPU(s->cpu), news_itimer_seen,
+                             RUN_ON_CPU_HOST_PTR(s));
+        }
+        s->itimer_next = now + s->itimer_period;
+        timer_mod(s->itimer, s->itimer_next);
+        return;
+    }
 
     news_set_irq(s, NIRQ_TIMER, 1);
     s->itimer_next += s->itimer_period;
@@ -197,6 +236,13 @@ static void news_intc_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case 5:
         s->intst &= ~val;
+        if (s->dma_line) {
+            /*
+             * The DMAC still asks: the bit comes back. NetBSD resets the
+             * SCSI bus and clears all bits before it takes interrupts.
+             */
+            s->intst |= 1 << NIRQ_DMA;
+        }
         break;
     case 6:
         if ((val & 0xff) == 0xff) {
@@ -207,6 +253,7 @@ static void news_intc_write(void *opaque, hwaddr addr, uint64_t val,
                            ITIMER_HZ;
         s->itimer_next = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                          s->itimer_period;
+        s->itimer_hold = ITIMER_HOLD;
         timer_mod(s->itimer, s->itimer_next);
         return;
     default:
@@ -351,7 +398,8 @@ static uint64_t news_sw2_read(void *opaque, hwaddr addr, unsigned size)
 {
     NewsR3KState *s = opaque;
 
-    return extract32(s->dip, (3 - addr) * 8, 8);
+    /* a debugger's wide read of this small region goes past its end */
+    return extract32(s->dip, (3 - (addr & 3)) * 8, 8);
 }
 
 NEWS_BYTE_OPS(news_sw2_ops, news_sw2_read, news_ignore_write);

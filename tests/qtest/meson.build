@@ -48,7 +48,7 @@ endif
 
 qtests_pci = \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : []) +                  \
-  (config_all_devices.has_key('CONFIG_ATI_VGA') ? ['radeon-3d-test', 'radeon-cursor-test', 'radeon-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_RADEON') ? ['radeon-3d-test', 'radeon-cursor-test', 'radeon-replay-test', 'radeon-test'] : []) + \
   (config_all_devices.has_key('CONFIG_CS4281') ? ['cs4281-test'] : []) +                   \
   (config_all_devices.has_key('CONFIG_IVSHMEM_DEVICE') ? ['ivshmem-test'] : [])
 
@@ -72,6 +72,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_AHA154X') ? ['aha154x-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_AHCI_ICH9') ? ['tco-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_VGA_CIRRUS') ? ['cirrus-vga-test'] : []) +            \
+  (config_all_devices.has_key('CONFIG_S3_VGA') ? ['s3-vision964-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_FDC_ISA') ? ['fdc-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_PCKBD') ? ['i8042-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['fw_cfg-test'] : []) +                    \
@@ -82,7 +83,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_Q35') ? ['dump-test'] : []) +                         \
   (igvm.found() and
    config_all_devices.has_key('CONFIG_FW_CFG_DMA') ? ['launchupdate-test'] : []) +          \
-  (config_all_devices.has_key('CONFIG_I440FX') ? ['i440fx-test'] : []) +                    \
+  (config_all_devices.has_key('CONFIG_I440FX') ? ['i440fx-test', 'i440bx-test'] : []) +    \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['ide-test'] : []) +                       \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['numa-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['test-x86-cpuid-compat'] : []) +          \
@@ -250,9 +251,16 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
                                                 'q800-reset-test',
                                                 'q800-absmouse-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MACII') ? ['macii-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_LISA') ? ['lisa-cops-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NEWS_68K') ? ['news-68k-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_LUNA68K') ? ['luna68k-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ATARI_TT') ? ['ataritt-seamless-test',
                                                    'ataritt-riebl-test'] : []) + \
+  qtests_filter
+
+qtests_m88k = \
+  (config_all_devices.has_key('CONFIG_LUNA88K') ? ['m88k-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_AVIION') ? ['aviion-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \
@@ -277,11 +285,15 @@ qtests_ppc = \
   (config_all_accel.has_key('CONFIG_TCG') ? ['prom-env-test'] : []) +                              \
   (config_all_accel.has_key('CONFIG_TCG') ? ['boot-serial-test'] : []) +                           \
   (config_all_devices.has_key('CONFIG_PREP') ? ['prep-rtc-test'] : []) +                     \
+  (config_all_devices.has_key('CONFIG_MAC_OLDWORLD') ? ['cuda-test'] : []) +                 \
+  (config_all_devices.has_key('CONFIG_MAC_NEWWORLD') ? ['openpic-timer-test'] : []) +        \
   (config_all_devices.has_key('CONFIG_CS4231A') ? ['cs4231a-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_SAM440EP') or                                          \
    config_all_devices.has_key('CONFIG_SAM460EX') ? ['ppc4xx-emac-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_BEBOX') ? ['mpc105-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_PEGASOS') ? ['mv643xx-eth-test'] : []) +              \
+  (config_all_devices.has_key('CONFIG_MAC_NEWWORLD') and                                     \
+   config_all_devices.has_key('CONFIG_ATI_VGA') ? ['mac99-agp-test'] : []) +                \
   ['boot-order-test']
 
 qtests_ppc64 = \
@@ -309,6 +321,7 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
                 'sun4m-solaris-idle-test', 'sun4m-mmu-nofault-test',
                 'sun4m-pil-delay-slot-test',
                 'sun4m-solaris-smp-idle-test',
+                'sun4m-smp-prom-test',
                 'sun4m-linux-idle-test',
                 'sun4m-fsr-rd-test', 'sun4m-fpop-rs1-test',
                 'sun4m-cs4231-test',
@@ -336,7 +349,7 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
 qtests_sparc64 = \
   (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-test'] : []) +            \
   qtests_filter + \
-  ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test',
+  ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test', 'sun4u-ffb-test',
    'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
    'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
    'sun4u-migration-test', 'sun4u-ultra5-test',
@@ -347,9 +360,13 @@ qtests_sparc64 = \
    'sun4u-powerdown-test',
    'sun4u-fp-disabled-test',
    'sun4u-mmu-context-test',
-   'sun4u-wintrap-test'] + \
+   'sun4u-wintrap-test',
+   'sun4u-sunmouse-test',
+   'sun4u-hme-rom-test',
+   'sun4u-sunhme-mac-test'] + \
   (config_all_devices.has_key('CONFIG_ULTRA2') ? ['ultra2-test'] : []) + \
-  (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
+  (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SUN4V_LDOM') and host_os != 'windows' ? ['sun4v-ldom-test'] : [])
 
 qtests_npcm7xx = \
   ['npcm7xx_adc-test',
@@ -388,6 +405,7 @@ qtests_exynos4210 = \
 
 qtests_arm = \
   (config_all_devices.has_key('CONFIG_ACORN_ARCHIMEDES') ? ['wd33c93-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_BEAGLEBONE') ? ['am335x-test'] : []) + \
   (config_all_devices.has_key('CONFIG_OLIMEX_STM32_H405') ? \
    ['stm32f405-timer-test', 'stm32f405-rcc-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NETDUINO2') and
@@ -634,6 +652,8 @@ foreach dir : target_dirs
   endif
   qtest_env.set('G_TEST_DBUS_DAEMON', meson.project_source_root() / 'tests/dbus-daemon.sh')
   qtest_env.set('QTEST_QEMU_BINARY', './qemu-system-' + target_base)
+  qtest_env.set('G_TEST_SRCDIR', meson.current_source_dir())
+  qtest_env.set('G_TEST_BUILDDIR', meson.current_build_dir())
   if target_base == 'ia64'
     if have_ia64_firmware_build
       qtest_env.set('QTEST_IA64_FIRMWARE',

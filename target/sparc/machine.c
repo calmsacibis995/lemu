@@ -223,27 +223,6 @@ static const VMStateDescription vmstate_fp_pending = {
 };
 
 /*
- * A CPU halted in the multiprocessor idle loop of Solaris waits for a kick
- * or a timer that the destination doesn't have: wake it there, it looks
- * for work and halts again.
- */
-static bool solaris_idle_mp_needed(void *opaque)
-{
-    SPARCCPU *cpu = opaque;
-    return cpu->env.solaris_idle_mp_halted;
-}
-
-static int solaris_idle_mp_post_load(void *opaque, int version_id)
-{
-    SPARCCPU *cpu = opaque;
-
-    if (cpu->env.solaris_idle_mp_halted) {
-        cpu->env.solaris_idle_kick = true;
-    }
-    return 0;
-}
-
-/*
  * The SuperSPARC store buffer diagnostic registers: sent only when the
  * guest has written them (Sun's boot PROMs do, OpenBIOS and the operating
  * systems don't), so that other streams still load on older QEMU.
@@ -317,6 +296,28 @@ static const VMStateDescription vmstate_cache_diag = {
         VMSTATE_END_OF_LIST()
     },
 };
+#endif
+
+/*
+ * A CPU halted in the multiprocessor idle loop of Solaris waits for a kick
+ * or a timer that the destination doesn't have: wake it there, it looks
+ * for work and halts again.
+ */
+static bool solaris_idle_mp_needed(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+    return cpu->env.solaris_idle_mp_halted;
+}
+
+static int solaris_idle_mp_post_load(void *opaque, int version_id)
+{
+    SPARCCPU *cpu = opaque;
+
+    if (cpu->env.solaris_idle_mp_halted) {
+        cpu->env.solaris_idle_kick = true;
+    }
+    return 0;
+}
 
 static const VMStateDescription vmstate_solaris_idle_mp = {
     .name = "cpu/solaris_idle_mp",
@@ -329,6 +330,53 @@ static const VMStateDescription vmstate_solaris_idle_mp = {
         VMSTATE_END_OF_LIST()
     },
 };
+
+#ifndef TARGET_SPARC64
+/*
+ * A CPU that the MBus arbiter of the SS-10 and SS-20 keeps off the bus. The
+ * reset before a load stops all but the first, so a stream without this
+ * lets them go. The waits of a handover in the PROM end here, as their
+ * timers stay behind: the PROM then only lacks the help on a busy host.
+ */
+static bool mbus_stalled_needed(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+
+    return cpu->env.mbus_stalled != 0;
+}
+
+static int mbus_stalled_post_load(void *opaque, int version_id)
+{
+    SPARCCPU *cpu = opaque;
+    CPUState *cs = CPU(cpu);
+
+    cpu->env.mbus_stalled &= MBUS_STALL_ARBITER | MBUS_STALL_RESET;
+    if (!cpu->env.mbus_stalled) {
+        cpu_reset_interrupt(cs, CPU_INTERRUPT_HALT);
+        cs->halted = 0;
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_mbus_stalled = {
+    .name = "cpu/mbus_stalled",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mbus_stalled_needed,
+    .post_load = mbus_stalled_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(env.mbus_stalled, SPARCCPU),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static int cpu_pre_load(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+
+    cpu->env.mbus_stalled = 0;
+    return 0;
+}
 #endif
 
 static int cpu_pre_save(void *opaque)
@@ -443,6 +491,9 @@ const VMStateDescription vmstate_sparc_cpu = {
     .name = "cpu",
     .version_id = SPARC_VMSTATE_VER,
     .minimum_version_id = SPARC_VMSTATE_VER,
+#ifndef TARGET_SPARC64
+    .pre_load = cpu_pre_load,
+#endif
     .pre_save = cpu_pre_save,
     .fields = (const VMStateField[]) {
         VMSTATE_UINTTL_ARRAY(env.gregs, SPARCCPU, 8),
@@ -546,6 +597,7 @@ const VMStateDescription vmstate_sparc_cpu = {
     .subsections = (const VMStateDescription * const []) {
         &vmstate_fq,
         &vmstate_fp_pending,
+        &vmstate_mbus_stalled,
         &vmstate_solaris_idle_mp,
         &vmstate_sbuf_diag,
         &vmstate_cache_diag,
@@ -554,6 +606,7 @@ const VMStateDescription vmstate_sparc_cpu = {
 #else
     .subsections = (const VMStateDescription * const []) {
         &vmstate_sparc64_irq,
+        &vmstate_solaris_idle_mp,
         &vmstate_sparc64_ivec_out,
         &vmstate_sparc64_ivec_queue,
         NULL

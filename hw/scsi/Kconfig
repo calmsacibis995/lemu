@@ -7,10 +7,18 @@ config LSI_SCSI_PCI
     depends on PCI
     select SCSI
 
+config NCR710_CORE
+    bool
+    select SCSI
+
 config NCR710_SCSI
     bool
     default y if LASI
-    select SCSI
+    select NCR710_CORE
+
+config NCR700_SCSI
+    bool
+    select NCR710_CORE
 
 config MPT_FUSION
     bool
@@ -104,6 +112,10 @@ config VHOST_USER_SCSI
     default y if VIRTIO_PCI
     select VHOST_SCSI_COMMON
     depends on VIRTIO && VHOST_USER && LINUX
+
+config MB89352
+    bool
+    select SCSI
 
 config WD33C93
     bool

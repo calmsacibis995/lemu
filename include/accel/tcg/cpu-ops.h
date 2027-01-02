@@ -297,6 +297,12 @@ struct TCGCPUOps {
     bool (*io_recompile_replay_branch)(CPUState *cpu,
                                        const TranslationBlock *tb);
     /**
+     * @excp_limit: The exception_index values from here on are not
+     * exceptions the guest takes, but the target's own, such as m68k's
+     * RTE.  0: there are none.
+     */
+    int32_t excp_limit;
+    /**
      * @need_replay_interrupt: Return %true if @interrupt_request
      * needs to be recorded for replay purposes.
      */

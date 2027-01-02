@@ -24,6 +24,7 @@
 #include "qapi/error.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/input/adb-keys.h"
 #include "hw/m68k/next-tmc.h"
 #include "migration/vmstate.h"
 
@@ -120,14 +121,21 @@ static bool next_tmc_adb_pending(NeXTTMCState *s)
 /*
  * QEMU's ADB keyboard sends the power key as 0x7f 0x7f (down) and
  * 0xff 0xff (up): it goes to the clock chip, as in Previous, and not to
- * the software. Returns the length of what is left.
+ * the software. Few hosts have that key, and NeXT's keyboard has no F10 and
+ * no second Delete: these are the power key too, as in next-kms.c.
+ * Returns the length of what is left.
  */
 static int next_tmc_adb_power(NeXTTMCState *s, const uint8_t *buf, int len)
 {
+    uint8_t key;
     bool down;
 
-    if (len != 2 || (buf[0] & 0x7f) != ADB_POWER_KEY ||
-        (buf[1] & 0x7f) != ADB_POWER_KEY) {
+    if (len != 2) {
+        return len;
+    }
+    key = buf[0] & 0x7f;
+    if (key != ADB_KEY_F10 && key != ADB_KEY_FORWARD_DELETE &&
+        (key != ADB_POWER_KEY || (buf[1] & 0x7f) != ADB_POWER_KEY)) {
         return len;
     }
     down = !(buf[0] & 0x80);

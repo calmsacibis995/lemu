@@ -331,3 +331,6 @@ config SEQUENT_SLIC
 config SEQUENT_SSM
     bool
     depends on SCSI
+
+config MC68230
+    bool

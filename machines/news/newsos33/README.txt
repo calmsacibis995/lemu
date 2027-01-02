@@ -5,7 +5,10 @@ The machine starts from Sony's ROMs (in rom) and boots NEWS-OS to a login in abo
 This is a 4.3BSD with Sony's additions, installed in QEMU from Sony's floppy and tapes with all packages. Log in as root: there is no password.
 X11R2: type startx. It starts twm with three terminals and a clock. Exit the terminal at the left to leave X11. Try ico &, xeyes &, maze &, muncher &, plaid & and puzzle &.
 C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English, man -j in Japanese (type jterm & in X11: a terminal that shows Japanese). Sony's demos: /usr/sony/demo.
+GNU tools are in /usr/local/bin: gcc 2.95.3 (C only), gmake 3.79.1 and bash 2.05b. Sony's sscanf writes into the text that it reads: if a program stops there with a bus error, compile it with gcc -fwritable-strings. After a link with Sony's cc, type sync before you start the new program: the kernel can give it old data. gcc does that by itself. Source and patches: https://files.42718.net/mirror/tenox/os/newsos/virtual/newsos-gnu-src.tar.lz
 Sony's NEWS pig, in an outline font: cd /usr/sony/demo/CDFF, ./boo > /tmp/boo, then xif -i /tmp/boo & in X11.
+SimCity (Micropolis): type simcity & in a terminal of X11. Click once: that puts the empty first window of the game on the screen. Its files are in /usr/SimCity.
+Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfh0a). Windows: set FD=file.img, then run.cmd.

@@ -128,6 +128,7 @@ void ne2000_reset(NE2000State *s)
 
     s->cmd = E8390_NODMA | E8390_STOP; /* DP8390 reset command: 0x21. */
     s->isr = ENISR_RESET;
+    s->imr = 0; /* the DP8390 clears it on reset */
     qemu_set_irq(s->irq, 0);
     memset(s->mem, 0, 32); /* Rebuild the fixed station-address PROM. */
     memcpy(s->mem, &s->c.macaddr, 6);
@@ -156,19 +157,18 @@ static int ne2000_buffer_full(NE2000State *s)
 {
     int avail, index, boundary;
 
-    if (s->stop <= s->start) {
-        return 1;
-    }
-
     index = s->curpag << 8;
     boundary = s->boundary << 8;
     if (index < boundary)
         avail = boundary - index;
     else
         avail = (s->stop - s->start) - (index - boundary);
-    if (avail < (MAX_ETH_FRAME_SIZE + 4))
-        return 1;
-    return 0;
+    /*
+     * The current page must not reach the boundary page: the DP8390 stops
+     * there (overflow). If it did, the next frame would find the two equal,
+     * as in an empty ring, and overwrite frames the guest has not read.
+     */
+    return avail <= ROUND_UP(MAX_ETH_FRAME_SIZE + 4, 256);
 }
 
 ssize_t ne2000_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
@@ -184,8 +184,17 @@ ssize_t ne2000_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
     printf("NE2000: received len=%zu\n", size);
 #endif
 
-    if (s->cmd & E8390_STOP || ne2000_buffer_full(s))
+    if (s->cmd & E8390_STOP || s->stop <= s->start) {
         return -1;
+    }
+    /*
+     * Let the frame wait in the net queue until the guest moves BNRY. If it
+     * were dropped, a TCP peer would back off for many seconds: the ring of
+     * an 8-bit card holds only four full frames.
+     */
+    if (ne2000_buffer_full(s)) {
+        return 0;
+    }
 
     /* XXX: check this */
     if (s->rxcr & 0x10) {
@@ -331,9 +340,7 @@ void ne2000_ioport_write(void *opaque, uint32_t addr, uint32_t val)
                 (s->dp8390_rx && val << 8 == NE2000_PMEM_END)) {
                 s->boundary = val;
                 /* The guest took frames out of the ring: there is room again */
-                if (s->dp8390_rx) {
-                    qemu_flush_queued_packets(qemu_get_queue(s->nic));
-                }
+                qemu_flush_queued_packets(qemu_get_queue(s->nic));
             }
             break;
         case EN0_IMR:

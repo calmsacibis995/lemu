@@ -37,6 +37,7 @@ typedef struct {
 } ESCCSERIOQueue;
 
 #define ESCC_SERIAL_REGS 16
+#define ESCC_SUNMOUSE_LINE 64
 #define ESCC_SUNKBD_KEYS 0x300
 typedef struct ESCCChannelState {
     qemu_irq irq;
@@ -57,6 +58,7 @@ typedef struct ESCCChannelState {
     bool vector_readback;   /* WR2 shared, read back as on a real SCC */
     bool lines_on;          /* DCD, SYNC and CTS are on */
     int clock;
+    uint32_t rtxc_hz;
     uint32_t vmstate_dummy;
     ESCCChnID chn; /* this channel, A (base+4) or B (base+0) */
     ESCCChnType type;
@@ -68,6 +70,9 @@ typedef struct ESCCChannelState {
     int sunmouse_buttons;
     int sunmouse_dz;
     bool sunmouse_wheel;    /* tell the guest about it (sunmouse-wheel) */
+    /* a mouse packet as the receiver takes it, at its rate: bytes, breaks */
+    uint16_t sunmouse_line[ESCC_SUNMOUSE_LINE];
+    int sunmouse_line_len, sunmouse_line_pos;
     /* a break on the line, and the latched external/status interrupt */
     bool brk;
     bool brk_wait;
@@ -97,6 +102,7 @@ struct ESCCState {
     uint32_t disabled;
     bool modem_lines;
     uint32_t frequency;
+    uint32_t rtxc_frequency;
     uint32_t break_ms;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
     bool master_ie;             /* no interrupts without WR9's MIE */

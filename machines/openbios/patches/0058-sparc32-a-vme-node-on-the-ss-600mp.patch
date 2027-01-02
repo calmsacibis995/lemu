@@ -1,0 +1,81 @@
+Subject: [PATCH] sparc32: a vme node on the SS-600MP
+
+The SPARCserver 600MP has a VMEbus interface, and its PROM has a node for it
+under the iommu. OpenBIOS had none. SunOS 4 maps the interface's registers
+when it finds the node. The kernel of SunOS 4.1.2 from its CD does without
+them, but patch 100542-10 (in the recommended patches) makes
+sun4m_flush_poke_writebuffers() read the VMEbus fault status register, at
+the fixed address 0xfeff1008. With no node the address is not mapped:
+
+  BAD TRAP: cpu=0 type=9 rp=fd002f54 addr=feff1000 mmu_fsr=326 rw=1
+  panic on 0: Data fault
+
+Make the node, with the registers and the I/O cache that QEMU's SS-600MP
+has. The patched kernel boots.
+---
+ drivers/sbus.c
+
+diff --git a/drivers/sbus.c b/drivers/sbus.c
+index 6ab2556..c8ba931 100644
+--- a/drivers/sbus.c
++++ b/drivers/sbus.c
+@@ -34,6 +34,8 @@
+ #define SS600MP_ESP      0x00080000ULL
+ #define SS600MP_LEBUFFER 0x00040000ULL
+ #define SS600MP_LEBUFFER_SIZE 0x20000 /* the 128 KB QEMU's SS-600MP has */
++#define SS600MP_VME      0xdf010000 /* physical 0xfdf010000 */
++#define SS600MP_VME_IOC  0xdf000000
+ #define LEDMA_REGS       0x4
+ #define LE_REGS          0x20
+ 
+@@ -631,6 +633,41 @@ ob_sbus_init_ss10(int machine_id)
+     return 0;
+ }
+ 
++/*
++ * The 600MP's VMEbus interface: a child of the iommu, with the registers
++ * and, 64 KB below them, the I/O cache. SunOS 4 maps the registers where it
++ * finds this node, and its later kernels read them on every poke().
++ */
++static void
++ob_vme_init(void)
++{
++    push_str("/iommu");
++    fword("find-device");
++    fword("new-device");
++    push_str("vme");
++    fword("device-name");
++    PUSH(0xf);
++    fword("encode-int");
++    PUSH(SS600MP_VME);
++    fword("encode-int");
++    fword("encode+");
++    PUSH(0x1000);
++    fword("encode-int");
++    fword("encode+");
++    PUSH(0xf);
++    fword("encode-int");
++    fword("encode+");
++    PUSH(SS600MP_VME_IOC);
++    fword("encode-int");
++    fword("encode+");
++    PUSH(0x10000);
++    fword("encode-int");
++    fword("encode+");
++    push_str("reg");
++    fword("property");
++    fword("finish-device");
++}
++
+ static int
+ ob_sbus_init_ss600mp(void)
+ {
+@@ -649,6 +686,8 @@ ob_sbus_init_ss600mp(void)
+             sbus_probe_slot_ss600mp(slot, sbus_offsets_ss10[slot].base);
+     }
+ 
++    ob_vme_init();
++
+     return 0;
+ }
+ 

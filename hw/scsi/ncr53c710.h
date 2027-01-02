@@ -63,6 +63,9 @@
 #define NCR710_DCNTL    0x3b
 #define NCR710_ADDER    0x3c
 
+/* The 53C700 has DMODE here. It has no DSA, SCRATCH, CTEST8, LCRC or ADDER. */
+#define NCR700_DMODE    0x34
+
 /* DMODE bit 4: Function Code 1 (FC1), kept by an ISTAT.RST soft reset. */
 #define NCR710_DMODE_FC1  0x10
 /* DCNTL bit 5: Enable Acknowledge (EA), kept by an ISTAT.RST soft reset. */
@@ -81,6 +84,11 @@ typedef struct NCR710State {
      * wrapper creates it.
      */
     QEMUTimer *scripts_timer;
+    /*
+     * The chip is a 53C700: SCRIPTS are little endian in memory, DCNTL bit 0
+     * resets it, and ISTAT has no reset and no SIGP bit.
+     */
+    bool is_700;
 
     /* SCRIPTS engine working state (not directly register mapped). */
     int carry;

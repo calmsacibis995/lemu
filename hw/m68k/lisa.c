@@ -77,7 +77,9 @@ OBJECT_DECLARE_TYPE(LisaState, LisaMachineClass, LISA_MACHINE)
  */
 #define LISA_VIA_HZ         509376          /* 20.37504 MHz / 40 */
 #define LISA_VIA_FAST_HZ    1273440         /* 20.37504 MHz / 16 */
-#define LISA_SCC_HZ         7833600
+/* PCLK, for port A's speeds, and RTxC, for port B's: 9600 baud is 11 and 10 */
+#define LISA_SCC_HZ         4000000
+#define LISA_SCC_RTXC_HZ    3686400
 
 /*
  * The physical spaces in the CPU's address space.  The MMU maps segments
@@ -1306,6 +1308,7 @@ static void lisa_init(MachineState *machine)
     s->scc = dev;
     qdev_prop_set_uint32(dev, "disabled", 0);
     qdev_prop_set_uint32(dev, "frequency", LISA_SCC_HZ);
+    qdev_prop_set_uint32(dev, "rtxc-frequency", LISA_SCC_RTXC_HZ);
     qdev_prop_set_uint32(dev, "it_shift", 1);
     qdev_prop_set_bit(dev, "bit_swap", true);
     qdev_prop_set_bit(dev, "vector-readback", true);

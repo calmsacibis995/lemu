@@ -31,6 +31,9 @@
 /* SCNTL1 (0x01) */
 #define LSI_SCNTL1_ESR       0x20
 
+/* SSTAT1 (0x0e): the level of the RST line */
+#define LSI_SSTAT1_RST       0x02
+
 /* SSTAT0 (0x0d) and SIEN (0x03) share this bit layout. */
 #define LSI_STAT0_PAR        0x01
 #define LSI_STAT0_RST        0x02
@@ -48,6 +51,7 @@
 #define LSI_SBCL_SEL         0x10
 
 /* DCNTL (0x3b) */
+#define LSI_DCNTL_RST_700    0x01    /* 53C700 only */
 #define LSI_DCNTL_FA         0x02
 #define LSI_DCNTL_LLM        0x08
 #define LSI_DCNTL_EA         0x20
@@ -191,13 +195,16 @@ static inline void lsi_mem_write(NCR710State *s, uint32_t addr,
     address_space_write(s->as, addr, MEMTXATTRS_UNSPECIFIED, buf, len);
 }
 
-/* SCRIPTS and table indirect structures are built by the big endian CPU. */
+/*
+ * SCRIPTS and table indirect structures are built by the big endian CPU. The
+ * 53C700 has no big endian mode: the CPU has to swap the bytes for it.
+ */
 static inline uint32_t lsi_read_dword(NCR710State *s, uint32_t addr)
 {
     uint32_t buf;
 
     address_space_read(s->as, addr, MEMTXATTRS_UNSPECIFIED, &buf, 4);
-    return be32_to_cpu(buf);
+    return s->is_700 ? le32_to_cpu(buf) : be32_to_cpu(buf);
 }
 
 static void lsi_stop_script(NCR710State *s)
@@ -1257,10 +1264,32 @@ again:
     s->reentrancy_level--;
 }
 
+/* Map a register of the 53C700 to that of the 53C710; -1 if it has none */
+static int lsi_reg_700(int offset)
+{
+    switch (offset) {
+    case NCR700_DMODE:
+        return NCR710_DMODE;
+    case NCR710_DSA ... NCR710_DSA + 3:
+    case NCR710_CTEST8:
+    case NCR710_LCRC:
+    case NCR710_SCRATCH + 1 ... NCR710_DMODE:
+    case NCR710_ADDER ... NCR710_ADDER + 3:
+        return -1;
+    }
+    return offset;
+}
+
 static uint8_t lsi_reg_readb(NCR710State *s, int offset)
 {
     uint8_t ret;
 
+    if (s->is_700) {
+        offset = lsi_reg_700(offset);
+        if (offset < 0) {
+            return 0;
+        }
+    }
     switch (offset) {
     case NCR710_SCNTL0:
         ret = s->scntl0;
@@ -1315,6 +1344,9 @@ static uint8_t lsi_reg_readb(NCR710State *s, int offset)
         break;
     case NCR710_SSTAT1:
         ret = s->sstat1;
+        if (s->is_700 && (s->scntl1 & LSI_SCNTL1_RST)) {
+            ret |= LSI_SSTAT1_RST;
+        }
         break;
     case NCR710_SSTAT2:
         ret = s->sstat2;
@@ -1415,6 +1447,15 @@ static uint8_t lsi_reg_readb(NCR710State *s, int offset)
 
 static void lsi_reg_writeb(NCR710State *s, int offset, uint8_t val)
 {
+    if (s->is_700) {
+        offset = lsi_reg_700(offset);
+        if (offset < 0) {
+            return;
+        }
+        if (offset == NCR710_ISTAT) {
+            val &= LSI_ISTAT0_ABRT;
+        }
+    }
     trace_ncr710_reg_write(lsi_reg_name(offset), offset, val);
 
     switch (offset) {
@@ -1599,6 +1640,11 @@ static void lsi_reg_writeb(NCR710State *s, int offset, uint8_t val)
         s->dwt = val;
         break;
     case NCR710_DCNTL:
+        if (s->is_700 && (val & LSI_DCNTL_RST_700)) {
+            ncr710_soft_reset(s);
+            s->dcntl = val;
+            return;
+        }
         s->dcntl = val & ~LSI_DCNTL_STD;
         if ((val & LSI_DCNTL_STD) && !s->script_running) {
             lsi_execute_script(s);

@@ -879,7 +879,8 @@ static uint16_t s3_ge_read16(S3TrioState *s, uint32_t reg)
     case GE_MAJ:
         return ge->maj;
     case GE_CMD:
-        return ge->wait ? 0x0200 : 0x0400;
+        /* the queue is empty, also while the engine waits for pixel data */
+        return 0x0400 | (ge->wait ? 0x0200 : 0);
     case GE_BKGD_MIX:
         return ge->bkgd_mix;
     case GE_FRGD_MIX:

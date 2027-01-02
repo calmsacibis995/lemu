@@ -994,6 +994,31 @@ bool qemu_console_window(QemuConsole *con, bool raise, QemuConsoleWindow *win)
     return false;
 }
 
+bool qemu_console_window_size(QemuConsole *con, int w, int h)
+{
+    DisplayChangeListener *dcl;
+
+    QLIST_FOREACH(dcl, &con->ds->listeners, next) {
+        if (dcl->con == con && dcl->ops->dpy_window_size) {
+            return dcl->ops->dpy_window_size(dcl, w, h);
+        }
+    }
+    return false;
+}
+
+bool qemu_console_window_pointer(QemuConsole *con, int x, int y,
+                                 QemuWindowPointer what, int *gx, int *gy)
+{
+    DisplayChangeListener *dcl;
+
+    QLIST_FOREACH(dcl, &con->ds->listeners, next) {
+        if (dcl->con == con && dcl->ops->dpy_window_pointer) {
+            return dcl->ops->dpy_window_pointer(dcl, x, y, what, gx, gy);
+        }
+    }
+    return false;
+}
+
 void qemu_console_set_mouse(QemuConsole *c, int x, int y, bool on)
 {
     QemuGraphicConsole *con = QEMU_GRAPHIC_CONSOLE(c);

@@ -8,8 +8,9 @@ Installed: Sun WorkShop Compilers 4.2 (cc, CC) with make, the system headers and
 GNU tools in /usr/local/bin: bash 3.2.57, gmake 3.81, grep 2.5.4, gzip 1.3.12, gtar 1.15.1, GCC 2.95.3 (gcc, g++) and binutils 2.16.1. They come last in PATH, so plain grep, as and ld are the Solaris ones; gcc runs the GNU as and ld itself.
 Sun cc links print "unsupported # of bits for relocation" lines from the 2.5.1 linker: the program still works, but C++ exceptions do not. With g++ they do.
 gcc does not link -lw -lintl as Sun cc does: add them for gettext or wide characters.
-Wabi 2.1 is a November 1995 evaluation copy: with today's date it says it has expired.
+Wabi 2.1 is a November 1995 evaluation copy: with today's date it says it has expired. To run it, start the VM in 1995 with ./run.sh -rtc base=2095-12-15 (the machine's clock counts the year from 2000). Wabi also needs your own copy of Windows 3.1 or 3.11, with lowercase file names.
 NCSA Mosaic 2.7b5 web browser: right-click the desktop, then Programs > Mosaic Web Browser (or run /usr/local/bin/Mosaic). It has no HTTPS, so only http:// sites work, such as http://68k.news/ and http://theoldnet.com/.
+Archaic 0.15 web browser: Programs > Archaic Web Browser (or run archaic). It shows today's web, HTTPS too, through WRP, a proxy that you run on your computer: https://github.com/tenox7/wrp. Archaic looks for it at 10.0.2.2:8080, which is port 8080 of your computer; for another address, archaic HOST:PORT.
 Also in Programs: SimCity (Micropolis Legacy with the DUX SimCity 2.17 data, or run simcity), the TenoxVNC 1.1 VNC viewer (tenoxvnc host:display) and SNG 1.1.1, the System & Network Grapher (sng, as root; it writes sng.ini in the current folder).
 QEMU halts the CPU while Solaris is idle, so an idle VM uses about 3% of a host core.
 macOS: if the binary is blocked, run xattr -cr . in this folder.

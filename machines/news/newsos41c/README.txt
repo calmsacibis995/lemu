@@ -6,7 +6,10 @@ This is a 4.3BSD with Sony's additions, the release for the 68030 machines, inst
 Sony's desktop: type sxdm, then log in as root in the NEWS window (Return, Return). The menus of the session window start the tools: sxfiler (files), sxedit (editor), sxmail, sxcal (calendar), sxbitmap and sxparam (settings).
 Plain X11R4 with twm: type startx. Motif's window manager is mwm.
 C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English; in Japanese after setenv LANG ja_JP.SJIS, in the window of jterm &. Sony's demos, with their sources: /usr/sony/demo.
+GNU tools are in /usr/local/bin: gcc 2.95.3 (C only), gmake 3.79.1 and bash 2.05b. Sony's sscanf writes into the text that it reads: if a program stops there with a bus error, compile it with gcc -fwritable-strings. After a link with Sony's cc, type sync before you start the new program: the kernel can give it old data. gcc does that by itself. Source and patches: https://files.42718.net/mirror/tenox/os/newsos/virtual/newsos-gnu-src.tar.lz
 The clock shows 14 seconds less than your computer: Sony's time zone files count leap seconds.
+SimCity (Micropolis): type simcity & in a terminal of X11. twm waits for a click that puts the empty first window of the game on the screen. Its files are in /usr/SimCity.
+Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfd00a). Windows: set FD=file.img, then run.cmd.

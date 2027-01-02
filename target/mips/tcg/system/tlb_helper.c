@@ -1940,6 +1940,7 @@ bool mips_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
             cpu_mips_hw_interrupts_pending(env)) {
             /* Raise it */
             cs->exception_index = EXCP_EXT_INTERRUPT;
+            cs->interrupt_taken = EXCP_EXT_INTERRUPT;
             env->error_code = 0;
             mips_cpu_do_interrupt(cs);
             return true;

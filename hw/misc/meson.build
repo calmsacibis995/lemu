@@ -169,6 +169,8 @@ system_ss.add(when: 'CONFIG_AVR_POWER', if_true: files('avr_power.c'))
 
 system_ss.add(when: 'CONFIG_MAC_VIA', if_true: files('mac_via.c'))
 
+system_ss.add(when: 'CONFIG_MC68230', if_true: files('mc68230.c'))
+
 specific_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('mips_cmgcr.c', 'mips_cpc.c'))
 specific_ss.add(when: 'CONFIG_MIPS_ITU', if_true: files('mips_itu.c'))
 
@@ -192,3 +194,4 @@ system_ss.add(when: 'CONFIG_NEWS_PASTEL', if_true: files('news_pastel.c'))
 
 # Qualcomm Hexagon DSP subsystems
 system_ss.add(when: 'CONFIG_QCOM_QDSP6SS_CLK', if_true: files('qcom-qdsp6ss-clk.c'))
+system_ss.add(when: 'CONFIG_AM335X', if_true: files('am335x_prcm.c', 'tps65217.c'))

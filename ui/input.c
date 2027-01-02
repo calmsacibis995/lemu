@@ -49,6 +49,7 @@ typedef struct QemuInputItem {
     QemuInputItemType type;
     uint64_t batch;             /* 0 for the legacy send-key interface */
     uint32_t delay_ms;          /* DELAY; TAKEN: the most it waits */
+    bool read;                  /* TAKEN: also what the device queued */
     int64_t until_ms;           /* TAKEN: it gives up then, once begun */
     int64_t stuck_ms;           /* ... or then, if the guest reads none */
     int backlog;                /* ... of this */
@@ -355,20 +356,30 @@ static void qemu_input_lane_timer(void *opaque)
     qemu_input_lane_run(lane);
 }
 
-/* Mouse counts the relative mouse of @con holds for the guest */
-static int qemu_input_rel_backlog(QemuConsole *con)
+/*
+ * Mouse counts the relative mouse of @con holds for the guest; with
+ * @read, also what it queued that the guest has not read
+ */
+static int qemu_input_rel_backlog(QemuConsole *con, bool read)
 {
     QemuInputHandlerState *s = qemu_input_find_handler(INPUT_EVENT_MASK_REL,
                                                        con);
+    int left = 0;
 
-    return s && s->handler->backlog ? s->handler->backlog(s->dev) : 0;
+    if (s && s->handler->backlog) {
+        left += s->handler->backlog(s->dev);
+    }
+    if (read && s && s->handler->unread) {
+        left += s->handler->unread(s->dev);
+    }
+    return left;
 }
 
 /* True while a TAKEN item at the head of @lane must wait on */
 static bool qemu_input_lane_taking(QemuInputLane *lane, QemuInputItem *item)
 {
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
-    int left = qemu_input_rel_backlog(item->src);
+    int left = qemu_input_rel_backlog(item->src, item->read);
 
     if (!left) {
         lane->stuck_backlog = 0;
@@ -644,6 +655,16 @@ void qemu_input_batch_taken(QemuInputBatch *b, uint32_t max_ms)
 
     item->src = b->con;
     item->delay_ms = max_ms;
+    qemu_input_batch_append(b, item);
+}
+
+void qemu_input_batch_read(QemuInputBatch *b, uint32_t max_ms)
+{
+    QemuInputItem *item = qemu_input_item_new(QEMU_INPUT_ITEM_TAKEN);
+
+    item->src = b->con;
+    item->delay_ms = max_ms;
+    item->read = true;
     qemu_input_batch_append(b, item);
 }
 

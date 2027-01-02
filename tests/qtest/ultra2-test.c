@@ -454,6 +454,265 @@ static void test_ivec_queue(void)
     unlink(path);
 }
 
+/*
+ * Idle CPUs of a Solaris with more than one CPU (target/sparc/
+ * solaris_idle_mp.c). One CPU runs a loop laid out as idle() of Solaris 7 to
+ * 9, or of 10. It calls "disp_getwork", which finds nothing and counts the
+ * round, or "swtch" when disp_nrunnable is not 0, which takes the work and
+ * counts that. The other one, once told to, queues work about every
+ * millisecond at %pil 15, lowers %pil, waits until it is taken, and counts
+ * the times that took less than 3 ms.
+ */
+#define IDLE_CPU        0x800
+#define IDLE_FLAGS      0x08
+#define IDLE_NRUNNABLE  0xb4
+#define IDLE_DISP       0xe0            /* 10: the pointer to the disp_t */
+#define IDLE_DISP_NR    0x24            /* and disp_nrunnable in that */
+#define IDLE_ROUNDS     0x100
+#define IDLE_TAKEN      0x108
+#define IDLE_FIRST      0x110
+#define IDLE_GO         0x118
+#define IDLE_FAST       0x120
+#define IDLE_SPINS      50000           /* more in 500 ms: not halted */
+
+#define I5              29
+#define L0              16
+#define L1              17
+#define LDUW(rs1, imm, rd)      (OP3(0x00, rd, rs1) | (1 << 13) | (imm))
+#define LDUH(rs1, imm, rd)      (OP3(0x02, rd, rs1) | (1 << 13) | (imm))
+#define STW(rd, rs1, imm)       (OP3(0x04, rd, rs1) | (1 << 13) | (imm))
+#define LDX(rs1, imm, rd)       (OP3(0x0b, rd, rs1) | (1 << 13) | (imm))
+#define LDSTUB(rs1, imm, rd)    (OP3(0x0d, rd, rs1) | (1 << 13) | (imm))
+#define BTST(imm, rs1)          (ADD(rs1, imm, 0) | (0x11 << 19))
+#define MOV(rs2, rd)            ((2U << 30) | ((rd) << 25) | (0x02 << 19) | \
+                                 (rs2))
+#define BPICC(cond, a, disp)    (((a) << 29) | ((cond) << 25) | (1 << 22) | \
+                                 ((disp) & 0x7ffff))
+#define CALL(from, to)          ((1U << 30) | (((to) - (from)) & 0x3fffffff))
+#define RETL                    0x81c3e008
+#define WRPR_PIL(n)             (0x91902000 | (n))
+#define RD_TICK(rd)             (0x81410000 | ((rd) << 25))
+
+enum { IDLE_LOOP = 24, IDLE_FUNC = 64, IDLE_QUEUE = 96, IDLE_WORDS = 128 };
+enum { IDLE_GETWORK = IDLE_FUNC, IDLE_SWTCH = IDLE_FUNC + 8,
+       IDLE_RET = IDLE_FUNC + 16 };
+
+static QTestState *idle_start(bool sol10, const char *options, char **path)
+{
+    static const uint32_t start[] = {
+        ADD(G(0), IDLE_CPU, I5),
+        0x8f902000,                     /* wrpr 0, %tl */
+        WRPR_PIL(0),
+        0x8d902016,                     /* wrpr PEF | PRIV | IE, %pstate */
+        ADD(I5, IDLE_NRUNNABLE - IDLE_DISP_NR, G(1)),
+        STX(G(1), I5, IDLE_DISP),
+        LDSTUB(I5, IDLE_FIRST, O(0)),
+        CMP(O(0), 0),
+        BICC(9, IDLE_QUEUE - 8),
+        NOP,
+        BICC(8, IDLE_LOOP - 10),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+    };
+    static const uint32_t sol9_loop[] = {
+        BTST(4, G(2)),
+        BPICC(9, 1, -1),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        LDUW(I5, IDLE_NRUNNABLE, G(2)),
+        CMP(G(2), 0),
+        BPICC(1, 1, 8),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        CALL(IDLE_LOOP + 7, IDLE_RET),          /* unset_idle_cpu */
+        NOP,
+        CALL(IDLE_LOOP + 9, IDLE_SWTCH),
+        NOP,
+        BICC(8, -11),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        BTST(0x20, G(2)),
+        BPICC(9, 1, -14),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        CALL(IDLE_LOOP + 16, IDLE_GETWORK),     /* the CPU halts here */
+        MOV(I5, O(0)),
+        BICC(8, -18),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+    };
+    static const uint32_t sol10_loop[] = {
+        LDUH(I5, IDLE_FLAGS, O(3)),
+        BTST(4, O(3)),
+        BPICC(1, 0, 7),
+        NOP, NOP, NOP, NOP, NOP, NOP,           /* the call of idle_cpu */
+        LDX(I5, IDLE_DISP, L0),
+        LDUW(L0, IDLE_DISP_NR, O(7)),
+        CMP(O(7), 0),
+        BPICC(1, 0, 8),
+        NOP,
+        CALL(IDLE_LOOP + 14, IDLE_RET),         /* unset_idle_cpu */
+        NOP,
+        CALL(IDLE_LOOP + 16, IDLE_SWTCH),
+        NOP,
+        BICC(8, -18),
+        NOP,
+        LDUH(I5, IDLE_FLAGS, L1),
+        BTST(0x20, L1),
+        BPICC(9, 0, -22),
+        NOP,
+        CALL(IDLE_LOOP + 24, IDLE_GETWORK),     /* the CPU halts here */
+        MOV(I5, O(0)),
+        BICC(8, -26),
+        NOP,
+    };
+    static const uint32_t getwork[] = {
+        LDX(I5, IDLE_ROUNDS, O(1)),
+        ADD(O(1), 1, O(1)),
+        STX(O(1), I5, IDLE_ROUNDS),
+        RETL,
+        ADD(G(0), 0, O(0)),
+    };
+    static const uint32_t swtch[] = {
+        LDX(I5, IDLE_TAKEN, O(1)),
+        ADD(O(1), 1, O(1)),
+        STX(O(1), I5, IDLE_TAKEN),
+        RETL,
+        STW(G(0), I5, IDLE_NRUNNABLE),
+    };
+    static const uint32_t ret[] = { RETL, NOP };
+    static const uint32_t queue[] = {
+        LDUW(I5, IDLE_GO, O(1)),
+        CMP(O(1), 0),
+        BICC(1, -2),
+        NOP,
+        /* a millisecond, so that the other CPU halts */
+        RD_TICK(O(2)),
+        0x17000120,                     /* sethi %hi(0x48000), %o3 */
+        0x9402800b,                     /* add %o2, %o3, %o2 */
+        RD_TICK(O(3)),
+        0x80a2c00a,                     /* cmp %o3, %o2 */
+        BPICC(3, 0, -2) | 1 << 21,      /* bl %xcc */
+        NOP,
+        WRPR_PIL(15),
+        ADD(G(0), 1, O(4)),
+        RD_TICK(O(5)),
+        STW(O(4), I5, IDLE_NRUNNABLE),
+        WRPR_PIL(0),
+        LDUW(I5, IDLE_NRUNNABLE, O(4)),
+        CMP(O(4), 0),
+        BICC(9, -2),
+        NOP,
+        RD_TICK(O(3)),
+        0x9622c00d,                     /* sub %o3, %o5, %o3 */
+        0x19000370,                     /* sethi %hi(0xdc000), %o4 */
+        0x80a2c00c,                     /* cmp %o3, %o4 */
+        BPICC(11, 0, -24) | 1 << 21,    /* bge %xcc */
+        NOP,
+        LDX(I5, IDLE_FAST, O(3)),
+        ADD(O(3), 1, O(3)),
+        BICC(8, -28),
+        STX(O(3), I5, IDLE_FAST),
+    };
+    const struct {
+        int at;
+        const uint32_t *code;
+        int words;
+    } parts[] = {
+        { 0, start, ARRAY_SIZE(start) },
+        { IDLE_LOOP, sol10 ? sol10_loop : sol9_loop,
+          sol10 ? ARRAY_SIZE(sol10_loop) : ARRAY_SIZE(sol9_loop) },
+        { IDLE_GETWORK, getwork, ARRAY_SIZE(getwork) },
+        { IDLE_SWTCH, swtch, ARRAY_SIZE(swtch) },
+        { IDLE_RET, ret, ARRAY_SIZE(ret) },
+        { IDLE_QUEUE, queue, ARRAY_SIZE(queue) },
+    };
+    g_autofree uint8_t *prom = g_malloc0(PROM_SIZE);
+    QTestState *qts;
+    int fd;
+
+    memcpy(prom, "OBMD", 4);
+    for (int i = 0; i < ARRAY_SIZE(parts); i++) {
+        for (int j = 0; j < parts[i].words; j++) {
+            stl_be_p(prom + 0x20 + (parts[i].at + j) * 4, parts[i].code[j]);
+        }
+    }
+    fd = g_file_open_tmp("ultra2-prom-XXXXXX", path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, prom, PROM_SIZE), ==, PROM_SIZE);
+    close(fd);
+
+    qts = qtest_initf("-M ultra2%s -accel tcg -smp 2 -nographic -serial null "
+                      "-bios %s", options, *path);
+    for (int i = 0; i < 1000; i++) {
+        if (qtest_readq(qts, IDLE_CPU + IDLE_ROUNDS)) {
+            break;
+        }
+        g_usleep(10000);
+    }
+    g_usleep(300 * 1000);
+    return qts;
+}
+
+static uint64_t idle_count(QTestState *qts, unsigned counter)
+{
+    uint64_t before = qtest_readq(qts, IDLE_CPU + counter);
+
+    g_usleep(500 * 1000);
+    before = qtest_readq(qts, IDLE_CPU + counter) - before;
+    g_test_message("%" PRIu64 " rounds in 500 ms", before);
+    return before;
+}
+
+/*
+ * The idle CPU halts, and only a timer wakes it, 100 times a second at most.
+ * The CPU that queues work wakes it long before that: without this, work
+ * queued a millisecond after the halt waits for 9 ms.
+ */
+static void test_idle_mp(const void *sol10)
+{
+    g_autofree char *path = NULL;
+    QTestState *qts = idle_start(sol10 != NULL, "", &path);
+    uint64_t n = 0, fast = 0;
+
+    /*
+     * One round each time, or on a busy host up to 100 us of them, against
+     * millions without the halt
+     */
+    for (int i = 0; i < 10; i++) {
+        n = idle_count(qts, IDLE_ROUNDS);
+        if (n < IDLE_SPINS) {
+            break;
+        }
+    }
+    g_assert_cmpuint(n, >, 0);
+    g_assert_cmpuint(n, <, IDLE_SPINS);
+
+    qtest_writel(qts, IDLE_CPU + IDLE_GO, 1);
+    /* a busy host may take more than one try */
+    for (int i = 0; i < 20; i++) {
+        uint64_t n0 = qtest_readq(qts, IDLE_CPU + IDLE_TAKEN);
+        uint64_t fast0 = qtest_readq(qts, IDLE_CPU + IDLE_FAST);
+
+        g_usleep(500 * 1000);
+        n = qtest_readq(qts, IDLE_CPU + IDLE_TAKEN) - n0;
+        fast = qtest_readq(qts, IDLE_CPU + IDLE_FAST) - fast0;
+        g_test_message("work taken %" PRIu64 " times, %" PRIu64 " fast", n,
+                       fast);
+        if (n > 20 && fast * 2 > n) {
+            break;
+        }
+    }
+    g_assert_cmpuint(n, >, 20);
+    g_assert_cmpuint(fast * 2, >, n);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+static void test_idle_mp_off(void)
+{
+    g_autofree char *path = NULL;
+    QTestState *qts = idle_start(false, ",idle-halt=off", &path);
+
+    g_assert_cmpuint(idle_count(qts, IDLE_ROUNDS), >, IDLE_SPINS);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 static void test_two_cpus(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -nographic -serial null -smp 2");
@@ -562,6 +821,60 @@ static void test_creator_new_context(void)
     g_assert_cmphex(ffb_red(qts, 5, 6), ==, 0x11);
     qtest_writeb(qts, FFB_DFB8R(5, 6), 0x22);
     g_assert_cmphex(ffb_red(qts, 5, 6), ==, 0x22);
+    qtest_quit(qts);
+}
+
+/* A polyline has its start only once: each line goes on from the last end */
+static void test_creator_polyline(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+
+    ffb_fbc(qts, 0x200, 0x0080180f);
+    ffb_fbc(qts, 0x254, 0x201c7057);
+    ffb_fbc(qts, 0x258, 0x00000083);
+    ffb_fbc(qts, 0x290, 0xffffffff);
+    ffb_fill(qts, 0, 0, 64, 64, 1);
+
+    /* a box, as Java draws the edge of a button */
+    ffb_fbc(qts, 0x208, 2);
+    ffb_fbc(qts, 0x300, 3);
+    ffb_fbc(qts, 0x060, 10);
+    ffb_fbc(qts, 0x064, 10);
+    ffb_fbc(qts, 0x070, 10);
+    ffb_fbc(qts, 0x074, 30);
+    ffb_fbc(qts, 0x070, 30);
+    ffb_fbc(qts, 0x074, 30);
+    ffb_fbc(qts, 0x070, 30);
+    ffb_fbc(qts, 0x074, 10);
+    ffb_fbc(qts, 0x070, 10);
+    ffb_fbc(qts, 0x074, 10);
+    g_assert_cmphex(ffb_red(qts, 20, 10), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 30, 20), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 20, 30), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 10, 20), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 20, 20), ==, 1);
+
+    qtest_quit(qts);
+}
+
+/* The planes of a group are off, all on, or as the plane mask has them */
+static void test_creator_plane_enables(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+
+    ffb_fbc(qts, 0x200, 0x0080180f);
+    ffb_fbc(qts, 0x258, 0x00000083);
+    ffb_fbc(qts, 0x290, 0xffffff0f);
+    ffb_fbc(qts, 0x254, 0x201c706a);
+    ffb_fill(qts, 0, 0, 8, 8, 0x11);
+    g_assert_cmphex(ffb_red(qts, 4, 4), ==, 0x11);
+    ffb_fbc(qts, 0x254, 0x201c707f);
+    ffb_fill(qts, 0, 0, 8, 8, 0x22);
+    g_assert_cmphex(ffb_red(qts, 4, 4), ==, 0x12);
+    ffb_fbc(qts, 0x254, 0x201c7055);
+    ffb_fill(qts, 0, 0, 8, 8, 0x33);
+    g_assert_cmphex(ffb_red(qts, 4, 4), ==, 0x12);
+
     qtest_quit(qts);
 }
 
@@ -974,6 +1287,163 @@ static void test_sbus_isp(void)
     qtest_quit(qts);
 }
 
+#define SPC_CREG(r)     SBUS(0, 0x10000 + (r))
+#define SPC_SREG(r)     SBUS(0, 0x20000 + (r))
+#define SPC_CTL         SPC_CREG(0x00)
+#define SPC_HSK         SPC_CREG(0x04)
+#define SPC_FAULT       SPC_CREG(0x08)
+#define SPC_ADDR        SPC_CREG(0x20)
+#define SPC_CYCLE       SPC_CREG(0x24)
+#define SPC_WDATA       SPC_CREG(0x28)
+#define SPC_RDATA       SPC_CREG(0x38)
+
+/* the 5x86 runs by itself: wait for the cycle that it needs help with */
+static void sunpc_fault(QTestState *qts, uint32_t flag, uint32_t type,
+                        uint32_t addr)
+{
+    int i;
+
+    for (i = 0; i < 5000; i++) {
+        if (qtest_readl(qts, SPC_HSK) & 0x80000000) {
+            break;
+        }
+        g_usleep(1000);
+    }
+    g_assert_cmpint(i, <, 5000);
+    g_assert_cmphex(qtest_readl(qts, SPC_FAULT), ==, flag);
+    g_assert_cmphex(qtest_readl(qts, SPC_CYCLE), ==, type);
+    g_assert_cmphex(qtest_readl(qts, SPC_ADDR), ==, addr);
+}
+
+static void sunpc_wait_byte(QTestState *qts, uint64_t addr, uint8_t val)
+{
+    for (int i = 0; i < 5000 && qtest_readb(qts, addr) != val; i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readb(qts, addr), ==, val);
+}
+
+/* The SunPC card: a program for its 5x86, with the Sun's side done here */
+static void test_sbus_sunpc(void)
+{
+    static const char *const names[] = { "SUNW,SunPC", NULL };
+    static const uint8_t code[] = {
+        0x31, 0xc0,                     /* xor ax, ax */
+        0x8e, 0xd0, 0x8e, 0xd8,         /* mov ss, ax; mov ds, ax */
+        0xbc, 0x00, 0x08,               /* mov sp, 0x800 */
+        0xba, 0x79, 0x03, 0xec,         /* mov dx, 0x379; in al, dx */
+        0xfe, 0xc0, 0xa2, 0x00, 0x09,   /* inc al; mov [0x900], al */
+        0xa2, 0x00, 0x50,               /* mov [0x5000], al */
+        0xba, 0x7a, 0x03,               /* mov dx, 0x37a */
+        0xb8, 0x78, 0x56, 0xef,         /* mov ax, 0x5678; out dx, ax */
+        0xdb, 0xe3,                     /* fninit */
+        0xd9, 0x2e, 0x0a, 0x09,         /* fldcw [0x90a] */
+        0xd9, 0xe8, 0xd9, 0xee,         /* fld1; fldz */
+        0xde, 0xf9, 0xfb, 0x9b,         /* fdivp; sti; fwait */
+        0xc6, 0x06, 0x04, 0x09, 0x56,   /* mov byte [0x904], 0x56 */
+        0xdb, 0x2e, 0x10, 0x09,         /* fld tbyte [0x910], a denormal */
+        0xd9, 0xfe, 0xdd, 0x3e, 0x1a, 0x09, /* fsin; fnstsw [0x91a] */
+        0x9b, 0xc6, 0x06, 0x05, 0x09, 0x57, /* fwait; mov byte [0x905], 0x57 */
+        0xf4, 0xeb, 0xfd,               /* hlt; jmp to the hlt */
+    };
+    static const uint8_t fpu_handler[] = {
+        0xe6, 0xf0, 0x9b,               /* out 0xf0, al; fwait */
+        0xdb, 0xe2, 0xcf,               /* fnclex; iret */
+    };
+    static const uint8_t handler[] = {
+        0xc6, 0x06, 0x02, 0x09, 0x34,   /* mov byte [0x902], 0x34 */
+        0xcf,                           /* iret */
+    };
+    static const uint32_t boot[] = { 0x001000ea, 0, 0, 0 };
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
+                                 "-device sun-sunpc-sbus");
+
+    check_fcode(qts, 0, names);
+    map_dvma(qts);
+    /* the PC's memory: only its first 8 KB are there */
+    qtest_memset(qts, CMDBUF, 0, 0x2000);
+    qtest_memwrite(qts, CMDBUF + 0x1000, code, sizeof(code));
+    qtest_memwrite(qts, CMDBUF + 0x1100, handler, sizeof(handler));
+    qtest_memwrite(qts, CMDBUF + 0x1200, fpu_handler, sizeof(fpu_handler));
+    qtest_writew(qts, CMDBUF + 0x90a, 0x7b03);          /* unmask #Z */
+    qtest_writel(qts, CMDBUF + 0x910, 0x12345678);
+    qtest_writel(qts, CMDBUF + 0x55 * 4, 0x00110000);   /* 0000:1100 */
+    qtest_writel(qts, CMDBUF + 0x75 * 4, 0x00120000);   /* 0000:1200 */
+    qtest_writel(qts, SPC_SREG(0x00), 0xfff00000);
+    qtest_writel(qts, SPC_SREG(0x04), DVMA_CMD);
+
+    /* it asks for the code at its reset vector, a jump to 0000:1000 */
+    qtest_writel(qts, SPC_CTL, 0x0a000000);
+    for (int i = 0; i < ARRAY_SIZE(boot); i++) {
+        sunpc_fault(qts, 0x02000000, 0xf8000000, 0xfffffff0 + i * 4);
+        qtest_writel(qts, SPC_RDATA, boot[i]);
+        if (i == 3) {
+            qtest_writel(qts, SPC_CTL, 0x2a002000);     /* A20 off */
+        }
+        qtest_writel(qts, SPC_HSK, 0x40000000);
+    }
+
+    /* a port is read, and one written; the bytes are where the 5x86 has them */
+    sunpc_fault(qts, 0x00010000, 0x24000000, 0x379);
+    qtest_writel(qts, SPC_RDATA, 0x00004100);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+    /* a page that the IOMMU does not have is for the Sun to do */
+    sunpc_fault(qts, 0x02000000, 0x1e000000, 0x5000);
+    g_assert_cmphex(qtest_readl(qts, SPC_WDATA), ==, 0x42);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+    sunpc_fault(qts, 0x00010000, 0xc6000000, 0x37a);
+    g_assert_cmphex(qtest_readl(qts, SPC_WDATA), ==, 0x56780000);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x900), ==, 0x42);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+
+    /* a floating point error is signalled until interrupt 13 is requested */
+    for (int i = 0; i < 5000; i++) {
+        if (qtest_readl(qts, SPC_HSK) & 0x04000000) {
+            break;
+        }
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0x04000000);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x904), ==, 0);
+    qtest_writel(qts, SPC_SREG(0x48), 0x04007508);
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0);
+    qtest_writel(qts, SPC_SREG(0x40), 0);
+    qtest_writel(qts, SPC_CTL, 0x2a000000 | 0x75 << 17);
+    qtest_writel(qts, SPC_HSK, 0x00040000);
+    sunpc_fault(qts, 0x00010000, 0x16000000, 0xf0);
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+    sunpc_wait_byte(qts, CMDBUF + 0x904, 0x56);
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0);
+    sunpc_wait_byte(qts, CMDBUF + 0x905, 0x57);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x91a) & 0x3, ==, 0x2);
+
+    /* an interrupt with a vector gets it out of its halt */
+    qtest_writel(qts, SPC_CTL, 0x2a000000 | 0x55 << 17);
+    qtest_writel(qts, SPC_HSK, 0x00040000);
+    sunpc_wait_byte(qts, CMDBUF + 0x902, 0x34);
+
+    /* so does one through the card's interrupt controller, unless masked */
+    qtest_writeb(qts, CMDBUF + 0x902, 0);
+    qtest_writel(qts, CMDBUF + 0x59 * 4, 0x00110000);
+    qtest_writel(qts, SPC_CREG(0x40), 0x08000000);
+    qtest_writel(qts, SPC_SREG(0x3c), 0x02000000);
+    qtest_writel(qts, SPC_SREG(0x48), 0x02000058);
+    g_usleep(20000);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x902), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SPC_SREG(0x48)) >> 24, ==, 2);
+    qtest_writel(qts, SPC_SREG(0x3c), 0);
+    sunpc_wait_byte(qts, CMDBUF + 0x902, 0x34);
+    g_assert_cmphex(qtest_readl(qts, SPC_SREG(0x48)) >> 24, ==, 0);
+
+    /* the Sun can hold it, and a reset of the machine stops it */
+    qtest_writel(qts, SPC_CTL, 0x3a000000);
+    g_assert_cmphex(qtest_readl(qts, SPC_CYCLE) & 0x80, ==, 0x80);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, SPC_CTL), ==, 0);
+    qtest_quit(qts);
+}
+
 /* A Creator and two cg6 cards: each has its own video RAM */
 static void test_cg6_cards(void)
 {
@@ -1313,6 +1783,8 @@ int main(int argc, char **argv)
     }
     qtest_add_func("/ultra2/creator", test_creator);
     qtest_add_func("/ultra2/creator-new-context", test_creator_new_context);
+    qtest_add_func("/ultra2/creator-polyline", test_creator_polyline);
+    qtest_add_func("/ultra2/creator-plane-enables", test_creator_plane_enables);
     qtest_add_func("/ultra2/creator-retrace", test_creator_retrace);
     qtest_add_func("/ultra2/creator-cursor", test_creator_cursor);
     qtest_add_func("/ultra2/creator-wid-first", test_creator_wid_first);
@@ -1325,7 +1797,11 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/sbus-le", test_sbus_le);
     qtest_add_func("/ultra2/sbus-qe", test_sbus_qe);
     qtest_add_func("/ultra2/sbus-isp", test_sbus_isp);
+    qtest_add_func("/ultra2/sbus-sunpc", test_sbus_sunpc);
     qtest_add_func("/ultra2/floppy", test_floppy);
+    qtest_add_data_func("/ultra2/idle-mp/solaris9", NULL, test_idle_mp);
+    qtest_add_data_func("/ultra2/idle-mp/solaris10", "10", test_idle_mp);
+    qtest_add_func("/ultra2/idle-mp/off", test_idle_mp_off);
 
     return g_test_run();
 }

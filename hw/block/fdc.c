@@ -1590,13 +1590,17 @@ static int fdctrl_seek_to_next_sect(FDCtrl *fdctrl, FDrive *cur_drv)
             } else {
                 new_head = 0;
                 new_track++;
-                fdctrl->status0 |= FD_SR0_SEEK;
+                if (!fdctrl->no_wrap_seek) {
+                    fdctrl->status0 |= FD_SR0_SEEK;
+                }
                 if ((cur_drv->flags & FDISK_DBL_SIDES) == 0) {
                     ret = 0;
                 }
             }
         } else {
-            fdctrl->status0 |= FD_SR0_SEEK;
+            if (!fdctrl->no_wrap_seek) {
+                fdctrl->status0 |= FD_SR0_SEEK;
+            }
             new_track++;
             ret = 0;
         }
@@ -1735,6 +1739,15 @@ static void fdctrl_start_transfer(FDCtrl *fdctrl, int direction)
         int tmp;
         fdctrl->data_len = 128 << (fdctrl->fifo[5] > 7 ? 7 : fdctrl->fifo[5]);
         tmp = (fdctrl->fifo[6] - ks + 1);
+        if (tmp <= 0 && !(fdctrl->fifo[0] & 0x80)) {
+            /*
+             * The uPD765 compares the sector number with EOT only after it
+             * read a sector.  A command that starts past EOT reads on until
+             * TC or the end of the track.  QNX 1.1 reads the 9th sector
+             * with an EOT of 8.
+             */
+            tmp = cur_drv->last_sect - ks + 1;
+        }
         if (tmp < 0) {
             FLOPPY_DPRINTF("invalid EOT: %d\n", tmp);
             fdctrl_stop_transfer(fdctrl, FD_SR0_ABNTERM, FD_SR1_MA, 0x00);

@@ -13,6 +13,8 @@ esac
 # 8 GB IDE disk, an IDE CD-ROM and an AMD PCnet on QEMU's user network.
 # QNX's IDE and PCnet drivers use bus-master DMA but never turn on Bus
 # Master in the PCI command register: bios-bus-master turns it on.
+# mac: the address of node 1 in /etc/config/netmap. With another one TCP/IP
+# gets no answers when QNX starts slowly.
 # CD=file.iso ./run.sh puts a CD in the drive.
 exec "$q" \
  -name "QNX 4.25 PENTIUM3 PC" \
@@ -25,6 +27,6 @@ exec "$q" \
  -drive "if=none,id=cd0,media=cdrom,readonly=on${CD:+,file=$CD}" \
  -device ide-cd,drive=cd0,bus=ide.1,unit=0 \
  -global pcnet.bios-bus-master=on \
- -nic user,model=pcnet,hostfwd=tcp:127.0.0.1:22425-:23 \
+ -nic user,model=pcnet,mac=52:54:00:04:25:11,hostfwd=tcp:127.0.0.1:22425-:23 \
  -monitor stdio \
  "$@"

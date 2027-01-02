@@ -5,9 +5,9 @@ The window is the console, a serial terminal. It boots to "Console Login:". Log 
 One login at a time: this copy has no Sequent license code. Log out on the console before you log in on the desktop or over telnet. If not, the desktop says "No ptys left" and telnet closes.
 In the console window the Delete key stops a program: PTX wants DEL, not Ctrl-C. For vi and monitor type TERM=vt100; export TERM first. At the "Login:" prompt # erases, not Backspace.
 
-Processors: run.sh starts 4. ./run.sh -smp 8 starts 8 (1 to 30). With more, calculations finish sooner, but programs start slower. Do not use more than this computer has cores.
+Processors: run.sh starts 4. ./run.sh -smp 8 starts 8. The most is 30: ./run.sh -smp 30 -m 256. With more, calculations finish sooner, but programs start slower. Do not use more than this computer has cores.
 - showprocs lists them. As root, offline 2 3 takes two out while the system runs, and online -a brings them back. If offline says "has process bound to it", try again.
-- monitor shows the load of each one (q ends it). onproc ties a program to one, rqcreat and rqadmin make run queues.
+- monitor shows the load of each one (q ends it; monitor -c 3 for more than 10). So do xosview and top, and fract gives them all work. onproc ties a program to one, rqcreat and rqadmin make run queues.
 - m_fork() in the C library -lpps runs one function on many processors: man 3pps m_fork.
 - /usr/service/ol_diag/ol_diag tests the processors and the memory while the system runs. Of the tests of the Ethernet board, 11 and 12 fail: LEMU's card makes no collisions and no bad frames.
 
@@ -22,8 +22,9 @@ The disk is a new install of 2026 from Sequent's tapes:
 - DYNIX/ptx V4.1.3 with the C compiler, ptx/LAN V4.1.1, ptx/TCP/IP V4.2.0, ptx/WINDOWS V4.0.3 (X11R5, Motif 1.2, xdm), ptx/WINDOWS Contributed V4.0.3 (Mosaic, xfig, tgif, games), Public Software V4.1.3 (less and GNU Emacs 18.57, compiled here), Encryption V4.1.3, Online Diagnostics V1.4.0 (/usr/service/ol_diag/ol_diag), file system patch V2.0.0.
 - PTX has two kernels, one for a small EISA machine and one for the Symmetry. This is the Symmetry's. The installation ran on the EISA machine (LEMU has it too: -M sequent-els), so these were set by hand after it: the kernel, the disk name wd0 (/etc/vfstab, /etc/init.d/bootflags) and the network card eg0 (/etc/net_conf/iftab, netd.inst).
 - Not installed: ptx/NFS V4.0.1 and ptx/SVM V1.2.6 (their drivers are too old for this kernel), ptx/RPC V1.0.0 and ptx/CDFS V1.1.2 (older than what the base system has).
-Added in 2026, compiled on this system:
+Added in 2026 and 2027, compiled on this system:
 - In /usr/local/bin: gcc 2.95.3 (C), gmake 3.79.1, bash 2.05b, gtar 1.13, gzip 1.2.4. "man gcc" and the others work. The sources are on https://ftp.gnu.org/gnu/; the changes to gcc are in gcc-2.95.3-ptx4.diff.
+- xosview 1.26 and top 3.5.1, with new code for PTX. fract paints a Mandelbrot set on all processors, with a colored frame where each one works: fract -l zooms, fract -b measures 1, 2, 3 and more processors. All three are in the desktop's menu. The source of fract and two smaller examples of parallel C are in /usr/local/src/parallel (make -P4 builds them). The other sources: https://github.com/tenox7/xosview-legacy, and dynixptx413-src.tar.lz next to this kit.
 - Archaic 0.15, a web browser (https://github.com/tenox7/archaic). It shows today's web through WRP (https://github.com/tenox7/wrp): start WRP on this computer, port 8080. For another address change WRP= in .xsession.
 - SimCity: Micropolis, DUX Multi Player SimCity 4.0 for X11 (https://github.com/tenox7/micropolis-legacy), in /usr/SimCity. No sound. "simcity cities/kowloon.cty" opens a city.
 Changed Sequent files:

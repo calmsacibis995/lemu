@@ -53,6 +53,18 @@ static NetClientInfo net_ne2000_info = {
     .receive = ne2000_receive,
 };
 
+/*
+ * Without this, the interrupt mask and the running receiver stay over a
+ * restart of the PC: a frame that comes during the boot raises the interrupt,
+ * and a guest whose first driver on that line is another one hangs.
+ */
+static void pci_ne2000_reset(DeviceState *dev)
+{
+    PCINE2000State *d = DO_UPCAST(PCINE2000State, dev, PCI_DEVICE(dev));
+
+    ne2000_reset(&d->ne2000);
+}
+
 static void pci_ne2000_realize(PCIDevice *pci_dev, Error **errp)
 {
     PCINE2000State *d = DO_UPCAST(PCINE2000State, dev, pci_dev);
@@ -114,6 +126,7 @@ static void ne2000_class_init(ObjectClass *klass, const void *data)
     k->device_id = PCI_DEVICE_ID_REALTEK_8029;
     k->class_id = PCI_CLASS_NETWORK_ETHERNET;
     dc->vmsd = &vmstate_pci_ne2000;
+    device_class_set_legacy_reset(dc, pci_ne2000_reset);
     device_class_set_props(dc, ne2000_properties);
     set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
 }

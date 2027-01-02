@@ -33,6 +33,8 @@ struct WD1772State {
 
     WD1772Drive drives[WD1772_DRIVES];
     int32_t ndrives;
+    bool wd2797;
+    uint16_t sector_size;
 
     uint8_t cmd, status, track, sector, data;
     uint8_t pending;          /* status for a delayed completion */

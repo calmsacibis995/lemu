@@ -2,6 +2,7 @@
  * QEMU PCI bus manager
  *
  * Copyright (c) 2004 Fabrice Bellard
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -2185,11 +2186,15 @@ PCIDevice *pci_vga_new(void)
         return pci_new(-1, "cirrus-vga");
     case VGA_ATI:
         return pci_new(-1, "ati-vga");
+    case VGA_RADEON:
+        return pci_new(-1, "radeon");
     case VGA_NVIDIA_QUADRO2:
         return pci_new(-1, "nvidia-quadro2");
     case VGA_S3:
         /* The 40p's standard adapter is the Vision864, not a Trio. */
         return pci_new(-1, "s3-v864");
+    case VGA_S3VISION:
+        return pci_new(-1, "s3-v964");
     case VGA_QXL:
         return pci_new(-1, "qxl-vga");
     case VGA_STD:

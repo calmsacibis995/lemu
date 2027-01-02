@@ -779,7 +779,12 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *excp)
         CPUExcpWatch *w = cpu->excp_watch;
         int32_t taken = cpu->exception_index;
         vaddr from = unlikely(w) ? cpu->cc->get_pc(cpu) : 0;
-        bool stop;
+        bool stop = unlikely(w) && cpu_excp_is_guest(cpu, taken) &&
+                    cpu_excp_watch_match(w, taken);
+
+        if (stop && w->before) {
+            w->before(cpu, w, from);
+        }
 
         if (tcg_ops->do_interrupt_no_bql) {
             tcg_ops->do_interrupt(cpu);
@@ -792,13 +797,9 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *excp)
         cpu->exception_index = -1;
 
         /* the MCP debug tools stop in the handler (excp-watch.h) */
-        stop = unlikely(w) && cpu_excp_watch_match(w, taken) &&
-               cpu_debug_cond_ok(cpu);
+        stop = stop && cpu_debug_cond_ok(cpu);
         if (stop) {
-            w->number = taken;
-            w->from = from;
-            w->to = cpu->cc->get_pc(cpu);
-            w->hit = true;
+            cpu_excp_watch_hit(cpu, w, taken, false, from);
         }
         if (unlikely(cpu_single_stepping(cpu) || stop)) {
             /*
@@ -890,6 +891,8 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
         } else {
             const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
             int interrupt_request = cpu->interrupt_request;
+            CPUExcpWatch *w = cpu->excp_watch;
+            vaddr from = 0;
 
             if (cpu_test_interrupt(cpu, CPU_INTERRUPT_RESET)) {
                 replay_interrupt();
@@ -909,7 +912,21 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
              * True when it is, and we should restart on a new TB,
              * and via longjmp via cpu_loop_exit.
              */
+            if (unlikely(w)) {
+                from = cpu->cc->get_pc(cpu);
+                cpu->interrupt_taken = -1;
+            }
             if (tcg_ops->cpu_exec_interrupt(cpu, interrupt_request)) {
+                bool stop = unlikely(w) && w->interrupts &&
+                            cpu->interrupt_taken >= 0 &&
+                            cpu_excp_watch_match(w, cpu->interrupt_taken) &&
+                            cpu_debug_cond_ok(cpu);
+
+                /* the MCP debug tools stop in the handler (excp-watch.h) */
+                if (stop) {
+                    cpu_excp_watch_hit(cpu, w, cpu->interrupt_taken, true,
+                                       from);
+                }
                 qatomic_set(&cpu->exceptions_taken,
                             cpu->exceptions_taken + 1);
                 if (!tcg_ops->need_replay_interrupt ||
@@ -921,7 +938,7 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
                  * raised when single-stepping so that GDB doesn't miss the
                  * next instruction.
                  */
-                if (unlikely(cpu_single_stepping(cpu))) {
+                if (unlikely(cpu_single_stepping(cpu) || stop)) {
                     cpu->exception_index = EXCP_DEBUG;
                     bql_unlock();
                     return true;

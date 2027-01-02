@@ -569,11 +569,14 @@ static void cg6_draw_shape(CG6State *s)
     }
 }
 
-static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
+/* The bytes that a read of SIZE at ADDR takes from a register's value */
+static uint32_t cg6_lanes(uint32_t v, hwaddr addr, unsigned size)
 {
-    CG6State *s = opaque;
+    return extract32(v, (4 - size - (addr & 3)) * 8, size * 8);
+}
 
-    trace_sun_cg6_fbc_read(addr);
+static uint32_t cg6_fbc_reg(CG6State *s, hwaddr addr)
+{
     switch (addr) {
     case FBC_BLIT:
         /* reading the blit register starts a blit that is waiting */
@@ -592,6 +595,22 @@ static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
     default:
         return s->fbc[(addr & 0xfff) / 4];
     }
+}
+
+static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    trace_sun_cg6_fbc_read(addr);
+    return cg6_lanes(cg6_fbc_reg(opaque, addr & ~3), addr, size);
+}
+
+/*
+ * SunView (SunOS 4.1.2) reads the chip's revision as a byte of the first
+ * register. Writes are words.
+ */
+static bool cg6_fbc_accepts(void *opaque, hwaddr addr, unsigned size,
+                            bool is_write, MemTxAttrs attrs)
+{
+    return !is_write || size == 4;
 }
 
 static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
@@ -770,7 +789,11 @@ static const MemoryRegionOps cg6_fbc_ops = {
     .read = cg6_fbc_read,
     .write = cg6_fbc_write,
     .endianness = DEVICE_BIG_ENDIAN,
-    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 4,
+        .accepts = cg6_fbc_accepts,
+    },
 };
 
 /* ---- Bt458 ------------------------------------------------------------ */
@@ -883,7 +906,7 @@ static uint64_t cg6_fhc_read(void *opaque, hwaddr addr, unsigned size)
     uint32_t v = cg6_fhc_id(s) | (s->fhc & 0xffff & ~FHC_RES_MASK);
 
     trace_sun_cg6_reg("fhc", 0, addr, v, size);
-    return v;
+    return cg6_lanes(v, addr, size);
 }
 
 static void cg6_fhc_write(void *opaque, hwaddr addr, uint64_t val,
@@ -914,7 +937,7 @@ static uint64_t cg6_thc_read(void *opaque, hwaddr addr, unsigned size)
 
     addr &= 0xfff;
     v = s->thc[addr / 4];
-    if (addr == THC_MISC) {
+    if ((addr & ~3) == THC_MISC) {
         v = (v & ~(THC_MISC_VSYNC | THC_MISC_INTR)) |
             ((s->fhc_rev & 15) << THC_MISC_REVSHIFT);
         if (s->intr) {
@@ -926,7 +949,7 @@ static uint64_t cg6_thc_read(void *opaque, hwaddr addr, unsigned size)
         }
     }
     trace_sun_cg6_reg("thc", 0, addr, v, size);
-    return v;
+    return cg6_lanes(v, addr, size);
 }
 
 static void cg6_thc_write(void *opaque, hwaddr addr, uint64_t val,

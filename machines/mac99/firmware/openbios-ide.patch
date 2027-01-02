@@ -1,0 +1,15 @@
+--- a/drivers/ide.c
++++ b/drivers/ide.c
+@@ -237,7 +237,11 @@
+ 
+ 	ob_ide_400ns_delay(drive);
+ 
+-	for (i = 0; i < 5000; i++) {
++	/*
++	 * Up to 60 s: the host may need more than some seconds for the first
++	 * read (a cold or busy disk), and nothing tries again after an error.
++	 */
++	for (i = 0; i < 60000; i++) {
+ 		stat = ob_ide_pio_readb(drive, IDEREG_STATUS);
+ 		if (!(stat & BUSY_STAT))
+ 			break;

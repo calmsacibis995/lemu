@@ -976,7 +976,9 @@ static void cirrus_bitblt_start(CirrusVGAState * s)
     s->cirrus_blt_srcaddr =
         (s->vga.gr[0x2c] | (s->vga.gr[0x2d] << 8) | (s->vga.gr[0x2e] << 16));
     s->cirrus_blt_mode = s->vga.gr[0x30];
-    s->cirrus_blt_modeext = s->vga.gr[0x33];
+    /* GR33 came with the GD5436: the GD5434's BLT ignores what is written there */
+    s->cirrus_blt_modeext =
+        s->device_id < CIRRUS_ID_CLGD5436 ? 0 : s->vga.gr[0x33];
     blt_rop = s->vga.gr[0x32];
 
     s->cirrus_blt_dstaddr &= s->cirrus_addr_mask;

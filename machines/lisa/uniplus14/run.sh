@@ -20,13 +20,16 @@ esac
 # internal Widget, an AaruFormat image that keeps the 20-byte header of every block.
 # UniPlus drives the Widget as a ProFile, which sends each block's tag first:
 # tags-first keeps UniPlus's data and tag in their places in the image.
-# Serial A (/dev/tty0) is not connected; Serial B (/dev/tty1, a login at 9600 baud) is
-# a terminal in the QEMU window (View menu).
+# Serial A (/dev/tty0) is the LEMU serial gateway (-chardev bbs): cu -l /dev/tty0
+# dir gives a "lemu>" prompt with telnet to the Internet and the folder files (BBS_DIR).
+# Serial B (/dev/tty1, a login at 9600 baud) is a terminal in the QEMU window (View menu).
 # Notes: machines/lisa in the QEMU source.
 # -icount runs the 68000 at about 0.5 MIPS, as fast as the real one: the ROMs time the
 # hardware with loops of instructions. align holds it to real time, also when the guest
 # waits in a loop, so the clocks of UniPlus and XENIX keep time.
 # The terminal holds the QEMU monitor.
+dir=${BBS_DIR:-files}
+[ -d "$dir" ] || mkdir -p "$dir" || exit 1
 exec "$q" \
 	-name "UniPlus 1.4 68000 LISA 2/10" \
 	-M lisa210 -m 1 \
@@ -35,6 +38,7 @@ exec "$q" \
 	-drive file=widget.aif,if=ide,format=aaruformat \
 	-global lisa-profile.tags-first=on \
 	-drive if=floppy \
-	-serial null -serial vc \
+	-chardev "bbs,id=sera,dir=$dir,baud=on,xonxoff=on" -serial chardev:sera \
+	-serial vc \
 	-monitor stdio \
 	"$@"

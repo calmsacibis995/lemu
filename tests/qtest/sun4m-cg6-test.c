@@ -24,6 +24,9 @@
 #define VRAM        (CG6 + 0x800000)
 #define WIDTH       1152
 
+#define FHC         (CG6 + 0x300000)
+
+#define FBC_CONFIG  0x000
 #define FBC_MODE    0x004
 #define FBC_X0      0x080
 #define FBC_Y0      0x084
@@ -318,6 +321,32 @@ static void test_pattern(void)
     qtest_quit(qts);
 }
 
+/*
+ * SunOS 4.1.2's SunView reads the revision as a byte of the first FBC
+ * register, and got a bus error. A byte read gives that byte of the word.
+ */
+static void test_byte_read(void)
+{
+    QTestState *qts = start();
+    uint32_t v;
+    int i;
+
+    fbc(qts, FBC_CONFIG, 0x12345678);
+    v = qtest_readl(qts, FBC + FBC_CONFIG);
+    g_assert_cmphex(v, ==, 0x12345678);
+    for (i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readb(qts, FBC + FBC_CONFIG + i), ==,
+                        (v >> (24 - 8 * i)) & 0xff);
+    }
+    v = qtest_readl(qts, FHC);
+    g_assert_cmphex((v >> 20) & 15, !=, 0);
+    for (i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readb(qts, FHC + i), ==,
+                        (v >> (24 - 8 * i)) & 0xff);
+    }
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -329,5 +358,6 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4m/cg6/lines", test_lines);
     qtest_add_func("/sun4m/cg6/span", test_span);
     qtest_add_func("/sun4m/cg6/pattern", test_pattern);
+    qtest_add_func("/sun4m/cg6/byte-read", test_byte_read);
     return g_test_run();
 }

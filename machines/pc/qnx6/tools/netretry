@@ -1,0 +1,35 @@
+#!/bin/sh
+# netretry - QNX asks DHCP for an address only once, at the start, and only
+# for a short time (6.4: 10 seconds). This asks until en0 has an address.
+# It also starts the network program again if that has ended. rc.local runs it.
+has() {
+	ifconfig en0 2>/dev/null | grep 'inet ' | grep -v 'inet 0\.0\.0\.0' >/dev/null
+}
+runs() {
+	pidin ar 2>/dev/null | grep -v grep | grep "$1" >/dev/null
+}
+case `uname -r` in
+6.0*)		io=io-net; opt="-pttcpip -ppppmgr" ;;
+6.1*)		io=io-net; opt="-ptcpip -ppppmgr -pqnet" ;;
+6.2*|6.3*)	io=io-net; opt="-ptcpip" ;;
+*)		io=io-pkt-v4-hc; opt="-ptcpip" ;;
+esac
+sleep 15
+n=0
+while :
+do
+	has && exit 0
+	if runs $io
+	then
+		# its waits get longer and longer: a new one asks at once
+		n=`expr $n + 1`
+		[ $n -gt 3 ] && { slay -f dhcp.client >/dev/null 2>&1; n=0; }
+		runs dhcp.client || dhcp.client -i en0 -m &
+	else
+		slay -f -s 9 dhcp.client inetd >/dev/null 2>&1
+		$io -dne2000 $opt &
+		sleep 5
+		inetd &
+	fi
+	sleep 10
+done

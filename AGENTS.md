@@ -46,14 +46,22 @@ used by AI agents, so AI-written code is welcome here.
   in plain English. No `Signed-off-by` lines. `Co-Authored-By` lines
   are fine.
 - **Ask first** before you push to `master`, delete branches or change
-  GitHub settings. MCP fixes need no asking: push them to `master`.
+  GitHub settings. Two things need no asking, push them to `master`: MCP
+  fixes, and commits that change only `machines/kits.toml` and the kit
+  tables in README.md.
 - **Before you push a change to shared code** (`accel/`, `include/`,
-  `hw/core/`, `system/`, `util/`), build all 13 targets of
+  `hw/core/`, `system/`, `util/`), build all 16 targets of
   `machines/release/build-mac.sh`, not only your own. Many VMs and every
   kit build start from `master`: a break in one target stops them all.
 - **Before a release,** run the feature check (see
   `machines/<machine>/release/README.md`). A guest that boots can still
   be missing a window, its sound or the git id.
+- **Kit list:** after you publish a kit, or add a guest folder with a
+  `run.sh`, add it to `machines/kits.toml` and run `go run machines/kits.go`. It
+  writes the kit tables in README.md: don't edit those by hand.
+- **Kit links from pull requests:** a kit has programs in it. Look inside
+  the download before you merge its link, then run
+  `go run machines/kits.go -links`.
 - **Finding your way in the QEMU code:** use the skill in
   `.agents/skills/qemu-codebase`.
 

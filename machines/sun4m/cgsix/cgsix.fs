@@ -106,8 +106,37 @@ headerless
   cg6-off-bt /cg6-off-bt do-map-in to cg6-bt
 ;
 
+\
+\ OpenBIOS on sun4m has 768 KB of address space left to map a frame buffer
+\ in, see cgthree.fs. A larger map fails there and ends up over low memory,
+\ where a boot loader puts its kernel. So its text console uses the lines at
+\ the top of the screen that fit. A Sun PROM and sun4u map all of the RAM.
+\
+
+h# c0000 constant /cg6-console
+
+: small-map?  ( -- flag )
+  " openbios-video-width" $find if
+    drop " upa-portid" get-inherited-property if
+      true
+    else
+      2drop false
+    then
+  else
+    2drop false
+  then
+;
+
+: console-height  ( -- lines )
+  cg6-h small-map? if /cg6-console cg6-w / min then
+;
+
+: /fb-map  ( -- size )
+  small-map? if cg6-w console-height * else vm-size h# 100000 * then
+;
+
 : fb-map
-  cg6-off-fb vm-size h# 100000 * do-map-in to fb-addr
+  cg6-off-fb /fb-map do-map-in to fb-addr
 ;
 
 : map-regs
@@ -136,7 +165,7 @@ headerless
 
     frame-buffer-adr encode-int " address" property
 
-    cg6-w cg6-h over char-width / over char-height /
+    cg6-w console-height over char-width / over char-height /
     fb8-install
   then
 ;

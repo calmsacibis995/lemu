@@ -6,6 +6,8 @@ set arch=x86_64
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set arch=arm64
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set arch=arm64
 rem UniPlus+ UNIX System V 1.4 on a Lisa 2/10 (lisa210): 68000, 1 MB RAM, 720x364 screen, 10 MB Widget. See run.sh.
+rem Serial A is the serial gateway; its folder is files
+if not exist files mkdir files
 bin\windows-%arch%\qemu-system-m68k.exe ^
  -name "UniPlus 1.4 68000 LISA 2/10" ^
  -M lisa210 -m 1 ^
@@ -14,6 +16,7 @@ bin\windows-%arch%\qemu-system-m68k.exe ^
  -drive file=widget.aif,if=ide,format=aaruformat ^
  -global lisa-profile.tags-first=on ^
  -drive if=floppy ^
- -serial null -serial vc ^
+ -chardev bbs,id=sera,dir=files,baud=on,xonxoff=on -serial chardev:sera ^
+ -serial vc ^
  -monitor stdio ^
  %*

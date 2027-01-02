@@ -8,7 +8,9 @@
  * one bit at a time as the ROM does, copies memory with the
  * memory-to-memory DMA channels, chained, and records sound into small
  * chained buffers. It also runs the hardclock against the event counter,
- * and gives the SCSI chip a command that it does not have. On the Turbo
+ * and gives the SCSI chip a command that it does not have. Packets come in
+ * faster than a slow driver takes them. A small ROM of its
+ * own times the two loops the ROM and the boot programs wait in. On the Turbo
  * machines it talks to the ADB mouse: with two bytes as at the start, and
  * with the Extended Mouse Protocol, where the wheel is clicks of the
  * buttons 4 and 5.
@@ -17,11 +19,14 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
+#include "qemu/units.h"
 #include "libqtest.h"
 
 #define NEXT_IO         0x02000000
 #define DMA_CSR         (NEXT_IO + 0x0000)
 #define DMA_REGS        (NEXT_IO + 0x4000)
+#define ENET            (NEXT_IO + 0x6000)
 #define INT_STATUS      (NEXT_IO + 0x7000)
 #define INT_MASK        (NEXT_IO + 0x7800)
 #define SCR1            (NEXT_IO + 0xc000)
@@ -52,6 +57,7 @@
 #define DMA_CLRCOMPLETE 0x00080000
 #define DMA_RESET       0x00100000
 #define DMA_SOUNDIN     0x080
+#define DMA_EN_RX       0x150
 #define DMA_R2M         0x1c0
 #define DMA_M2R         0x1d0
 
@@ -283,6 +289,13 @@ static void test_sound_in(const void *data)
     qtest_clock_step(qts, 40 * 1000 * 1000);
     g_assert_cmphex(qtest_readl(qts, csr) & (DMA_COMPLETE | DMA_ENABLE),
                     ==, DMA_COMPLETE);
+    /*
+     * A driver that read the CSR before the channel stopped goes on
+     * chaining: that must not take away the interrupt that says so.
+     */
+    qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_CLRCOMPLETE);
+    g_assert_cmphex(qtest_readl(qts, csr) & (DMA_COMPLETE | DMA_ENABLE),
+                    ==, DMA_COMPLETE);
     g_assert_cmphex(qtest_readb(qts, KMS) & SNDIN_OVERRUN, ==, SNDIN_OVERRUN);
 
     /* nobody plays into it: silence, in mu-law */
@@ -293,6 +306,89 @@ static void test_sound_in(const void *data)
     qtest_writeb(qts, KMS + 3, KMSCMD_REC_OFF);
     qtest_writel(qts, KMS + 4, 0);
     qtest_quit(qts);
+}
+
+/*
+ * A ROM that measures its two delay loops with the event counter. They must
+ * not be faster than on the real machine: the boot gives up on a disk that
+ * answers later than that.
+ */
+#define PROG_ROM_BASE   0x01000000
+#define PROG_START      0x100
+#define PROG_US1        (RAM + 0x1000)
+#define PROG_D0_1       (RAM + 0x1004)
+#define PROG_US2        (RAM + 0x1008)
+#define PROG_D0_2       (RAM + 0x100c)
+#define PROG_RESULT     (RAM + 0x1010)
+#define PROG_GOOD       0x600d600d
+
+static const uint16_t prog_delay[] = {
+    0x207c, 0x0201, 0xa000,                 /* moveal #EVENTC,%a0 */
+    0x2810,                                 /* movel %a0@,%d4 */
+    0x203c, 0x0000, 0x2710,                 /* movel #10000,%d0 */
+    0x5380,                                 /* 1: subql #1,%d0 */
+    0x4a80,                                 /* tstl %d0 */
+    0x6efa,                                 /* bgts 1b */
+    0x2a10,                                 /* movel %a0@,%d5 */
+    0x9a84,                                 /* subl %d4,%d5 */
+    0x0285, 0x000f, 0xffff,                 /* andil #0xfffff,%d5 */
+    0x23c5, 0x0400, 0x1000,                 /* movel %d5,PROG_US1 */
+    0x23c0, 0x0400, 0x1004,                 /* movel %d0,PROG_D0_1 */
+    0x2810,                                 /* movel %a0@,%d4 */
+    0x203c, 0x0012, 0x9c40,                 /* movel #0x129c40,%d0 */
+    0x51c8, 0xfffe,                         /* 1: dbf %d0,1b */
+    0x2a10,                                 /* movel %a0@,%d5 */
+    0x9a84,                                 /* subl %d4,%d5 */
+    0x0285, 0x000f, 0xffff,                 /* andil #0xfffff,%d5 */
+    0x23c5, 0x0400, 0x1008,                 /* movel %d5,PROG_US2 */
+    0x23c0, 0x0400, 0x100c,                 /* movel %d0,PROG_D0_2 */
+    0x23fc, 0x600d, 0x600d, 0x0400, 0x1010, /* movel #PROG_GOOD,PROG_RESULT */
+    0x60fe,                                 /* bras . */
+};
+
+static void test_delay_loop(const void *data)
+{
+    const NeXTModel *m = data;
+    bool is_030 = !strcmp(m->machine, "next-computer");
+    size_t size = is_030 ? 64 * KiB : 128 * KiB;
+    int mhz = m->turbo ? 33 : 25;
+    g_autofree uint8_t *rom = g_malloc0(size);
+    g_autofree char *path = NULL;
+    g_autoptr(GError) err = NULL;
+    QTestState *qts;
+    uint32_t result = 0;
+    int fd, i;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("needs TCG");
+        return;
+    }
+    stl_be_p(rom, RAM + 0x10000);
+    stl_be_p(rom + 4, PROG_ROM_BASE + PROG_START);
+    for (i = 0; i < ARRAY_SIZE(prog_delay); i++) {
+        stw_be_p(rom + PROG_START + 2 * i, prog_delay[i]);
+    }
+    fd = g_file_open_tmp("next-XXXXXX", &path, &err);
+    g_assert_no_error(err);
+    g_assert_cmpint(write(fd, rom, size), ==, size);
+    close(fd);
+
+    qts = qtest_initf("-M %s -accel tcg -bios %s", m->machine, path);
+    for (i = 0; i < 1000 && !result; i++) {
+        g_usleep(10 * 1000);
+        result = qtest_readl(qts, PROG_RESULT);
+    }
+    g_assert_cmphex(result, ==, PROG_GOOD);
+    /* 10 cycles a round on the 68030, 4 on the 68040 */
+    g_assert_cmphex(qtest_readl(qts, PROG_D0_1), ==, 0);
+    g_assert_cmpint(qtest_readl(qts, PROG_US1), >=,
+                    (is_030 ? 10 : 4) * 9990 / mhz);
+    /* 6 on the 68030, 4 on the 68040; only the low word counts */
+    g_assert_cmphex(qtest_readl(qts, PROG_D0_2), ==, 0x12ffff);
+    g_assert_cmpint(qtest_readl(qts, PROG_US2), >=,
+                    (is_030 ? 6 : 4) * 39990 / mhz);
+    qtest_quit(qts);
+    unlink(path);
 }
 
 /* The hardclock counts microseconds, and so does the event counter */
@@ -323,6 +419,41 @@ static void test_hardclock(const void *data)
     qtest_writeb(qts, HARDCLOCK_CSR, 0);
     qtest_clock_step(qts, 5000 * 1000);
     g_assert_cmphex(qtest_readl(qts, INT_STATUS) & INT_TIMER, ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * NeXTSTEP 1.0 loses its time when the event counter wraps between the start
+ * of the clock and the first interrupt taken: a near wrap comes at the start.
+ */
+static void test_eventc_settle(const void *data)
+{
+    const NeXTModel *m = data;
+    QTestState *qts = qtest_initf("-M %s", m->machine);
+
+    /* 8 ms before the wrap */
+    qtest_writel(qts, EVENTC, 0);
+    qtest_clock_step(qts, (0x100000 - 8000) * 1000LL);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0x100000 - 8000);
+    /* not with a short period */
+    qtest_writeb(qts, HARDCLOCK, 15000 >> 8);
+    qtest_writeb(qts, HARDCLOCK + 1, 15000 & 0xff);
+    qtest_writeb(qts, HARDCLOCK_CSR, HARDCLOCK_START);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0x100000 - 8000);
+    qtest_writeb(qts, HARDCLOCK_CSR, 0);
+
+    qtest_clock_step(qts, 0x100000 * 1000LL);
+    qtest_writeb(qts, HARDCLOCK, 0xff);
+    qtest_writeb(qts, HARDCLOCK + 1, 0xff);
+    qtest_writeb(qts, HARDCLOCK_CSR, HARDCLOCK_START);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0);
+
+    /* and not while somebody takes the interrupts */
+    qtest_clock_step(qts, (0x100000 - 9000) * 1000LL);
+    qtest_readb(qts, HARDCLOCK_CSR);
+    qtest_clock_step(qts, 1000 * 1000);
+    qtest_writeb(qts, HARDCLOCK_CSR, HARDCLOCK_START);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0x100000 - 8000);
     qtest_quit(qts);
 }
 
@@ -375,6 +506,35 @@ static void adb_move(QTestState *qts, int dx)
         "{ 'execute': 'input-send-event', 'arguments': { 'events': ["
         "  { 'type': 'rel', 'data': { 'axis': 'x', 'value': %d } } ] } }",
         dx);
+}
+
+static void adb_key(QTestState *qts, const char *key, bool down)
+{
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'input-send-event', 'arguments': { 'events': ["
+        "  { 'type': 'key', 'data': { 'down': %i,"
+        "    'key': { 'type': 'qcode', 'data': %s } } } ] } }",
+        down, key);
+}
+
+/* The power key goes to the clock chip, other keys to the software */
+static void test_adb_power(const void *data)
+{
+    static const char *const power[] = { "power", "f10", "delete" };
+    QTestState *qts = next_start(data);
+    uint32_t d;
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(power); i++) {
+        adb_key(qts, power[i], true);
+        g_assert_cmpint(adb_talk(qts, ADB_KBD_TALK0, &d), ==, 0);
+        adb_key(qts, power[i], false);
+        g_assert_cmpint(adb_talk(qts, ADB_KBD_TALK0, &d), ==, 0);
+    }
+    adb_key(qts, "backspace", true);
+    g_assert_cmpint(adb_talk(qts, ADB_KBD_TALK0, &d), ==, 2);
+    g_assert_cmphex(d, ==, 0x33ff0000);
+    qtest_quit(qts);
 }
 
 static void test_adb_wheel(const void *data)
@@ -434,6 +594,82 @@ static void test_adb_wheel(const void *data)
     qtest_quit(qts);
 }
 
+static void enet_send(int fd, uint8_t fill)
+{
+    struct {
+        uint32_t len;
+        uint8_t data[100];
+    } QEMU_PACKED pkt = { .len = cpu_to_be32(100) };
+
+    memset(pkt.data, fill, sizeof(pkt.data));
+    memset(pkt.data, 0xff, 6);
+    g_assert_cmpint(send(fd, &pkt, sizeof(pkt), 0), ==, sizeof(pkt));
+}
+
+/* Until a packet ended (true), or for 15 ms of virtual time */
+static bool enet_wait(QTestState *qts, uint32_t mask, uint32_t val)
+{
+    for (int i = 0; i < 30; i++) {
+        if ((qtest_readl(qts, DMA_CSR + DMA_EN_RX) & mask) == val) {
+            return true;
+        }
+        g_usleep(5000);
+        qtest_clock_step(qts, 500 * 1000);
+    }
+    return false;
+}
+
+/*
+ * Three packets in a row, and a driver that is slow to look at them. The
+ * channel has one register for the end of a packet: the second one waits
+ * until the driver has taken the first, but not forever.
+ */
+static void test_enet_burst(const void *data)
+{
+    const NeXTModel *m = data;
+    const uint32_t csr = DMA_CSR + DMA_EN_RX, saved = DMA_REGS + 0x140;
+    const uint32_t buf = RAM + 0x10000, mask = DMA_COMPLETE | DMA_ENABLE;
+    QTestState *qts;
+    int fd[2];
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, fd), ==, 0);
+    qts = qtest_initf("-M %s -audio none -nic socket,fd=%d", m->machine,
+                      fd[1]);
+    qtest_writeb(qts, ENET + 4, m->turbo ? 0x84 : 0x02);
+    qtest_writeb(qts, ENET + 5, m->turbo ? 0x81 : 0x03);
+    qtest_writeb(qts, ENET + 6, 0);
+    qtest_writel(qts, csr, DMA_RESET);
+    dma_set(qts, DMA_EN_RX, buf, buf + 0x600, buf + 0x1000, buf + 0x1600);
+    qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_SETENABLE);
+
+    enet_send(fd[0], 0xa1);
+    enet_send(fd[0], 0xb2);
+    g_assert_true(enet_wait(qts, DMA_COMPLETE, DMA_COMPLETE));
+    g_assert_false(enet_wait(qts, mask, DMA_COMPLETE));
+    g_assert_cmphex(qtest_readb(qts, buf + 99), ==, 0xa1);
+    g_assert_cmphex(qtest_readb(qts, buf + 0x1000 + 99), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, saved + 4), ==, buf + 104);
+
+    /* the driver takes it and chains the next buffer: here is the second */
+    qtest_writel(qts, DMA_REGS + DMA_EN_RX + 0x8, buf + 0x2000);
+    qtest_writel(qts, DMA_REGS + DMA_EN_RX + 0xc, buf + 0x2600);
+    qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_CLRCOMPLETE);
+    g_assert_true(enet_wait(qts, DMA_COMPLETE, DMA_COMPLETE));
+    g_assert_cmphex(qtest_readb(qts, buf + 0x1000 + 99), ==, 0xb2);
+    g_assert_cmphex(qtest_readl(qts, saved + 4), ==, buf + 0x1000 + 104);
+
+    /* it does not look any more: the third comes all the same */
+    enet_send(fd[0], 0xc3);
+    if (!enet_wait(qts, mask, DMA_COMPLETE)) {
+        g_assert_true(enet_wait(qts, mask, DMA_COMPLETE));
+    }
+    g_assert_cmphex(qtest_readb(qts, buf + 0x2000 + 99), ==, 0xc3);
+
+    qtest_quit(qts);
+    close(fd[0]);
+    close(fd[1]);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -448,7 +684,13 @@ int main(int argc, char **argv)
                                                m->machine);
         g_autofree char *clk = g_strdup_printf("next/%s/hardclock",
                                                m->machine);
+        g_autofree char *evc = g_strdup_printf("next/%s/eventc-settle",
+                                               m->machine);
         g_autofree char *ill = g_strdup_printf("next/%s/scsi-illegal",
+                                               m->machine);
+        g_autofree char *dly = g_strdup_printf("next/%s/delay-loop",
+                                               m->machine);
+        g_autofree char *net = g_strdup_printf("next/%s/enet-burst",
                                                m->machine);
 
         if (!qtest_has_machine(m->machine)) {
@@ -459,12 +701,18 @@ int main(int argc, char **argv)
         qtest_add_data_func(rtc, m, test_rtc);
         qtest_add_data_func(snd, m, test_sound_in);
         qtest_add_data_func(clk, m, test_hardclock);
+        qtest_add_data_func(evc, m, test_eventc_settle);
         qtest_add_data_func(ill, m, test_scsi_illegal);
+        qtest_add_data_func(dly, m, test_delay_loop);
+        qtest_add_data_func(net, m, test_enet_burst);
         if (m->turbo) {
             g_autofree char *adb = g_strdup_printf("next/%s/adb-wheel",
                                                    m->machine);
+            g_autofree char *pwr = g_strdup_printf("next/%s/adb-power",
+                                                   m->machine);
 
             qtest_add_data_func(adb, m, test_adb_wheel);
+            qtest_add_data_func(pwr, m, test_adb_power);
         }
         /* the Turbo DMA does not do memory to memory here */
         if (!m->turbo) {

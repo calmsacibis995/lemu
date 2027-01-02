@@ -37,6 +37,15 @@ real I/O ROM, with the Twiggy and Sony drives), `hw/block/lisa_profile.c`
   the Lisa's upper Twiggy, index 1 the lower one or the Sony.
 - `-global lisa-fdc.pram=pram.bin` keeps the parameter memory (what the
   battery keeps) in a 64-byte file.
+- The SCC's baud rate generators have two clocks: Serial A's counts the
+  4 MHz PCLK (9600 baud is divider 11), Serial B's the 3.6864 MHz crystal
+  on RTxC (divider 10). `rtxc-frequency` of `escc` sets the second one.
+- The COPS strobes a byte again 20 ms after the guest cleared the VIA's CA1
+  flag without reading it: XENIX does that when it turns the VIA's
+  interrupts off and on, and lost the keyboard for good.
+- XENIX's boot program loses the first key at `boot :`, on a real Lisa too.
+  It resets the keyboard and takes the second byte of the answer for the
+  start of a mouse packet, and the next key for the rest of it.
 - The speaker plays what the keyboard VIA's shift register sends out while
   it runs free, at the volume of the VIA's PB1-PB3: the beeps of the boot
   ROM, the Office System and MacWorks. `-audiodev` picks where it goes.
@@ -115,6 +124,17 @@ real I/O ROM, with the Twiggy and Sony drives), `hw/block/lisa_profile.c`
 - LisaWrite and LisaProject 1.0 came serialized to other Lisas; their file
   serial (the LisaFS file label at `0x42`) was cleared on working copies,
   so the installer serialized them to the kit's Lisa.
+- XENIX and UniPlus have no TCP/IP: Serial A is the serial gateway
+  (`-chardev bbs`), a `lemu>` prompt with telnet to the Internet and a folder
+  of files. `baud=on` keeps the line's speed and `xonxoff=on` answers
+  UniPlus's flow control. XENIX's `cu` has none and loses text at 2400 baud
+  and up, so the kit's `/usr/lib/uucp/L-devices` says `tty0a 0 1200`; this
+  `cu` takes the speed from that file, not from `-s`. UniPlus's `cu` does
+  the same, and its file says 4800: UniPlus needs about 500 instructions,
+  1 ms, for a received byte, as long as a byte takes at 9600 baud. Its
+  clock interrupt sets a bit in `netisr` that this kernel, built without a
+  network, never clears, so each interrupt ends with the others let in
+  again: at 9600 they pile up until "panic: Interrupt stack overflow".
 - The Multiplan and LYRIX activation keys were made for the kit (serial
   LEM-000001): the originals are lost.
 

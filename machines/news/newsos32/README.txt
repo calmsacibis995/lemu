@@ -6,8 +6,11 @@ This is the system that Sony shipped in December 1988, a 4.3BSD, installed in QE
 X11R2: type xinit. It opens an xterm. What you type goes to the window under the pointer, so put the pointer in the xterm first. There is no window manager: uwm & starts one. Then a new window waits for a click that says where it goes, and the middle button over the empty screen opens a menu. Try ico &, xclock &, xcalc &, muncher &, plaid & and puzzle &.
 X10R4, the older X from before X11, is here too: log in, type X10, then xinit. X11 switches back. This X server was made for a screen 816 pixels wide: the pictures of its pointers show at the right edge.
 C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English, man -j in Japanese (type jterm & in X11: a terminal that shows Japanese). Sony's demos: /usr/sony/demo.
+GNU tools are in /usr/local/bin: gcc 2.95.3 (C only), gmake 3.79.1 and bash 2.05b. Sony's sscanf writes into the text that it reads: if a program stops there with a bus error, compile it with gcc -fwritable-strings. Source and patches: https://files.42718.net/mirror/tenox/os/newsos/virtual/newsos-gnu-src.tar.lz
 X10, the Japanese manuals, the documents and the dictionaries are on the partition /usr2, with links from /usr.
 With SERIAL=1 use only shutdown -x now: reboot and shutdown -h now end in a panic, because Sony's kernel wants a screen there.
+SimCity (Micropolis): type uwm & and then simcity & in the xterm. Click once: that puts the empty first window of the game on the screen. Its files are in /usr/SimCity.
+Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfh0a). Windows: set FD=file.img, then run.cmd.

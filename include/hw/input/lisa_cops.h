@@ -33,6 +33,7 @@ struct LisaCopsState {
     int qhead, qcount;
     uint8_t out;
     bool presenting;        /* out is on port A, waiting for the CPU */
+    bool taken_back;        /* out is also the first byte of the queue */
     QEMUTimer *timer;
 
     bool crdy;              /* the handshake line on PB6 */

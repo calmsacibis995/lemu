@@ -1,0 +1,3158 @@
+diff --git a/LICENSE b/LICENSE
+index 1c22538..b69b860 100644
+--- a/LICENSE
++++ b/LICENSE
+@@ -22,6 +22,11 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
++The TCP/IP in kernel/net is microps (https://github.com/pandax381/microps),
++with the same permission notice:
++
++Copyright (c) 2012-2026 YAMAMOTO Masaya
++
+ Code originating from MIT JOS is:
+  - kern/error.h
+  - kern/printfmt.c
+diff --git a/Makefile b/Makefile
+index 8d317a3..ab95d58 100644
+--- a/Makefile
++++ b/Makefile
+@@ -7,6 +7,8 @@ OBJS = \
+   $K/entry.o \
+   $K/start.o \
+   $K/console.o \
++  $K/gfx.o \
++  $K/serial.o \
+   $K/printf.o \
+   $K/printfmt.o \
+   $K/uart.o \
+@@ -145,6 +147,7 @@ UPROGS=\
+ 	$U/_cat\
+ 	$U/_echo\
+ 	$U/_forktest\
++	$U/_get\
+ 	$U/_grep\
+ 	$U/_ifconfig\
+ 	$U/_init\
+@@ -152,18 +155,23 @@ UPROGS=\
+ 	$U/_ln\
+ 	$U/_ls\
+ 	$U/_mkdir\
++	$U/_put\
+ 	$U/_rm\
+ 	$U/_sh\
+ 	$U/_stressfs\
+ 	$U/_tcpecho\
++	$U/_term\
+ 	$U/_udpecho\
+ 	$U/_usertests\
+ 	$U/_grind\
+ 	$U/_wc\
+ 	$U/_zombie\
+ 
+-fs.img: mkfs/mkfs README $(UPROGS)
+-	mkfs/mkfs fs.img README $(UPROGS)
++# programs from elsewhere, such as Archaic (its src/mkxv6 makes user/_archaic)
++EXTRA = $(wildcard $U/_archaic)
++
++fs.img: mkfs/mkfs README $(UPROGS) $(EXTRA)
++	mkfs/mkfs fs.img README $(UPROGS) $(EXTRA)
+ 
+ -include $K/*.d $U/*.d $N/*.d $P/*.d
+ 
+diff --git a/kernel/console.c b/kernel/console.c
+index 05dc526..3ce2b17 100644
+--- a/kernel/console.c
++++ b/kernel/console.c
+@@ -33,6 +33,7 @@
+ void
+ consputc(int c)
+ {
++  fbputc(c);
+   if(c == BACKSPACE){
+     // if the user typed backspace, overwrite with a space.
+     uartputc_sync('\b'); uartputc_sync(' '); uartputc_sync('\b');
+@@ -50,6 +51,7 @@ struct {
+   uint r;  // Read index
+   uint w;  // Write index
+   uint e;  // Edit index
++  int raw; // keysread() has the keyboard
+ } cons;
+ 
+ //
+@@ -64,6 +66,7 @@ consolewrite(int user_src, uint64 src, int n)
+     char c;
+     if(either_copyin(&c, user_src, src+i, 1) == -1)
+       break;
++    fbputc(c);
+     uartputc(c);
+   }
+ 
+@@ -85,6 +88,7 @@ consoleread(int user_dst, uint64 dst, int n)
+ 
+   target = n;
+   acquire(&cons.lock);
++  cons.raw = 0;
+   while(n > 0){
+     // wait until interrupt handler has put some
+     // input into cons.buffer.
+@@ -97,6 +101,8 @@ consoleread(int user_dst, uint64 dst, int n)
+     }
+ 
+     c = cons.buf[cons.r++ % INPUT_BUF_SIZE];
++    if(c == '\r')  // typed while it was raw
++      c = '\n';
+ 
+     if(c == C('D')){  // end-of-file
+       if(n < target){
+@@ -126,6 +132,41 @@ consoleread(int user_dst, uint64 dst, int n)
+   return target - n;
+ }
+ 
++//
++// user read()s from the file "keys" go here: each key at once, with no echo
++// and no special keys. consoleread() ends this.
++//
++int
++keysread(int user_dst, uint64 dst, int n)
++{
++  int i;
++  char c;
++
++  acquire(&cons.lock);
++  cons.raw = 1;
++  cons.w = cons.e;
++  while(cons.r == cons.w){
++    if(killed(myproc())){
++      release(&cons.lock);
++      return -1;
++    }
++    sleep(&cons.r, &cons.lock);
++  }
++  for(i = 0; i < n && cons.r != cons.w; i++){
++    c = cons.buf[cons.r++ % INPUT_BUF_SIZE];
++    if(either_copyout(user_dst, dst + i, &c, 1) == -1)
++      break;
++  }
++  release(&cons.lock);
++  return i;
++}
++
++int
++consoleraw(void)
++{
++  return cons.raw;
++}
++
+ //
+ // the console input interrupt handler.
+ // uartintr() calls this for input character.
+@@ -137,6 +178,16 @@ consoleintr(int c)
+ {
+   acquire(&cons.lock);
+ 
++  if(cons.raw){
++    if(c != 0 && cons.e-cons.r < INPUT_BUF_SIZE){
++      cons.buf[cons.e++ % INPUT_BUF_SIZE] = c;
++      cons.w = cons.e;
++      wakeup(&cons.r);
++    }
++    release(&cons.lock);
++    return;
++  }
++
+   switch(c){
+   case C('P'):  // Print process list.
+     procdump();
+@@ -184,9 +235,11 @@ consoleinit(void)
+   initlock(&cons.lock, "cons");
+ 
+   uartinit();
++  gfxinit();
+ 
+   // connect read and write system calls
+   // to consoleread and consolewrite.
+   devsw[CONSOLE].read = consoleread;
+   devsw[CONSOLE].write = consolewrite;
++  devsw[KEYS].read = keysread;
+ }
+diff --git a/kernel/defs.h b/kernel/defs.h
+index 6a86bcb..644e387 100644
+--- a/kernel/defs.h
++++ b/kernel/defs.h
+@@ -21,9 +21,25 @@ void            bwrite(struct buf*);
+ void            bpin(struct buf*);
+ void            bunpin(struct buf*);
+ 
++// serial.c
++void            serialinit(void);
++void            serialintr(void);
++void            serialtick(void);
++extern int      uart1;
++
++// gfx.c
++void            gfxinit(void);
++void            inputinit(void);
++void            inputintr(int);
++void            fbputc(int);
++void            gfxexit(struct proc*);
++void            pollwake(void);
++int             pollwait(struct socket*, int);
++
+ // console.c
+ void            consoleinit(void);
+ void            consoleintr(int);
++int             consoleraw(void);
+ void            consputc(int);
+ 
+ // exec.c
+@@ -230,6 +246,7 @@ struct file *   socket_accept(struct socket*, struct sockaddr*, int*);
+ int             socket_read(struct socket*, char*, int);
+ int             socket_write(struct socket*, char*, int);
+ int             socket_ioctl(struct socket*, int, void*);
++int             socket_ready(struct socket*);
+ 
+ // net/platform/xv6-riscv/virtio_net.c
+ void            virtio_net_init(void);
+diff --git a/kernel/entry.S b/kernel/entry.S
+index 5ab365e..6713062 100644
+--- a/kernel/entry.S
++++ b/kernel/entry.S
+@@ -7,15 +7,17 @@
+ _entry:
+         # set up a stack for C.
+         # stack0 is declared in start.c,
+-        # with a 4096-byte stack per CPU.
+-        # sp = stack0 + (hartid * 4096)
++        # with a 16384-byte stack per CPU.
++        # sp = stack0 + ((hartid + 1) * 16384)
++        mv a2, a1          # the device tree
+         la sp, stack0
+-        li a0, 1024*4
++        li a0, 1024*16
+         csrr a1, mhartid
+         addi a1, a1, 1
+         mul a0, a0, a1
+         add sp, sp, a0
+         # jump to start() in start.c
++        mv a0, a2
+         call start
+ spin:
+         j spin
+diff --git a/kernel/file.h b/kernel/file.h
+index 245f9fb..cdac125 100644
+--- a/kernel/file.h
++++ b/kernel/file.h
+@@ -39,3 +39,5 @@ struct devsw {
+ extern struct devsw devsw[];
+ 
+ #define CONSOLE 1
++#define SERIAL  3   // the second serial port
++#define KEYS    4   // the console's keys, one at a time
+diff --git a/kernel/font6x13.h b/kernel/font6x13.h
+new file mode 100644
+index 0000000..802e329
+--- /dev/null
++++ b/kernel/font6x13.h
+@@ -0,0 +1,264 @@
++/* font6x13.h - the X11 misc-fixed 6x13 font (ISO 8859-1), which is in the
++ * public domain. font6x13[c][row]: one byte per row, the high bit is the
++ * leftmost pixel. Made from 6x13-ISO8859-1.pcf.gz by pcf2c.py. */
++#define FONTW 6
++#define FONTH 13
++#define FONTA 11		/* ascent: the baseline is row FONTA */
++static unsigned char font6x13[256][13] = {
++	{ 0x00, 0x00, 0xa8, 0x00, 0x88, 0x00, 0x88, 0x00, 0x88, 0x00, 0xa8, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x20, 0x70, 0xf8, 0x70, 0x20, 0x00, 0x00, 0x00, 0x00 },
++	{ 0xa8, 0x54, 0xa8, 0x54, 0xa8, 0x54, 0xa8, 0x54, 0xa8, 0x54, 0xa8, 0x54, 0xa8 },
++	{ 0x00, 0x00, 0xa0, 0xa0, 0xe0, 0xa0, 0xa0, 0x38, 0x10, 0x10, 0x10, 0x00, 0x00 },
++	{ 0x00, 0x00, 0xe0, 0x80, 0xc0, 0x80, 0xb8, 0x20, 0x30, 0x20, 0x20, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x60, 0x80, 0x80, 0x60, 0x30, 0x28, 0x30, 0x28, 0x28, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x80, 0x80, 0x80, 0xe0, 0x38, 0x20, 0x30, 0x20, 0x20, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x48, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x20, 0x20, 0xf8, 0x20, 0x20, 0x00, 0xf8, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x90, 0xd0, 0xb0, 0x90, 0x20, 0x20, 0x20, 0x20, 0x38, 0x00, 0x00 },
++	{ 0x00, 0x00, 0xa0, 0xa0, 0xa0, 0x40, 0x40, 0x38, 0x10, 0x10, 0x10, 0x00, 0x00 },
++	{ 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3c, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 },
++	{ 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0xfc, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 },
++	{ 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc },
++	{ 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x3c, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 },
++	{ 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0xe0, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 },
++	{ 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 },
++	{ 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20 },
++	{ 0x00, 0x00, 0x00, 0x18, 0x60, 0x80, 0x60, 0x18, 0x00, 0xf8, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0xc0, 0x30, 0x08, 0x30, 0xc0, 0x00, 0xf8, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x50, 0x50, 0x50, 0x50, 0x50, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0xf8, 0x20, 0xf8, 0x80, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x40, 0x40, 0xe0, 0x40, 0x40, 0x48, 0xb0, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x20, 0x00, 0x00 },	/* ! */
++	{ 0x00, 0x00, 0x50, 0x50, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },	/* " */
++	{ 0x00, 0x00, 0x00, 0x50, 0x50, 0xf8, 0x50, 0xf8, 0x50, 0x50, 0x00, 0x00, 0x00 },	/* # */
++	{ 0x00, 0x00, 0x20, 0x78, 0xa0, 0xa0, 0x70, 0x28, 0x28, 0xf0, 0x20, 0x00, 0x00 },	/* $ */
++	{ 0x00, 0x00, 0x48, 0xa8, 0x50, 0x10, 0x20, 0x40, 0x50, 0xa8, 0x90, 0x00, 0x00 },	/* % */
++	{ 0x00, 0x00, 0x00, 0x40, 0xa0, 0xa0, 0x40, 0xa0, 0x98, 0x90, 0x68, 0x00, 0x00 },	/* & */
++	{ 0x00, 0x00, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },	/* ' */
++	{ 0x00, 0x10, 0x20, 0x20, 0x40, 0x40, 0x40, 0x40, 0x40, 0x20, 0x20, 0x10, 0x00 },	/* ( */
++	{ 0x00, 0x40, 0x20, 0x20, 0x10, 0x10, 0x10, 0x10, 0x10, 0x20, 0x20, 0x40, 0x00 },	/* ) */
++	{ 0x00, 0x00, 0x20, 0xa8, 0x70, 0xa8, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x20, 0x20, 0xf8, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00 },	/* + */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x20, 0x40, 0x00 },	/* , */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },	/* - */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x70, 0x20, 0x00 },	/* . */
++	{ 0x00, 0x00, 0x08, 0x08, 0x10, 0x10, 0x20, 0x40, 0x40, 0x80, 0x80, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x20, 0x50, 0x88, 0x88, 0x88, 0x88, 0x88, 0x50, 0x20, 0x00, 0x00 },	/* 0 */
++	{ 0x00, 0x00, 0x20, 0x60, 0xa0, 0x20, 0x20, 0x20, 0x20, 0x20, 0xf8, 0x00, 0x00 },	/* 1 */
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x08, 0x10, 0x20, 0x40, 0x80, 0xf8, 0x00, 0x00 },	/* 2 */
++	{ 0x00, 0x00, 0xf8, 0x08, 0x10, 0x20, 0x70, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00 },	/* 3 */
++	{ 0x00, 0x00, 0x10, 0x10, 0x30, 0x50, 0x50, 0x90, 0xf8, 0x10, 0x10, 0x00, 0x00 },	/* 4 */
++	{ 0x00, 0x00, 0xf8, 0x80, 0x80, 0xb0, 0xc8, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00 },	/* 5 */
++	{ 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0xf0, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },	/* 6 */
++	{ 0x00, 0x00, 0xf8, 0x08, 0x10, 0x10, 0x20, 0x20, 0x40, 0x40, 0x40, 0x00, 0x00 },	/* 7 */
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x70, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },	/* 8 */
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x78, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00 },	/* 9 */
++	{ 0x00, 0x00, 0x00, 0x00, 0x20, 0x70, 0x20, 0x00, 0x00, 0x20, 0x70, 0x20, 0x00 },	/* : */
++	{ 0x00, 0x00, 0x00, 0x00, 0x20, 0x70, 0x20, 0x00, 0x00, 0x30, 0x20, 0x40, 0x00 },	/* ; */
++	{ 0x00, 0x00, 0x08, 0x10, 0x20, 0x40, 0x80, 0x40, 0x20, 0x10, 0x08, 0x00, 0x00 },	/* < */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x00, 0xf8, 0x00, 0x00, 0x00, 0x00 },	/* = */
++	{ 0x00, 0x00, 0x80, 0x40, 0x20, 0x10, 0x08, 0x10, 0x20, 0x40, 0x80, 0x00, 0x00 },	/* > */
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x08, 0x10, 0x20, 0x20, 0x00, 0x20, 0x00, 0x00 },	/* ? */
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x98, 0xa8, 0xa8, 0xb0, 0x80, 0x78, 0x00, 0x00 },	/* @ */
++	{ 0x00, 0x00, 0x20, 0x50, 0x88, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x88, 0x00, 0x00 },	/* A */
++	{ 0x00, 0x00, 0xf0, 0x48, 0x48, 0x48, 0x70, 0x48, 0x48, 0x48, 0xf0, 0x00, 0x00 },	/* B */
++	{ 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0x80, 0x80, 0x80, 0x88, 0x70, 0x00, 0x00 },	/* C */
++	{ 0x00, 0x00, 0xf0, 0x48, 0x48, 0x48, 0x48, 0x48, 0x48, 0x48, 0xf0, 0x00, 0x00 },	/* D */
++	{ 0x00, 0x00, 0xf8, 0x80, 0x80, 0x80, 0xf0, 0x80, 0x80, 0x80, 0xf8, 0x00, 0x00 },	/* E */
++	{ 0x00, 0x00, 0xf8, 0x80, 0x80, 0x80, 0xf0, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00 },	/* F */
++	{ 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0x80, 0x98, 0x88, 0x88, 0x70, 0x00, 0x00 },	/* G */
++	{ 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00 },	/* H */
++	{ 0x00, 0x00, 0x70, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },	/* I */
++	{ 0x00, 0x00, 0x38, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x90, 0x60, 0x00, 0x00 },	/* J */
++	{ 0x00, 0x00, 0x88, 0x88, 0x90, 0xa0, 0xc0, 0xa0, 0x90, 0x88, 0x88, 0x00, 0x00 },	/* K */
++	{ 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xf8, 0x00, 0x00 },	/* L */
++	{ 0x00, 0x00, 0x88, 0x88, 0xd8, 0xa8, 0xa8, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00 },	/* M */
++	{ 0x00, 0x00, 0x88, 0xc8, 0xc8, 0xa8, 0xa8, 0x98, 0x98, 0x88, 0x88, 0x00, 0x00 },	/* N */
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },	/* O */
++	{ 0x00, 0x00, 0xf0, 0x88, 0x88, 0x88, 0xf0, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00 },	/* P */
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0xa8, 0x70, 0x08, 0x00 },	/* Q */
++	{ 0x00, 0x00, 0xf0, 0x88, 0x88, 0x88, 0xf0, 0xa0, 0x90, 0x88, 0x88, 0x00, 0x00 },	/* R */
++	{ 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0x70, 0x08, 0x08, 0x88, 0x70, 0x00, 0x00 },	/* S */
++	{ 0x00, 0x00, 0xf8, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00 },	/* T */
++	{ 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },	/* U */
++	{ 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0x50, 0x50, 0x50, 0x20, 0x20, 0x00, 0x00 },	/* V */
++	{ 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0xa8, 0xa8, 0xa8, 0xa8, 0x50, 0x00, 0x00 },	/* W */
++	{ 0x00, 0x00, 0x88, 0x88, 0x50, 0x50, 0x20, 0x50, 0x50, 0x88, 0x88, 0x00, 0x00 },	/* X */
++	{ 0x00, 0x00, 0x88, 0x88, 0x50, 0x50, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00 },	/* Y */
++	{ 0x00, 0x00, 0xf8, 0x08, 0x10, 0x10, 0x20, 0x40, 0x40, 0x80, 0xf8, 0x00, 0x00 },	/* Z */
++	{ 0x00, 0x70, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x70, 0x00 },	/* [ */
++	{ 0x00, 0x00, 0x80, 0x80, 0x40, 0x40, 0x20, 0x10, 0x10, 0x08, 0x08, 0x00, 0x00 },
++	{ 0x00, 0x70, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x70, 0x00 },	/* ] */
++	{ 0x00, 0x00, 0x20, 0x50, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },	/* ^ */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x00 },	/* _ */
++	{ 0x00, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },	/* ` */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x08, 0x78, 0x88, 0x98, 0x68, 0x00, 0x00 },	/* a */
++	{ 0x00, 0x00, 0x80, 0x80, 0x80, 0xf0, 0x88, 0x88, 0x88, 0x88, 0xf0, 0x00, 0x00 },	/* b */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0x88, 0x70, 0x00, 0x00 },	/* c */
++	{ 0x00, 0x00, 0x08, 0x08, 0x08, 0x78, 0x88, 0x88, 0x88, 0x88, 0x78, 0x00, 0x00 },	/* d */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x88, 0xf8, 0x80, 0x88, 0x70, 0x00, 0x00 },	/* e */
++	{ 0x00, 0x00, 0x30, 0x48, 0x40, 0x40, 0xf0, 0x40, 0x40, 0x40, 0x40, 0x00, 0x00 },	/* f */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x78, 0x08, 0x88, 0x70 },	/* g */
++	{ 0x00, 0x00, 0x80, 0x80, 0x80, 0xb0, 0xc8, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00 },	/* h */
++	{ 0x00, 0x00, 0x00, 0x20, 0x00, 0x60, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },	/* i */
++	{ 0x00, 0x00, 0x00, 0x10, 0x00, 0x30, 0x10, 0x10, 0x10, 0x10, 0x90, 0x90, 0x60 },	/* j */
++	{ 0x00, 0x00, 0x80, 0x80, 0x80, 0x90, 0xa0, 0xc0, 0xa0, 0x90, 0x88, 0x00, 0x00 },	/* k */
++	{ 0x00, 0x00, 0x60, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },	/* l */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0xd0, 0xa8, 0xa8, 0xa8, 0xa8, 0x88, 0x00, 0x00 },	/* m */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0xb0, 0xc8, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00 },	/* n */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },	/* o */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x88, 0x88, 0x88, 0xf0, 0x80, 0x80, 0x80 },	/* p */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x78, 0x88, 0x88, 0x88, 0x78, 0x08, 0x08, 0x08 },	/* q */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0xb0, 0xc8, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00 },	/* r */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x88, 0x60, 0x10, 0x88, 0x70, 0x00, 0x00 },	/* s */
++	{ 0x00, 0x00, 0x00, 0x40, 0x40, 0xf0, 0x40, 0x40, 0x40, 0x48, 0x30, 0x00, 0x00 },	/* t */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00 },	/* u */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0x88, 0x50, 0x50, 0x20, 0x00, 0x00 },	/* v */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0xa8, 0xa8, 0xa8, 0x50, 0x00, 0x00 },	/* w */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x50, 0x20, 0x20, 0x50, 0x88, 0x00, 0x00 },	/* x */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0x88, 0x98, 0x68, 0x08, 0x88, 0x70 },	/* y */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x10, 0x20, 0x40, 0x80, 0xf8, 0x00, 0x00 },	/* z */
++	{ 0x00, 0x18, 0x20, 0x20, 0x20, 0x20, 0xc0, 0x20, 0x20, 0x20, 0x20, 0x18, 0x00 },	/* { */
++	{ 0x00, 0x00, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00 },	/* | */
++	{ 0x00, 0xc0, 0x20, 0x20, 0x20, 0x20, 0x18, 0x20, 0x20, 0x20, 0x20, 0xc0, 0x00 },	/* } */
++	{ 0x00, 0x00, 0x48, 0xa8, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },	/* ~ */
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x20, 0x00, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x20, 0x70, 0xa8, 0xa0, 0xa0, 0xa8, 0x70, 0x20, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x40, 0x40, 0xe0, 0x40, 0x40, 0x48, 0xb0, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x88, 0x70, 0x50, 0x50, 0x70, 0x88, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x88, 0x88, 0x50, 0x50, 0xf8, 0x20, 0xf8, 0x20, 0x20, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x20, 0x20, 0x20, 0x20, 0x00, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00 },
++	{ 0x00, 0x30, 0x48, 0x40, 0x30, 0x48, 0x48, 0x30, 0x08, 0x48, 0x30, 0x00, 0x00 },
++	{ 0x00, 0x50, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x70, 0x88, 0xa8, 0xd8, 0xc8, 0xd8, 0xa8, 0x88, 0x70, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x70, 0x08, 0x78, 0x88, 0x78, 0x00, 0xf8, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x28, 0x50, 0xa0, 0xa0, 0x50, 0x28, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x08, 0x08, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x70, 0x88, 0xe8, 0xd8, 0xd8, 0xe8, 0xd8, 0x88, 0x70, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x48, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x20, 0x20, 0xf8, 0x20, 0x20, 0x00, 0xf8, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x40, 0xa0, 0x20, 0x40, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x40, 0xa0, 0x40, 0x20, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x10, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0x88, 0x88, 0x98, 0xe8, 0x80, 0x80 },
++	{ 0x00, 0x00, 0x78, 0xe8, 0xe8, 0xe8, 0xe8, 0x68, 0x28, 0x28, 0x28, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x20 },
++	{ 0x00, 0x40, 0xc0, 0x40, 0x40, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x70, 0x88, 0x88, 0x88, 0x70, 0x00, 0xf8, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0xa0, 0x50, 0x28, 0x28, 0x50, 0xa0, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x40, 0xc0, 0x40, 0x40, 0xe0, 0x08, 0x18, 0x28, 0x38, 0x08, 0x00, 0x00 },
++	{ 0x00, 0x40, 0xc0, 0x40, 0x40, 0xe0, 0x10, 0x28, 0x08, 0x10, 0x38, 0x00, 0x00 },
++	{ 0x00, 0x40, 0xa0, 0x40, 0x20, 0xa0, 0x48, 0x18, 0x28, 0x38, 0x08, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x20, 0x00, 0x20, 0x20, 0x40, 0x80, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x40, 0x20, 0x00, 0x20, 0x50, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x10, 0x20, 0x00, 0x20, 0x50, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x30, 0x48, 0x00, 0x20, 0x50, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x28, 0x50, 0x00, 0x20, 0x50, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x50, 0x50, 0x00, 0x20, 0x50, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x20, 0x50, 0x20, 0x20, 0x50, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x58, 0xa0, 0xa0, 0xa0, 0xb0, 0xe0, 0xa0, 0xa0, 0xb8, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0x80, 0x80, 0x80, 0x88, 0x70, 0x20, 0x40 },
++	{ 0x00, 0x40, 0x20, 0x00, 0xf8, 0x80, 0x80, 0xf0, 0x80, 0x80, 0xf8, 0x00, 0x00 },
++	{ 0x00, 0x10, 0x20, 0x00, 0xf8, 0x80, 0x80, 0xf0, 0x80, 0x80, 0xf8, 0x00, 0x00 },
++	{ 0x00, 0x30, 0x48, 0x00, 0xf8, 0x80, 0x80, 0xf0, 0x80, 0x80, 0xf8, 0x00, 0x00 },
++	{ 0x00, 0x50, 0x50, 0x00, 0xf8, 0x80, 0x80, 0xf0, 0x80, 0x80, 0xf8, 0x00, 0x00 },
++	{ 0x00, 0x40, 0x20, 0x00, 0x70, 0x20, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x10, 0x20, 0x00, 0x70, 0x20, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x30, 0x48, 0x00, 0x70, 0x20, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x50, 0x50, 0x00, 0x70, 0x20, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0xf0, 0x48, 0x48, 0x48, 0xe8, 0x48, 0x48, 0x48, 0xf0, 0x00, 0x00 },
++	{ 0x00, 0x28, 0x50, 0x00, 0x88, 0x88, 0xc8, 0xa8, 0x98, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x40, 0x20, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x10, 0x20, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x30, 0x48, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x28, 0x50, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x50, 0x50, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x50, 0x20, 0x50, 0x88, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x08, 0x70, 0x98, 0x98, 0xa8, 0xa8, 0xa8, 0xc8, 0xc8, 0x70, 0x80, 0x00 },
++	{ 0x00, 0x40, 0x20, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x10, 0x20, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x30, 0x48, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x50, 0x50, 0x00, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x10, 0x20, 0x00, 0x88, 0x88, 0x50, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x80, 0xf0, 0x88, 0x88, 0x88, 0xf0, 0x80, 0x80, 0x80, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x60, 0x90, 0x90, 0xa0, 0xa0, 0x90, 0x88, 0x88, 0xb0, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x40, 0x20, 0x00, 0x70, 0x08, 0x78, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x10, 0x20, 0x00, 0x70, 0x08, 0x78, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x00, 0x70, 0x08, 0x78, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x28, 0x50, 0x00, 0x70, 0x08, 0x78, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x50, 0x50, 0x00, 0x70, 0x08, 0x78, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x30, 0x48, 0x30, 0x00, 0x70, 0x08, 0x78, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x28, 0x70, 0xa0, 0xa8, 0x50, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x88, 0x80, 0x80, 0x88, 0x70, 0x20, 0x40 },
++	{ 0x00, 0x00, 0x40, 0x20, 0x00, 0x70, 0x88, 0xf8, 0x80, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x10, 0x20, 0x00, 0x70, 0x88, 0xf8, 0x80, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x00, 0x70, 0x88, 0xf8, 0x80, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x50, 0x50, 0x00, 0x70, 0x88, 0xf8, 0x80, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x40, 0x20, 0x00, 0x60, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x10, 0x20, 0x00, 0x60, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x00, 0x60, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x50, 0x50, 0x00, 0x60, 0x20, 0x20, 0x20, 0x20, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x50, 0x20, 0x60, 0x10, 0x70, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x28, 0x50, 0x00, 0xb0, 0xc8, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x40, 0x20, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x10, 0x20, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x28, 0x50, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x50, 0x50, 0x00, 0x70, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x20, 0x20, 0x00, 0xf8, 0x00, 0x20, 0x20, 0x00, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x08, 0x70, 0x98, 0xa8, 0xa8, 0xc8, 0x70, 0x80, 0x00 },
++	{ 0x00, 0x00, 0x40, 0x20, 0x00, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x10, 0x20, 0x00, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x30, 0x48, 0x00, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x50, 0x50, 0x00, 0x88, 0x88, 0x88, 0x88, 0x98, 0x68, 0x00, 0x00 },
++	{ 0x00, 0x00, 0x10, 0x20, 0x00, 0x88, 0x88, 0x88, 0x98, 0x68, 0x08, 0x88, 0x70 },
++	{ 0x00, 0x00, 0x00, 0x80, 0x80, 0xb0, 0xc8, 0x88, 0x88, 0xc8, 0xb0, 0x80, 0x80 },
++	{ 0x00, 0x00, 0x50, 0x50, 0x00, 0x88, 0x88, 0x88, 0x98, 0x68, 0x08, 0x88, 0x70 },
++};
+diff --git a/kernel/gfx.c b/kernel/gfx.c
+new file mode 100644
+index 0000000..45bcd84
+--- /dev/null
++++ b/kernel/gfx.c
+@@ -0,0 +1,499 @@
++//
++// The screen: QEMU's ramfb, 1024 x 768 in the RAM above PHYSTOP.
++// The console is on it too (fbputc), and a program can own it (sys_gfx).
++// The keyboard and the tablet: virtio-input on virtio-mmio-bus.2 and .3.
++// Without these devices xv6 has only its serial console, as always.
++//
++#include "types.h"
++#include "param.h"
++#include "memlayout.h"
++#include "riscv.h"
++#include "spinlock.h"
++#include "proc.h"
++#include "defs.h"
++#include "virtio.h"
++#include "gfx.h"
++#include "keymap.h"
++#include "font6x13.h"
++
++#define W 1024
++#define H 768
++#define S 2                    // the console's pixels are 2 x 2
++#define CW (FONTW*S)
++#define CH (FONTH*S)
++#define COLS 80
++#define ROWS (H/CH)
++#define X0 ((W-COLS*CW)/2)
++#define Y0 ((H-ROWS*CH)/2)
++#define FG 0xc8c8c8
++#define BG 0x000000
++
++#define BACKSPACE 0x100        // console.c's
++
++static struct {
++  struct spinlock lock;
++  int on;                      // there is a screen
++  struct proc *owner;          // the program that has it, or 0: the console
++  uchar cell[ROWS][COLS];      // the console's text
++  // events for the owner
++  struct gfxevent ev[512];
++  uint r, w;
++} gfx;
++
++static struct {
++  struct spinlock lock;
++  uint seq;
++} poll;
++
++static uint *fb = (uint*)FBMEM;
++
++//
++// QEMU's fw_cfg: it tells ramfb where the screen is.
++//
++#define FWDATA ((volatile uchar*)FWCFG)
++#define FWSEL  ((volatile uint16*)(FWCFG+8))
++#define FWDMA  ((volatile uint32*)(FWCFG+16))
++
++static uint32
++be32(uint32 v)
++{
++  return v << 24 | (v & 0xff00) << 8 | (v >> 8 & 0xff00) | v >> 24;
++}
++
++static uint64
++be64(uint64 v)
++{
++  return (uint64)be32(v) << 32 | be32(v >> 32);
++}
++
++static void
++fwselect(int key)
++{
++  *FWSEL = (key & 0xff) << 8 | (key >> 8 & 0xff);
++  __sync_synchronize();
++}
++
++static uint32
++fwbe(int n)
++{
++  uint32 v = 0;
++
++  while(n-- > 0)
++    v = v << 8 | *FWDATA;
++  return v;
++}
++
++// the key of fw_cfg's file, or -1
++static int
++fwfind(char *name)
++{
++  char s[56];
++  int i, n, key;
++
++  fwselect(0);                 // "QEMU"
++  if(fwbe(4) != 0x51454d55)
++    return -1;
++  fwselect(0x19);              // the directory
++  for(n = fwbe(4); n > 0; n--){
++    fwbe(4);
++    key = fwbe(2);
++    fwbe(2);
++    for(i = 0; i < sizeof(s); i++)
++      s[i] = *FWDATA;
++    if(strncmp(s, name, sizeof(s)) == 0)
++      return key;
++  }
++  return -1;
++}
++
++static volatile struct {
++  uint32 control, length;
++  uint64 address;
++} __attribute__((aligned(16))) dma;
++
++static struct {
++  uint64 addr;
++  uint32 fourcc, flags, width, height, stride;
++} __attribute__((packed)) ramfb;
++
++// Called before paging is on, so that the first message is on the screen.
++void
++gfxinit(void)
++{
++  int key;
++
++  initlock(&gfx.lock, "gfx");
++  initlock(&poll.lock, "poll");
++  memset(gfx.cell, ' ', sizeof(gfx.cell));
++  if((key = fwfind("etc/ramfb")) < 0)
++    return;
++  for(int i = 0; i < W*H; i++)
++    fb[i] = BG;
++  ramfb.addr = be64(FBMEM);
++  ramfb.fourcc = be32(0x34325258);   // XR24
++  ramfb.width = be32(W);
++  ramfb.height = be32(H);
++  ramfb.stride = be32(W*4);
++  dma.control = be32((uint32)key << 16 | 0x18);  // select, write
++  dma.length = be32(sizeof(ramfb));
++  dma.address = be64((uint64)&ramfb);
++  __sync_synchronize();
++  FWDMA[0] = be32((uint64)&dma >> 32);
++  FWDMA[1] = be32((uint64)&dma);
++  while(be32(dma.control) & ~1)
++    ;
++  gfx.on = 1;
++}
++
++//
++// The console
++//
++static void
++drawcell(int row, int col, int inv)
++{
++  uchar *g = font6x13[gfx.cell[row][col] & 0x7f];
++  uint *p, fg, bg;
++  int x, y;
++
++  inv ^= gfx.cell[row][col] >> 7;
++  fg = inv ? BG : FG;
++  bg = inv ? FG : BG;
++  for(y = 0; y < CH; y++){
++    p = fb + (Y0 + row*CH + y)*W + X0 + col*CW;
++    for(x = 0; x < CW; x++)
++      p[x] = g[y/S] & (0x80 >> x/S) ? fg : bg;
++  }
++}
++
++static void
++scroll(void)
++{
++  uint64 *d = (uint64*)(fb + Y0*W), *s = (uint64*)(fb + (Y0+CH)*W);
++  uint64 *e = (uint64*)(fb + (Y0+ROWS*CH)*W);
++
++  memmove(gfx.cell[0], gfx.cell[1], (ROWS-1)*COLS);
++  memset(gfx.cell[ROWS-1], ' ', COLS);
++  if(gfx.owner)
++    return;
++  while(s < e)
++    *d++ = *s++;
++  while(d < e)
++    *d++ = (uint64)BG << 32 | BG;
++}
++
++#define VTROWS ROWS
++#define VTCOLS COLS
++#define VTSCROLL(top, bot) ((top) == 0 && (bot) == ROWS-1 ? (scroll(), 1) : 0)
++
++static int
++vtpeek(int r, int c)
++{
++  return gfx.cell[r][c];
++}
++
++static void
++vtpoke(int r, int c, int ch)
++{
++  if(gfx.cell[r][c] == ch)
++    return;
++  gfx.cell[r][c] = ch;
++  if(!gfx.owner)
++    drawcell(r, c, 0);
++}
++
++#include "vt.h"
++
++static void
++drawcursor(int on)
++{
++  if(!gfx.owner)
++    drawcell(vt.row, vt.col < COLS ? vt.col : COLS-1, on);
++}
++
++// Show c on the screen's console.
++void
++fbputc(int c)
++{
++  push_off();
++  if(!gfx.on || holding(&gfx.lock)){   // a panic while the screen is drawn
++    pop_off();
++    return;
++  }
++  acquire(&gfx.lock);
++  drawcursor(0);
++  if(c == BACKSPACE)
++    vterase();
++  else
++    vtputc(c & 0xff);
++  drawcursor(1);
++  release(&gfx.lock);
++  pop_off();
++}
++
++static void
++redraw(void)
++{
++  int i, j;
++
++  for(i = 0; i < W*H; i++)
++    fb[i] = BG;
++  for(i = 0; i < ROWS; i++)
++    for(j = 0; j < COLS; j++)
++      if(gfx.cell[i][j] != ' ')
++        drawcell(i, j, 0);
++  drawcell(vt.row, vt.col < COLS ? vt.col : COLS-1, 1);
++}
++
++// p exits, or gives the screen back
++void
++gfxexit(struct proc *p)
++{
++  acquire(&gfx.lock);
++  if(gfx.owner == p){
++    gfx.owner = 0;
++    redraw();
++  }
++  release(&gfx.lock);
++}
++
++//
++// Waiting for a socket, the keyboard or the mouse
++//
++void
++pollwake(void)
++{
++  acquire(&poll.lock);
++  poll.seq++;
++  wakeup(&poll);
++  release(&poll.lock);
++}
++
++// Wait until the socket s (or -1) can be read, the caller has an event, or
++// n ticks have gone: WAIT_SOCK, WAIT_GFX, 0.
++int
++pollwait(struct socket *s, int n)
++{
++  struct proc *p = myproc();
++  uint t0, seq;
++  int r;
++
++  acquire(&tickslock);
++  t0 = ticks;
++  release(&tickslock);
++  for(;;){
++    acquire(&poll.lock);
++    seq = poll.seq;
++    release(&poll.lock);
++    r = 0;
++    if(s && socket_ready(s))
++      r |= WAIT_SOCK;
++    acquire(&gfx.lock);
++    if(gfx.owner == p && gfx.r != gfx.w)
++      r |= WAIT_GFX;
++    release(&gfx.lock);
++    if(r || ticks - t0 >= n || killed(p))
++      return r;
++    acquire(&poll.lock);
++    while(poll.seq == seq)
++      sleep(&poll, &poll.lock);
++    release(&poll.lock);
++  }
++}
++
++//
++// gfx(op, arg, n)
++//
++uint64
++sys_gfx(void)
++{
++  struct proc *p = myproc();
++  struct gfxinfo info;
++  struct gfxblit b;
++  struct gfxevent e;
++  uint64 arg;
++  int op, n, i, y;
++
++  argint(0, &op);
++  argaddr(1, &arg);
++  argint(2, &n);
++  switch(op){
++  case GFX_OPEN:
++    acquire(&gfx.lock);
++    if(!gfx.on || (gfx.owner && gfx.owner != p)){
++      release(&gfx.lock);
++      return -1;
++    }
++    gfx.owner = p;
++    gfx.r = gfx.w = 0;
++    release(&gfx.lock);
++    info.w = W;
++    info.h = H;
++    return copyout(p->pagetable, arg, (char*)&info, sizeof(info));
++  case GFX_BLIT:
++    // only p itself can change gfx.owner from p: no lock
++    if(gfx.owner != p || copyin(p->pagetable, (char*)&b, arg, sizeof(b)) < 0)
++      return -1;
++    if(b.x < 0 || b.y < 0 || b.w < 0 || b.h < 0 || b.w > W || b.h > H ||
++       b.x > W - b.w || b.y > H - b.h)
++      return -1;
++    for(y = 0; y < b.h; y++)
++      if(copyin(p->pagetable, (char*)(fb + (b.y+y)*W + b.x),
++                (uint64)(b.pix + (long)y*b.stride), b.w*4) < 0)
++        return -1;
++    return 0;
++  case GFX_EVENTS:
++    if(gfx.owner != p)
++      return -1;
++    for(i = 0; i < n; i++){
++      acquire(&gfx.lock);
++      if(gfx.r == gfx.w){
++        release(&gfx.lock);
++        break;
++      }
++      e = gfx.ev[gfx.r++ % NELEM(gfx.ev)];
++      release(&gfx.lock);
++      if(copyout(p->pagetable, arg + i*sizeof(e), (char*)&e, sizeof(e)) < 0)
++        return -1;
++    }
++    return i;
++  case GFX_CLOSE:
++    gfxexit(p);
++    return 0;
++  }
++  return -1;
++}
++
++//
++// virtio-input: the keyboard and the tablet
++//
++#define NEV 64
++#define R(i, r) ((volatile uint32*)(VIRTIO2 + (i)*0x1000 + (r)))
++
++static struct input {
++  int on;
++  struct virtq_desc desc[NEV] __attribute__((aligned(16)));
++  struct {
++    uint16 flags, idx, ring[NEV], unused;
++  } avail __attribute__((aligned(4)));
++  volatile struct {
++    uint16 flags, idx;
++    struct virtq_used_elem ring[NEV];
++  } used __attribute__((aligned(4)));
++  struct gfxevent ev[NEV];
++  uint16 last;
++} input[2];
++
++static struct keystate keys;
++
++static void
++input1(int i)
++{
++  struct input *in = &input[i];
++  uint32 st = VIRTIO_CONFIG_S_ACKNOWLEDGE;
++  int j;
++
++  if(*R(i, VIRTIO_MMIO_MAGIC_VALUE) != 0x74726976 ||
++     *R(i, VIRTIO_MMIO_VERSION) != 2 || *R(i, VIRTIO_MMIO_DEVICE_ID) != 18)
++    return;
++  *R(i, VIRTIO_MMIO_STATUS) = 0;
++  *R(i, VIRTIO_MMIO_STATUS) = st;
++  *R(i, VIRTIO_MMIO_STATUS) = st |= VIRTIO_CONFIG_S_DRIVER;
++  *R(i, VIRTIO_MMIO_DRIVER_FEATURES) = 0;
++  *R(i, VIRTIO_MMIO_STATUS) = st |= VIRTIO_CONFIG_S_FEATURES_OK;
++  *R(i, VIRTIO_MMIO_QUEUE_SEL) = 0;       // queue 0: events
++  if(*R(i, VIRTIO_MMIO_QUEUE_NUM_MAX) < NEV)
++    return;
++  *R(i, VIRTIO_MMIO_QUEUE_NUM) = NEV;
++  for(j = 0; j < NEV; j++){
++    in->desc[j].addr = (uint64)&in->ev[j];
++    in->desc[j].len = sizeof(in->ev[j]);
++    in->desc[j].flags = VRING_DESC_F_WRITE;
++    in->avail.ring[j] = j;
++  }
++  __sync_synchronize();
++  in->avail.idx = NEV;
++  *R(i, VIRTIO_MMIO_QUEUE_DESC_LOW) = (uint64)in->desc;
++  *R(i, VIRTIO_MMIO_QUEUE_DESC_HIGH) = (uint64)in->desc >> 32;
++  *R(i, VIRTIO_MMIO_DRIVER_DESC_LOW) = (uint64)&in->avail;
++  *R(i, VIRTIO_MMIO_DRIVER_DESC_HIGH) = (uint64)&in->avail >> 32;
++  *R(i, VIRTIO_MMIO_DEVICE_DESC_LOW) = (uint64)&in->used;
++  *R(i, VIRTIO_MMIO_DEVICE_DESC_HIGH) = (uint64)&in->used >> 32;
++  *R(i, VIRTIO_MMIO_QUEUE_READY) = 1;
++  *R(i, VIRTIO_MMIO_STATUS) = st |= VIRTIO_CONFIG_S_DRIVER_OK;
++  *R(i, VIRTIO_MMIO_QUEUE_NOTIFY) = 0;
++  in->on = 1;
++}
++
++void
++inputinit(void)
++{
++  input1(0);
++  input1(1);
++}
++
++// The keys that a terminal sends as ESC [ and some more.
++static void
++arrowkey(int code)
++{
++  char *s;
++
++  switch(code){
++  case KEY_UP:    s = "\033[A"; break;
++  case KEY_DOWN:  s = "\033[B"; break;
++  case KEY_RIGHT: s = "\033[C"; break;
++  case KEY_LEFT:  s = "\033[D"; break;
++  case KEY_HOME:  s = "\033[H"; break;
++  case KEY_END:   s = "\033[F"; break;
++  case KEY_PGUP:  s = "\033[5~"; break;
++  case KEY_PGDN:  s = "\033[6~"; break;
++  default: return;
++  }
++  consoleintr(*s++);
++  consoleintr(vt.app && s[1] >= 'A' && s[1] <= 'H' ? 'O' : *s);
++  while(*++s)
++    consoleintr(*s);
++}
++
++// The PLIC gives one interrupt of a device to one hart at a time, so
++// input[i] needs no lock.
++void
++inputintr(int i)
++{
++  struct input *in = &input[i];
++  struct gfxevent e;
++  int id, c, mine, any = 0;
++
++  *R(i, VIRTIO_MMIO_INTERRUPT_ACK) = *R(i, VIRTIO_MMIO_INTERRUPT_STATUS) & 3;
++  __sync_synchronize();
++  if(!in->on)
++    return;
++  while(in->last != in->used.idx){
++    __sync_synchronize();
++    id = in->used.ring[in->last % NEV].id;
++    e = in->ev[id];
++    in->avail.ring[in->avail.idx % NEV] = id;
++    __sync_synchronize();
++    in->avail.idx++;
++    in->last++;
++    if(e.type == 0)                       // EV_SYN
++      continue;
++    acquire(&gfx.lock);
++    mine = gfx.owner != 0;
++    if(mine && gfx.w - gfx.r < NELEM(gfx.ev)){
++      gfx.ev[gfx.w++ % NELEM(gfx.ev)] = e;
++      any = 1;
++    }
++    release(&gfx.lock);
++    // also when a program has the screen: shift and ctrl stay right
++    if(e.type == EV_KEY && e.code < BTN_LEFT){
++      c = keychar(&keys, e.code, e.value);
++      if(c && !mine)
++        consoleintr(c);
++      else if(!c && !mine && e.value && consoleraw())
++        arrowkey(e.code);
++    }
++  }
++  *R(i, VIRTIO_MMIO_QUEUE_NOTIFY) = 0;
++  if(any)
++    pollwake();
++}
+diff --git a/kernel/gfx.h b/kernel/gfx.h
+new file mode 100644
+index 0000000..cf017dc
+--- /dev/null
++++ b/kernel/gfx.h
+@@ -0,0 +1,37 @@
++// The screen, the keyboard and the mouse for programs: gfx() and waitio().
++// A program that calls gfx(GFX_OPEN) owns the screen until it exits.
++#define GFX_OPEN   1   // gfx(GFX_OPEN, struct gfxinfo *)
++#define GFX_BLIT   2   // gfx(GFX_BLIT, struct gfxblit *)
++#define GFX_EVENTS 3   // gfx(GFX_EVENTS, struct gfxevent *, n): how many, never waits
++#define GFX_CLOSE  4   // gfx(GFX_CLOSE)
++
++struct gfxinfo {
++  int w, h;            // pixels
++};
++
++struct gfxblit {
++  int x, y, w, h;      // where on the screen
++  int stride;          // pixels from one row of pix to the next
++  uint *pix;           // 0x00RRGGBB, row by row
++};
++
++// as virtio-input sends them: Linux's event types and codes
++struct gfxevent {
++  ushort type;
++  ushort code;
++  int value;
++};
++#define EV_KEY    1    // code: a key, or a BTN_; value: 1 down, 0 up
++#define EV_REL    2
++#define EV_ABS    3    // the tablet: value 0 to GFX_ABSMAX
++#define ABS_X     0
++#define ABS_Y     1
++#define REL_WHEEL 8    // value: 1 up, -1 down
++#define BTN_LEFT   0x110
++#define BTN_RIGHT  0x111
++#define BTN_MIDDLE 0x112
++#define GFX_ABSMAX 32767
++
++// waitio(fd, ticks): wait at most that many ticks
++#define WAIT_SOCK 1    // the socket fd has data, or its end
++#define WAIT_GFX  2    // an event is there
+diff --git a/kernel/keymap.h b/kernel/keymap.h
+new file mode 100644
+index 0000000..b4a1577
+--- /dev/null
++++ b/kernel/keymap.h
+@@ -0,0 +1,66 @@
++// The US keyboard: Linux's key codes 1 to 57 and the keypad as characters.
++#define KEY_ENTER    28
++#define KEY_LCTRL    29
++#define KEY_LSHIFT   42
++#define KEY_RSHIFT   54
++#define KEY_CAPS     58
++#define KEY_KPENTER  96
++#define KEY_RCTRL    97
++#define KEY_HOME    102
++#define KEY_UP      103
++#define KEY_PGUP    104
++#define KEY_LEFT    105
++#define KEY_RIGHT   106
++#define KEY_END     107
++#define KEY_DOWN    108
++#define KEY_PGDN    109
++#define KEY_DELETE  111
++
++static char keymap[2][58] = {
++  "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ",
++  "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ",
++};
++
++struct keystate {
++  int shift, ctrl, caps;
++};
++
++// One key event: the character it types, or 0.
++static int
++keychar(struct keystate *k, int code, int value)
++{
++  int c;
++
++  switch(code){
++  case KEY_LSHIFT:
++  case KEY_RSHIFT:
++    k->shift = value != 0;
++    return 0;
++  case KEY_LCTRL:
++  case KEY_RCTRL:
++    k->ctrl = value != 0;
++    return 0;
++  case KEY_CAPS:
++    if(value == 1)
++      k->caps = !k->caps;
++    return 0;
++  }
++  if(value == 0)
++    return 0;
++  if(code == KEY_KPENTER)
++    return '\n';
++  if(code == KEY_DELETE)
++    return 0x7f;
++  if(code < 0 || code > 57)
++    return 0;
++  c = keymap[k->shift][code] & 0xff;
++  if(k->caps){
++    if(c >= 'a' && c <= 'z')
++      c -= 32;
++    else if(c >= 'A' && c <= 'Z')
++      c += 32;
++  }
++  if(k->ctrl && ((c >= 'a' && c <= 'z') || (c >= '@' && c <= '_')))
++    c &= 0x1f;
++  return c;
++}
+diff --git a/kernel/main.c b/kernel/main.c
+index 2f62888..512b9a3 100644
+--- a/kernel/main.c
++++ b/kernel/main.c
+@@ -24,6 +24,7 @@ main()
+ {
+   if(cpuid() == 0){
+     consoleinit();
++    serialinit();
+     printfinit();
+     printf("\n");
+     printf("xv6 kernel is booting\n");
+@@ -40,6 +41,7 @@ main()
+     iinit();         // inode table
+     fileinit();      // file table
+     virtio_disk_init(); // emulated hard disk
++    inputinit();     // emulated keyboard and tablet
+     printdate();
+     netinit();       // network stack
+     virtio_net_init(); // emulated network card
+diff --git a/kernel/memlayout.h b/kernel/memlayout.h
+index 95f80dd..6b463c1 100644
+--- a/kernel/memlayout.h
++++ b/kernel/memlayout.h
+@@ -10,6 +10,9 @@
+ // 10000000 -- uart0 
+ // 10001000 -- virtio disk 
+ // 10002000 -- virtio network
++// 10003000 -- virtio keyboard
++// 10004000 -- virtio tablet
++// 10100000 -- fw_cfg
+ // 80000000 -- boot ROM jumps here in machine mode
+ //             -kernel loads the kernel here
+ // unused RAM after 80000000.
+@@ -18,6 +21,7 @@
+ // 80000000 -- entry.S, then kernel text and data
+ // end -- start of kernel page allocation area
+ // PHYSTOP -- end RAM used by the kernel
++// FBMEM -- the screen's pixels (gfx.c), to the end of RAM
+ 
+ // Goldfish RTC
+ #define RTC 0x00101000L
+@@ -26,11 +30,22 @@
+ #define UART0 0x10000000L
+ #define UART0_IRQ 10
+ 
++// the second one, with a second -serial
++#define UART1 0x1000A000L
++#define UART1_IRQ 12
++
+ // virtio mmio interface
+ #define VIRTIO0 0x10001000
+ #define VIRTIO0_IRQ 1
+ #define VIRTIO1 0x10002000L
+ #define VIRTIO1_IRQ 2
++#define VIRTIO2 0x10003000L
++#define VIRTIO2_IRQ 3
++#define VIRTIO3 0x10004000L
++#define VIRTIO3_IRQ 4
++
++// qemu's fw_cfg device
++#define FWCFG 0x10100000L
+ 
+ // qemu puts platform-level interrupt controller (PLIC) here.
+ #define PLIC 0x0c000000L
+@@ -44,7 +59,9 @@
+ // for use by the kernel and user pages
+ // from physical address 0x80000000 to PHYSTOP.
+ #define KERNBASE 0x80000000L
+-#define PHYSTOP (KERNBASE + 128*1024*1024)
++#define FBSIZE (4*1024*1024)
++#define PHYSTOP (KERNBASE + 128*1024*1024 - FBSIZE)
++#define FBMEM PHYSTOP
+ 
+ // map the trampoline page to the highest address,
+ // in both user and kernel space.
+@@ -52,7 +69,10 @@
+ 
+ // map kernel stacks beneath the trampoline,
+ // each surrounded by invalid guard pages.
+-#define KSTACK(p) (TRAMPOLINE - ((p)+1)* 2*PGSIZE)
++// the network runs on them, in interrupts too: one page is not enough.
++#define KSTACKPAGES 4
++#define KSTACKSIZE (KSTACKPAGES*PGSIZE)
++#define KSTACK(p) (TRAMPOLINE - ((p)+1)*(KSTACKPAGES+1)*PGSIZE)
+ 
+ // User memory layout.
+ // Address zero first:
+diff --git a/kernel/net/arp.c b/kernel/net/arp.c
+index 384f657..d32ffb8 100644
+--- a/kernel/net/arp.c
++++ b/kernel/net/arp.c
+@@ -63,6 +63,9 @@ arp_opcode_ntoa(uint16_t opcode)
+ static void
+ arp_dump(const uint8_t *data, size_t len)
+ {
++    if (NETDEBUG < 2) {
++        return;
++    }
+     struct arp_ether_ip *message;
+     ip_addr_t spa, tpa;
+     char addr[128];
+diff --git a/kernel/net/ether.c b/kernel/net/ether.c
+index 05af430..b90b7fc 100644
+--- a/kernel/net/ether.c
++++ b/kernel/net/ether.c
+@@ -50,6 +50,9 @@ ether_addr_ntop(const uint8_t *n, char *p, size_t size)
+ static void
+ ether_dump(const uint8_t *frame, size_t flen)
+ {
++    if (NETDEBUG < 2) {
++        return;
++    }
+     struct ether_hdr *hdr;
+     char addr[ETHER_ADDR_STR_LEN];
+ 
+@@ -88,6 +91,7 @@ ether_transmit_helper(struct net_device *dev, uint16_t type, const uint8_t *data
+     debugf("dev=%s, type=0x%04x, len=%zu", dev->name, type, flen);
+     ether_dump(frame, flen);
+     ret = callback(dev, frame, flen) == (ssize_t)flen ? 0 : -1;
++    memory_free(frame);
+     return ret;
+ }
+ 
+@@ -121,7 +125,8 @@ ether_input_helper(struct net_device *dev, ether_input_func_t callback)
+     type = ntoh16(hdr->type);
+     debugf("dev=%s, type=0x%04x, len=%zd", dev->name, type, flen);
+     ether_dump(frame, flen);
+-    ret = net_input_handler(type, (uint8_t *)(hdr+1), flen - sizeof(*hdr), dev);
++    ret = net_input_handler(type, (uint8_t *)(hdr+1), flen - sizeof(*hdr), dev); /* it makes a copy */
++    memory_free(frame);
+     return ret;
+ }
+ 
+diff --git a/kernel/net/icmp.c b/kernel/net/icmp.c
+index bb3c776..707c8e0 100644
+--- a/kernel/net/icmp.c
++++ b/kernel/net/icmp.c
+@@ -53,6 +53,9 @@ icmp_type_ntoa(uint8_t type) {
+ static void
+ icmp_dump(const uint8_t *data, size_t len)
+ {
++    if (NETDEBUG < 2) {
++        return;
++    }
+     struct icmp_hdr *hdr;
+     struct icmp_echo *echo;
+ 
+diff --git a/kernel/net/ip.c b/kernel/net/ip.c
+index a327dec..a0b2479 100644
+--- a/kernel/net/ip.c
++++ b/kernel/net/ip.c
+@@ -113,6 +113,9 @@ ip_endpoint_ntop(const struct ip_endpoint *n, char *p, size_t size)
+ static void
+ ip_dump(const uint8_t *data, size_t len)
+ {
++    if (NETDEBUG < 2) {
++        return;
++    }
+     struct ip_hdr *hdr;
+     uint8_t v, hl, hlen;
+     uint16_t total, offset;
+@@ -193,10 +196,19 @@ ip_route_set_default_gateway(struct ip_iface *iface, const char *gateway)
+ {
+     ip_addr_t gw;
+ 
++    struct ip_route *route;
++
+     if (ip_addr_pton(gateway, &gw) == -1) {
+         errorf("ip_addr_pton() failure, addr=%s", gateway);
+         return -1;
+     }
++    for (route = routes; route; route = route->next) {
++        if (route->network == IP_ADDR_ANY && route->netmask == IP_ADDR_ANY) {
++            route->nexthop = gw; /* there is one: change it */
++            route->iface = iface;
++            return 0;
++        }
++    }
+     if (!ip_route_add(IP_ADDR_ANY, IP_ADDR_ANY, gw, iface)) {
+         errorf("ip_route_add() failure");
+         return -1;
+@@ -275,7 +287,7 @@ ip_iface_reconfigure(struct ip_iface *iface, ip_addr_t unicast, ip_addr_t netmas
+     iface->netmask = netmask;
+     iface->broadcast = (iface->unicast & iface->netmask) | ~iface->netmask;
+     for (route = routes; route; route = route->next) {
+-        if (route->iface == iface) {
++        if (route->iface == iface && route->netmask != IP_ADDR_ANY) {
+             route->network = iface->unicast & iface->netmask;
+             route->netmask = iface->netmask;
+         }
+diff --git a/kernel/net/net.c b/kernel/net/net.c
+index 2c11f9c..c894ed9 100644
+--- a/kernel/net/net.c
++++ b/kernel/net/net.c
+@@ -269,8 +269,8 @@ net_input_handler(uint16_t type, const uint8_t *data, size_t len, struct net_dev
+     return 0;
+ }
+ 
+-int
+-net_softirq_handler(void)
++static void
++net_softirq_run(void)
+ {
+     struct net_protocol *proto;
+     struct net_protocol_queue_entry *entry;
+@@ -287,6 +287,32 @@ net_softirq_handler(void)
+             memory_free(entry);
+         }
+     }
++}
++
++/*
++ * One hart at a time: two of them would take two segments of a connection
++ * from the queue and hand them to TCP in the wrong order, and it drops the
++ * second one until it comes again a second later.
++ */
++int
++net_softirq_handler(void)
++{
++    static mutex_t mutex = MUTEX_INITIALIZER;
++    static int running, again;
++
++    mutex_lock(&mutex);
++    again = 1;
++    if (!running) {
++        running = 1;
++        while (again) {
++            again = 0;
++            mutex_unlock(&mutex);
++            net_softirq_run();
++            mutex_lock(&mutex);
++        }
++        running = 0;
++    }
++    mutex_unlock(&mutex);
+     return 0;
+ }
+ 
+diff --git a/kernel/net/socket.c b/kernel/net/socket.c
+index ecf43ac..2a1f94d 100644
+--- a/kernel/net/socket.c
++++ b/kernel/net/socket.c
+@@ -45,6 +45,11 @@ socket_alloc(int domain, int type, int protocol)
+         memory_free(s);
+         return NULL;
+     }
++    if (s->desc == -1) {
++        fileclose(f);
++        memory_free(s);
++        return NULL;
++    }
+     f->type = FD_SOCKET;
+     f->readable = 1;
+     f->writable = 1;
+@@ -330,6 +335,16 @@ socket_ioctl(struct socket *s, int req, void *arg)
+             return -1;
+         }
+         break;
++    case SIOCSIFGATEWAY:
++        dev = net_device_by_name(ifreq->ifr_name);
++        if (!dev || ifreq->ifr_addr.sa_family != AF_INET) {
++            return -1;
++        }
++        iface = (struct ip_iface *)net_device_get_iface(dev, NET_IFACE_FAMILY_IP);
++        if (!iface) {
++            return -1;
++        }
++        return ip_route_set_default_gateway(iface, ip_addr_ntop(((struct sockaddr_in *)&ifreq->ifr_addr)->sin_addr.s_addr, addr, sizeof(addr)));
+     case SIOCGIFBRDADDR:
+         dev = net_device_by_name(ifreq->ifr_name);
+         if (!dev) {
+@@ -364,3 +379,9 @@ socket_ioctl(struct socket *s, int req, void *arg)
+     }
+     return 0;
+ }
++
++int
++socket_ready(struct socket *s)
++{
++    return s->type == SOCK_STREAM && tcp_ready(s->desc);
++}
+diff --git a/kernel/net/sockio.h b/kernel/net/sockio.h
+index 9224c9f..5a03d2a 100644
+--- a/kernel/net/sockio.h
++++ b/kernel/net/sockio.h
+@@ -17,3 +17,4 @@
+ #define SIOCSIFBRDADDR  _IOW('i', 12, struct ifreq)
+ #define SIOCGIFMTU     _IOWR('i', 13, struct ifreq)
+ #define SIOCSIFMTU      _IOW('i', 14, struct ifreq)
++#define SIOCSIFGATEWAY  _IOW('i', 15, struct ifreq) /* ifr_addr: the default gateway */
+diff --git a/kernel/net/tcp.c b/kernel/net/tcp.c
+index 149276c..05ef539 100644
+--- a/kernel/net/tcp.c
++++ b/kernel/net/tcp.c
+@@ -34,6 +34,7 @@
+ 
+ #define TCP_DEFAULT_RTO 200000 /* micro seconds */
+ #define TCP_RETRANSMIT_DEADLINE 12 /* seconds */
++#define TCP_TIMEWAIT 2 /* seconds */
+ 
+ #define TCP_SOURCE_PORT_MIN 49152
+ #define TCP_SOURCE_PORT_MAX 65535
+@@ -93,6 +94,8 @@ struct tcp_pcb {
+     struct queue_head queue; /* retransmit queue */
+     struct tcp_pcb *parent;
+     struct queue_head backlog;
++    int closed; /* the program has closed it */
++    struct timeval since; /* TIME-WAIT, or closed: since when */
+ };
+ 
+ struct tcp_queue_entry {
+@@ -106,6 +109,14 @@ struct tcp_queue_entry {
+ };
+ 
+ static mutex_t mutex = MUTEX_INITIALIZER;
++
++/* also for the programs in waitio() */
++static inline void
++tcp_wakeup(struct tcp_pcb *pcb)
++{
++    sched_wakeup(&pcb->ctx);
++    pollwake();
++}
+ static struct tcp_pcb pcbs[TCP_PCB_SIZE];
+ 
+ static char *
+@@ -126,6 +137,9 @@ tcp_flg_ntoa(uint8_t flg)
+ static void
+ tcp_dump(const uint8_t *data, size_t len)
+ {
++    if (NETDEBUG < 2) {
++        return;
++    }
+     struct tcp_hdr *hdr;
+ 
+     flockfile(stderr);
+@@ -151,19 +165,33 @@ tcp_dump(const uint8_t *data, size_t len)
+  * NOTE: TCP PCB functions must be called after mutex locked
+  */
+ 
++static void
++tcp_pcb_release(struct tcp_pcb *pcb);
++
+ static struct tcp_pcb *
+ tcp_pcb_alloc(void)
+ {
+-    struct tcp_pcb *pcb;
++    struct tcp_pcb *pcb, *old = NULL;
+ 
+     for (pcb = pcbs; pcb < tailof(pcbs); pcb++) {
+         if (pcb->state == TCP_PCB_STATE_FREE) {
+-            pcb->state = TCP_PCB_STATE_CLOSED;
+-            sched_ctx_init(&pcb->ctx);
+-            return pcb;
++            break;
++        }
++        if (pcb->state == TCP_PCB_STATE_TIME_WAIT && pcb->closed && (!old || timercmp(&pcb->since, &old->since, <))) {
++            old = pcb;
+         }
+     }
+-    return NULL;
++    if (pcb == tailof(pcbs)) {
++        /* none is free: the one that waits longest for its end */
++        if (!old) {
++            return NULL;
++        }
++        pcb = old;
++        tcp_pcb_release(pcb);
++    }
++    pcb->state = TCP_PCB_STATE_CLOSED;
++    sched_ctx_init(&pcb->ctx);
++    return pcb;
+ }
+ 
+ static void
+@@ -348,7 +376,7 @@ tcp_retransmit_queue_emit(void *arg, void *data)
+     timersub(&now, &entry->first, &diff);
+     if (diff.tv_sec >= TCP_RETRANSMIT_DEADLINE) {
+         pcb->state = TCP_PCB_STATE_CLOSED;
+-        sched_wakeup(&pcb->ctx);
++        tcp_wakeup(pcb);
+         return;
+     }
+     timeout = entry->last;
+@@ -462,6 +490,13 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+         /*
+          * 2nd check the RST bit
+          */
++        if (TCP_FLG_ISSET(flags, TCP_FLG_RST)) {
++            if (acceptable) {
++                pcb->state = TCP_PCB_STATE_CLOSED; /* connection refused */
++                tcp_wakeup(pcb);
++            }
++            return;
++        }
+ 
+         /*
+          * 3rd check security and precedence (ignore)
+@@ -484,7 +519,7 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+                 pcb->snd.wnd = seg->wnd;
+                 pcb->snd.wl1 = seg->seq;
+                 pcb->snd.wl2 = seg->ack;
+-                sched_wakeup(&pcb->ctx);
++                tcp_wakeup(pcb);
+                 /* ignore: continue processing at the sixth step below where the URG bit is checked */
+                 return;
+             } else {
+@@ -550,10 +585,25 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+          * begins at RCV.NXT.  Segments with higher begining sequence
+          * numbers may be held for later processing.
+          */
++        if (seg->seq != pcb->rcv.nxt || len > pcb->rcv.wnd) {
++            /* not the next one, or too long: the sender sends it again */
++            if (!TCP_FLG_ISSET(flags, TCP_FLG_RST)) {
++                tcp_output(pcb, TCP_FLG_ACK, NULL, 0);
++                return;
++            }
++        }
+     }
+     /*
+      * 2nd check the RST bit
+      */
++    if (TCP_FLG_ISSET(flags, TCP_FLG_RST)) {
++        pcb->state = TCP_PCB_STATE_CLOSED;
++        tcp_wakeup(pcb);
++        if (pcb->closed || pcb->parent) {
++            tcp_pcb_release(pcb);
++        }
++        return;
++    }
+ 
+     /*
+      * 3rd check security and precedence (ignore)
+@@ -574,7 +624,7 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+     case TCP_PCB_STATE_SYN_RECEIVED:
+         if (pcb->snd.una <= seg->ack && seg->ack <= pcb->snd.nxt) {
+             pcb->state = TCP_PCB_STATE_ESTABLISHED;
+-            sched_wakeup(&pcb->ctx);
++            tcp_wakeup(pcb);
+             if (pcb->parent) {
+                 queue_push(&pcb->parent->backlog, pcb);
+                 sched_wakeup(&pcb->parent->ctx);
+@@ -636,12 +686,15 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+     case TCP_PCB_STATE_ESTABLISHED:
+     case TCP_PCB_STATE_FIN_WAIT1:
+     case TCP_PCB_STATE_FIN_WAIT2:
+-        if (len) {
++        if (len && pcb->closed) {
++            pcb->rcv.nxt = seg->seq + len;
++            tcp_output(pcb, TCP_FLG_ACK, NULL, 0);
++        } else if (len) {
+             memcpy(pcb->buf + (sizeof(pcb->buf) - pcb->rcv.wnd), data, len);
+-            pcb->rcv.nxt = seg->seq + seg->len;
++            pcb->rcv.nxt = seg->seq + len;
+             pcb->rcv.wnd -= len;
+             tcp_output(pcb, TCP_FLG_ACK, NULL, 0);
+-            sched_wakeup(&pcb->ctx);
++            tcp_wakeup(pcb);
+         }
+         break;
+     case TCP_PCB_STATE_CLOSE_WAIT:
+@@ -659,25 +712,25 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+             /* drop segment */
+             return;
+         }
+-        pcb->rcv.nxt = seg->seq + 1;
++        pcb->rcv.nxt = seg->seq + seg->len; /* its text, then the FIN */
+         tcp_output(pcb, TCP_FLG_ACK, NULL, 0);
+         switch (pcb->state) {
+         case TCP_PCB_STATE_SYN_RECEIVED:
+         case TCP_PCB_STATE_ESTABLISHED:
+             pcb->state = TCP_PCB_STATE_CLOSE_WAIT;
+-            sched_wakeup(&pcb->ctx);
++            tcp_wakeup(pcb);
+             break;
+         case TCP_PCB_STATE_FIN_WAIT1:
+             if (seg->ack == pcb->snd.nxt) {
+                 pcb->state = TCP_PCB_STATE_TIME_WAIT;
+-                //tcp_set_timewait_timer(pcb);
++                gettimeofday(&pcb->since, NULL);
+             } else {
+                 pcb->state = TCP_PCB_STATE_CLOSING;
+             }
+             break;
+         case TCP_PCB_STATE_FIN_WAIT2:
+             pcb->state = TCP_PCB_STATE_TIME_WAIT;
+-            //tcp_set_timewait_timer(pcb);
++            gettimeofday(&pcb->since, NULL);
+             break;
+         case TCP_PCB_STATE_CLOSE_WAIT:
+             /* Remain in the CLOSE-WAIT state */
+@@ -754,6 +807,7 @@ static void
+ tcp_timer(void)
+ {
+     struct tcp_pcb *pcb;
++    struct timeval now, diff;
+ 
+     mutex_lock(&mutex);
+     for (pcb = pcbs; pcb < tailof(pcbs); pcb++) {
+@@ -761,6 +815,16 @@ tcp_timer(void)
+             continue;
+         }
+         queue_foreach(&pcb->queue, tcp_retransmit_queue_emit, pcb);
++        if (pcb->closed) {
++            /* no program has it: free it at its end, or after a silence */
++            gettimeofday(&now, NULL);
++            timersub(&now, &pcb->since, &diff);
++            if (pcb->state == TCP_PCB_STATE_CLOSED ||
++                diff.tv_sec >= (pcb->state == TCP_PCB_STATE_TIME_WAIT ? TCP_TIMEWAIT : TCP_RETRANSMIT_DEADLINE)) {
++                pcb->state = TCP_PCB_STATE_CLOSED;
++                tcp_pcb_release(pcb);
++            }
++        }
+     }
+     mutex_unlock(&mutex);
+ 
+@@ -884,6 +948,8 @@ tcp_close(int id)
+         return -1;
+     }
+     switch (pcb->state) {
++    case TCP_PCB_STATE_CLOSED:
++        break;
+     case TCP_PCB_STATE_LISTEN:
+         pcb->state =TCP_PCB_STATE_CLOSED;
+         break;
+@@ -902,10 +968,14 @@ tcp_close(int id)
+         mutex_unlock(&mutex);
+         return -1;
+     }
++    pcb->closed = 1;
++    gettimeofday(&pcb->since, NULL);
+     if (pcb->state == TCP_PCB_STATE_CLOSED) {
+         tcp_pcb_release(pcb);
+     } else {
+-        sched_wakeup(&pcb->ctx);
++        /* what comes now has no reader */
++        pcb->rcv.wnd = sizeof(pcb->buf);
++        tcp_wakeup(pcb);
+     }
+     mutex_unlock(&mutex);
+     return 0;
+@@ -942,7 +1012,8 @@ tcp_connect(int id, struct ip_endpoint *foreign)
+     struct ip_endpoint local;
+     struct ip_iface *iface;
+     char addr[IP_ADDR_STR_LEN];
+-    int p;
++    static uint16_t next; /* not the port of the last one: the other side can still have that connection */
++    int p, n;
+     int state;
+ 
+     mutex_lock(&mutex);
+@@ -970,13 +1041,18 @@ tcp_connect(int id, struct ip_endpoint *foreign)
+         local.addr = iface->unicast;
+     }
+     if (!local.port) {
+-        for (p = TCP_SOURCE_PORT_MIN; p <= TCP_SOURCE_PORT_MAX; p++) {
+-            local.port = p;
++        if (!next) {
++            next = random();
++        }
++        for (n = TCP_SOURCE_PORT_MAX - TCP_SOURCE_PORT_MIN + 1; n > 0; n--) {
++            p = TCP_SOURCE_PORT_MIN + next++ % (TCP_SOURCE_PORT_MAX - TCP_SOURCE_PORT_MIN + 1);
++            local.port = hton16(p);
+             if (!tcp_pcb_select(&local, foreign)) {
+                 debugf("dynamic assign source port: %d", ntoh16(local.port));
+                 pcb->local.port = local.port;
+                 break;
+             }
++            local.port = 0;
+         }
+         if (!local.port) {
+             debugf("failed to dynamic assign source port");
+@@ -993,7 +1069,6 @@ tcp_connect(int id, struct ip_endpoint *foreign)
+     if (tcp_output(pcb, TCP_FLG_SYN, NULL, 0) == -1) {
+         errorf("tcp_output() failure");
+         pcb->state = TCP_PCB_STATE_CLOSED;
+-        tcp_pcb_release(pcb);
+         mutex_unlock(&mutex);
+         return -1;
+     }
+@@ -1007,7 +1082,6 @@ AGAIN:
+         if (sched_sleep(&pcb->ctx, &mutex, NULL) == -1) {
+             debugf("interrupted");
+             pcb->state = TCP_PCB_STATE_CLOSED;
+-            tcp_pcb_release(pcb);
+             mutex_unlock(&mutex);
+             errno = EINTR;
+             return -1;
+@@ -1017,9 +1091,8 @@ AGAIN:
+         if (pcb->state == TCP_PCB_STATE_SYN_RECEIVED) {
+             goto AGAIN;
+         }
+-        errorf("open error: %d", pcb->state);
++        infof("open error: %d", pcb->state);
+         pcb->state = TCP_PCB_STATE_CLOSED;
+-        tcp_pcb_release(pcb);
+         mutex_unlock(&mutex);
+         return -1;
+     }
+@@ -1195,7 +1268,7 @@ ssize_t
+ tcp_receive(int id, uint8_t *buf, size_t size)
+ {
+     struct tcp_pcb *pcb;
+-    size_t remain, len;
++    size_t remain, len, wnd;
+ 
+     mutex_lock(&mutex);
+     pcb = tcp_pcb_get(id);
+@@ -1234,7 +1307,26 @@ RETRY:
+     len = MIN(size, remain);
+     memcpy(buf, pcb->buf, len);
+     memmove(pcb->buf, pcb->buf + len, remain - len);
++    wnd = pcb->rcv.wnd;
+     pcb->rcv.wnd += len;
++    if (wnd < sizeof(pcb->buf) / 4 && pcb->rcv.wnd >= sizeof(pcb->buf) / 4 && pcb->state == TCP_PCB_STATE_ESTABLISHED) {
++        /* tell the other side that there is room again */
++        tcp_output(pcb, TCP_FLG_ACK, NULL, 0);
++    }
+     mutex_unlock(&mutex);
+     return len;
+ }
++
++/* 1: tcp_receive() does not wait */
++int
++tcp_ready(int id)
++{
++    struct tcp_pcb *pcb;
++    int r;
++
++    mutex_lock(&mutex);
++    pcb = tcp_pcb_get(id);
++    r = !pcb || pcb->state != TCP_PCB_STATE_ESTABLISHED || pcb->rcv.wnd < sizeof(pcb->buf);
++    mutex_unlock(&mutex);
++    return r;
++}
+diff --git a/kernel/net/tcp.h b/kernel/net/tcp.h
+index b9bcaa0..d416b07 100644
+--- a/kernel/net/tcp.h
++++ b/kernel/net/tcp.h
+@@ -27,4 +27,7 @@ tcp_send(int id, uint8_t *data, size_t len);
+ extern ssize_t
+ tcp_receive(int id, uint8_t *buf, size_t size);
+ 
++extern int
++tcp_ready(int id);
++
+ #endif
+diff --git a/kernel/net/udp.c b/kernel/net/udp.c
+index a2df74b..388d4b7 100644
+--- a/kernel/net/udp.c
++++ b/kernel/net/udp.c
+@@ -48,6 +48,9 @@ static struct udp_pcb pcbs[UDP_PCB_SIZE];
+ static void
+ udp_dump(const uint8_t *data, size_t len)
+ {
++    if (NETDEBUG < 2) {
++        return;
++    }
+     struct udp_hdr *hdr;
+ 
+     flockfile(stderr);
+diff --git a/kernel/net/util.h b/kernel/net/util.h
+index 49aade4..fd9ddab 100644
+--- a/kernel/net/util.h
++++ b/kernel/net/util.h
+@@ -52,8 +52,11 @@
+ 
+ #define errorf(...) lprintf(stderr, 'E', __FILE__, __LINE__, __func__, __VA_ARGS__)
+ #define warnf(...) lprintf(stderr, 'W', __FILE__, __LINE__, __func__, __VA_ARGS__)
+-#define infof(...) lprintf(stderr, 'I', __FILE__, __LINE__, __func__, __VA_ARGS__)
+-#define debugf(...) lprintf(stderr, 'D', __FILE__, __LINE__, __func__, __VA_ARGS__)
++#ifndef NETDEBUG
++#define NETDEBUG 0 /* 1: what the network does on the console, 2: each packet too */
++#endif
++#define infof(...) do { if (NETDEBUG) lprintf(stderr, 'I', __FILE__, __LINE__, __func__, __VA_ARGS__); } while (0)
++#define debugf(...) do { if (NETDEBUG > 1) lprintf(stderr, 'D', __FILE__, __LINE__, __func__, __VA_ARGS__); } while (0)
+ 
+ #ifdef HEXDUMP
+ #define debugdump(...) hexdump(stderr, __VA_ARGS__)
+diff --git a/kernel/param.h b/kernel/param.h
+index 80ec6d3..38d39e8 100644
+--- a/kernel/param.h
++++ b/kernel/param.h
+@@ -9,7 +9,7 @@
+ #define MAXOPBLOCKS  10  // max # of blocks any FS op writes
+ #define LOGSIZE      (MAXOPBLOCKS*3)  // max data blocks in on-disk log
+ #define NBUF         (MAXOPBLOCKS*3)  // size of disk block cache
+-#define FSSIZE       2000  // size of file system in blocks
++#define FSSIZE       8000  // size of file system in blocks
+ #define MAXPATH      128   // maximum file path name
+ #define USERSTACK    1     // user stack pages
+ 
+diff --git a/kernel/plic.c b/kernel/plic.c
+index bf16d5b..d4ffb73 100644
+--- a/kernel/plic.c
++++ b/kernel/plic.c
+@@ -13,8 +13,11 @@ plicinit(void)
+ {
+   // set desired IRQ priorities non-zero (otherwise disabled).
+   *(uint32*)(PLIC + UART0_IRQ*4) = 1;
++  *(uint32*)(PLIC + UART1_IRQ*4) = 1;
+   *(uint32*)(PLIC + VIRTIO0_IRQ*4) = 1;
+   *(uint32*)(PLIC + VIRTIO1_IRQ*4) = 1;
++  *(uint32*)(PLIC + VIRTIO2_IRQ*4) = 1;
++  *(uint32*)(PLIC + VIRTIO3_IRQ*4) = 1;
+ }
+ 
+ void
+@@ -24,7 +27,8 @@ plicinithart(void)
+   
+   // set enable bits for this hart's S-mode
+   // for the uart and virtio disk.
+-  *(uint32*)PLIC_SENABLE(hart) = (1 << UART0_IRQ) | (1 << VIRTIO0_IRQ) | (1 << VIRTIO1_IRQ);
++  *(uint32*)PLIC_SENABLE(hart) = (1 << UART0_IRQ) | (1 << VIRTIO0_IRQ) | (1 << VIRTIO1_IRQ) |
++    (1 << VIRTIO2_IRQ) | (1 << VIRTIO3_IRQ) | (1 << UART1_IRQ);
+ 
+   // set this hart's S-mode priority threshold to 0.
+   *(uint32*)PLIC_SPRIORITY(hart) = 0;
+diff --git a/kernel/proc.c b/kernel/proc.c
+index 130d9ce..7ea4e46 100644
+--- a/kernel/proc.c
++++ b/kernel/proc.c
+@@ -35,11 +35,13 @@ proc_mapstacks(pagetable_t kpgtbl)
+   struct proc *p;
+   
+   for(p = proc; p < &proc[NPROC]; p++) {
+-    char *pa = kalloc();
+-    if(pa == 0)
+-      panic("kalloc");
+-    uint64 va = KSTACK((int) (p - proc));
+-    kvmmap(kpgtbl, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
++    for(int i = 0; i < KSTACKPAGES; i++){
++      char *pa = kalloc();
++      if(pa == 0)
++        panic("kalloc");
++      uint64 va = KSTACK((int) (p - proc)) + i*PGSIZE;
++      kvmmap(kpgtbl, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
++    }
+   }
+ }
+ 
+@@ -144,7 +146,7 @@ found:
+   // which returns to user space.
+   memset(&p->context, 0, sizeof(p->context));
+   p->context.ra = (uint64)forkret;
+-  p->context.sp = p->kstack + PGSIZE;
++  p->context.sp = p->kstack + KSTACKSIZE;
+ 
+   return p;
+ }
+@@ -359,6 +361,7 @@ exit(int status)
+       p->ofile[fd] = 0;
+     }
+   }
++  gfxexit(p);
+ 
+   begin_op();
+   iput(p->cwd);
+diff --git a/kernel/serial.c b/kernel/serial.c
+new file mode 100644
+index 0000000..db132b1
+--- /dev/null
++++ b/kernel/serial.c
+@@ -0,0 +1,232 @@
++//
++// The second serial port (16550A) as the device file "serial", for LEMU's serial
++// gateway: see user/term.c, get.c and put.c. The console has the first port.
++//
++// read() gives what is there, and waits up to a second for the first byte:
++// 0 means that nothing came. write() waits while the other side holds CTS low.
++// Without a second port both give -1.
++//
++#include "types.h"
++#include "param.h"
++#include "spinlock.h"
++#include "fs.h"
++#ifdef __riscv
++#include "sleeplock.h"
++#include "file.h"
++#include "memlayout.h"
++#include "riscv.h"
++#include "proc.h"
++#include "defs.h"
++
++#define SECOND 10              // ticks
++#define in(r) (((volatile uchar*)UART1)[r])
++#define out(r, v) (((volatile uchar*)UART1)[r] = (v))
++#define there() uart1          // start.c looked for it
++#define dead() killed(myproc())
++#else
++#include "defs.h"
++#include "file.h"
++#include "mmu.h"
++#include "proc.h"
++#include "traps.h"
++#include "x86.h"
++
++#define SECOND 100
++#define COM2 0x2f8
++#define in(r) inb(COM2 + (r))
++#define out(r, v) outb(COM2 + (r), v)
++#define there() (in(LSR) != 0xff)
++#define dead() (proc->killed)
++#endif
++
++#define DATA 0
++#define IER  1                 // 1: interrupt when a byte comes
++#define FCR  2
++#define LCR  3
++#define MCR  4                 // DTR 1, RTS 2, OUT2 8 (a PC's interrupt line)
++#define LSR  5                 // byte there 1, room to send 0x20
++#define MSR  6                 // CTS 0x10
++
++#define BUFSIZE 4096
++
++static struct {
++  struct spinlock lock;
++  int on, full, waiting;
++  uint r, w;
++  uchar buf[BUFSIZE];
++} ser;
++
++// Take the bytes from the port. With no room left, stop the other side.
++static void
++fill(void)
++{
++  int full;
++
++  while(ser.w - ser.r < BUFSIZE && (in(LSR) & 1))
++    ser.buf[ser.w++ % BUFSIZE] = in(DATA);
++  full = ser.w - ser.r == BUFSIZE;
++  if(full != ser.full){
++    ser.full = full;
++    out(MCR, full ? 9 : 11);
++    out(IER, full ? 0 : 1);
++  }
++}
++
++void
++serialintr(void)
++{
++  acquire(&ser.lock);
++  if(ser.on)
++    fill();
++  wakeup(&ser);
++  release(&ser.lock);
++}
++
++// Each tick: read() looks at the time and write() at CTS again.
++void
++serialtick(void)
++{
++  if(ser.waiting)
++    wakeup(&ser);
++}
++
++static void
++waittick(void)
++{
++  ser.waiting++;
++  sleep(&ser, &ser.lock);
++  ser.waiting--;
++}
++
++// The bytes that are there, at most n, one at a time through put().
++static int
++serialget(int n, int (*put)(void*, int, int), void *arg)
++{
++  uint t0 = ticks;
++  int i;
++
++  acquire(&ser.lock);
++  while(ser.on && !dead()){
++    fill();
++    if(n <= 0 || ser.r != ser.w || ticks - t0 >= SECOND)
++      break;
++    waittick();
++  }
++  if(!ser.on || dead()){
++    release(&ser.lock);
++    return -1;
++  }
++  for(i = 0; i < n && ser.r != ser.w; i++){
++    if(put(arg, i, ser.buf[ser.r % BUFSIZE]) < 0)
++      break;
++    ser.r++;
++  }
++  fill();
++  release(&ser.lock);
++  return i;
++}
++
++static int
++serialput(int c)
++{
++  acquire(&ser.lock);
++  while(ser.on && !dead() && (in(LSR) & 0x20 && in(MSR) & 0x10) == 0)
++    waittick();
++  if(!ser.on || dead()){
++    release(&ser.lock);
++    return -1;
++  }
++  out(DATA, c);
++  release(&ser.lock);
++  return 0;
++}
++
++#ifdef __riscv
++struct dst { int user; uint64 a; };
++
++static int
++putbyte(void *arg, int i, int c)
++{
++  struct dst *d = arg;
++  char b = c;
++
++  return either_copyout(d->user, d->a + i, &b, 1);
++}
++
++static int
++serialread(int user, uint64 a, int n)
++{
++  struct dst d = { user, a };
++
++  return serialget(n, putbyte, &d);
++}
++
++static int
++serialwrite(int user, uint64 a, int n)
++{
++  uchar c;
++  int i;
++
++  for(i = 0; i < n; i++)
++    if(either_copyin(&c, user, a + i, 1) < 0 || serialput(c) < 0)
++      return i ? i : -1;
++  return i;
++}
++#else
++static int
++putbyte(void *arg, int i, int c)
++{
++  ((char*)arg)[i] = c;
++  return 0;
++}
++
++static int
++serialread(struct inode *ip, char *a, int n)
++{
++  int r;
++
++  iunlock(ip);
++  r = serialget(n, putbyte, a);
++  ilock(ip);
++  return r;
++}
++
++static int
++serialwrite(struct inode *ip, char *a, int n)
++{
++  int i;
++
++  iunlock(ip);
++  for(i = 0; i < n; i++)
++    if(serialput(a[i] & 0xff) < 0){
++      if(i == 0)
++        i = -1;
++      break;
++    }
++  ilock(ip);
++  return i;
++}
++#endif
++
++void
++serialinit(void)
++{
++  initlock(&ser.lock, "serial");
++  devsw[SERIAL].read = serialread;
++  devsw[SERIAL].write = serialwrite;
++  if(!there())
++    return;
++  out(IER, 0);
++  out(LCR, 0x80);              // 115200 bits/s on a PC; QEMU takes any speed
++  out(DATA, 1);
++  out(IER, 0);
++  out(LCR, 3);                 // 8 data bits, 1 stop bit, no parity
++  out(FCR, 0xc7);              // FIFOs on and empty, interrupt at 14 bytes or a pause
++  ser.on = 1;
++  out(MCR, 11);
++  out(IER, 1);
++#ifndef __riscv
++  picenable(IRQ_COM2);
++  ioapicenable(IRQ_COM2, 0);
++#endif
++}
+diff --git a/kernel/start.c b/kernel/start.c
+index 9ee35f1..9ac05d0 100644
+--- a/kernel/start.c
++++ b/kernel/start.c
+@@ -8,11 +8,32 @@ void main();
+ void timerinit();
+ 
+ // entry.S needs one stack per CPU.
+-__attribute__ ((aligned (16))) char stack0[4096 * NCPU];
++__attribute__ ((aligned (16))) char stack0[4096 * 4 * NCPU];
++
++int uart1;   // there is a second serial port
++
++// QEMU's device tree names it. Without it, a look at UART1 is a fault.
++static void
++finduart1(uchar *fdt)
++{
++  char *name = "serial@1000a000";
++  uint i, j, n = fdt[4] << 24 | fdt[5] << 16 | fdt[6] << 8 | fdt[7];
++
++  if(fdt[0] != 0xd0 || fdt[1] != 0x0d || fdt[2] != 0xfe || fdt[3] != 0xed)
++    return;
++  for(i = 0; i + 16 < n && i < 1 << 20; i++){
++    for(j = 0; name[j] && fdt[i+j] == name[j]; j++)
++      ;
++    if(!name[j]){
++      uart1 = 1;
++      return;
++    }
++  }
++}
+ 
+ // entry.S jumps here in machine mode on stack0.
+ void
+-start()
++start(uchar *fdt)
+ {
+   // set M Previous Privilege mode to Supervisor, for mret.
+   unsigned long x = r_mstatus();
+@@ -43,6 +64,8 @@ start()
+   // keep each CPU's hartid in its tp register, for cpuid().
+   int id = r_mhartid();
+   w_tp(id);
++  if(id == 0)
++    finduart1(fdt);
+ 
+   // switch to supervisor mode and jump to main().
+   asm volatile("mret");
+@@ -60,6 +83,9 @@ timerinit()
+   
+   // allow supervisor to use stimecmp and time.
+   w_mcounteren(r_mcounteren() | 2);
++
++  // allow user programs to read the time.
++  asm volatile("csrw scounteren, %0" : : "r" (2L));
+   
+   // ask for the very first timer interrupt.
+   w_stimecmp(r_time() + 1000000);
+diff --git a/kernel/syscall.c b/kernel/syscall.c
+index 074790b..6c4ea19 100644
+--- a/kernel/syscall.c
++++ b/kernel/syscall.c
+@@ -111,6 +111,8 @@ extern uint64 sys_accept(void);
+ extern uint64 sys_recv(void);
+ extern uint64 sys_send(void);
+ extern uint64 sys_ioctl(void);
++extern uint64 sys_gfx(void);
++extern uint64 sys_waitio(void);
+ 
+ // An array mapping syscall numbers from syscall.h
+ // to the function that handles the system call.
+@@ -146,6 +148,8 @@ static uint64 (*syscalls[])(void) = {
+ [SYS_recv]    sys_recv,
+ [SYS_send]    sys_send,
+ [SYS_ioctl]   sys_ioctl,
++[SYS_gfx]     sys_gfx,
++[SYS_waitio]  sys_waitio,
+ };
+ 
+ void
+diff --git a/kernel/syscall.h b/kernel/syscall.h
+index 5e02257..dc027f7 100644
+--- a/kernel/syscall.h
++++ b/kernel/syscall.h
+@@ -30,3 +30,5 @@
+ #define SYS_recv   29
+ #define SYS_send   30
+ #define SYS_ioctl  31
++#define SYS_gfx    32
++#define SYS_waitio 33
+diff --git a/kernel/syssocket.c b/kernel/syssocket.c
+index 046d437..045cb31 100644
+--- a/kernel/syssocket.c
++++ b/kernel/syssocket.c
+@@ -232,7 +232,7 @@ sys_recv(void)
+     return -1;
+   }
+   ret = socket_read(f->socket, buf, buflen);
+-  if (copyout(p->pagetable, buf_p, buf, buflen) < 0) {
++  if (ret > 0 && copyout(p->pagetable, buf_p, buf, ret) < 0) {
+     return -1;
+   }
+   return ret;
+@@ -292,3 +292,22 @@ sys_ioctl(void)
+   }
+   return ret;
+ }
++
++// waitio(fd, ticks): wait for the socket fd (or -1: none), the keyboard or
++// the mouse (gfx.c), at most ticks.
++uint64
++sys_waitio(void)
++{
++  struct file *f;
++  int fd, n;
++
++  argint(0, &fd);
++  argint(1, &n);
++  if (fd < 0) {
++    return pollwait(0, n);
++  }
++  if (argfd(0, 0, &f) < 0 || f->type != FD_SOCKET) {
++    return -1;
++  }
++  return pollwait(f->socket, n);
++}
+diff --git a/kernel/time.c b/kernel/time.c
+index d9dd468..f59e047 100644
+--- a/kernel/time.c
++++ b/kernel/time.c
+@@ -3,7 +3,7 @@
+ #include "defs.h"
+ #include "time.h"
+ 
+-#define TZ_OFFSET 9 //JST
++#define TZ_OFFSET 0 // UTC
+ 
+ time_t
+ time(time_t *t)
+diff --git a/kernel/trap.c b/kernel/trap.c
+index 3b1b77c..8e84ad6 100644
+--- a/kernel/trap.c
++++ b/kernel/trap.c
+@@ -108,7 +108,7 @@ usertrapret(void)
+   // set up trapframe values that uservec will need when
+   // the process next traps into the kernel.
+   p->trapframe->kernel_satp = r_satp();         // kernel page table
+-  p->trapframe->kernel_sp = p->kstack + PGSIZE; // process's kernel stack
++  p->trapframe->kernel_sp = p->kstack + KSTACKSIZE; // process's kernel stack
+   p->trapframe->kernel_trap = (uint64)usertrap;
+   p->trapframe->kernel_hartid = r_tp();         // hartid for cpuid()
+ 
+@@ -174,6 +174,8 @@ clockintr()
+     wakeup(&ticks);
+     release(&tickslock);
+     net_timer_handler();
++    pollwake();
++    serialtick();
+   }
+ 
+   // ask for the next timer interrupt. this also clears
+@@ -218,10 +220,14 @@ devintr()
+ 
+     if(irq == UART0_IRQ){
+       uartintr();
++    } else if(irq == UART1_IRQ){
++      serialintr();
+     } else if(irq == VIRTIO0_IRQ){
+       virtio_disk_intr();
+     } else if(irq == VIRTIO1_IRQ){
+       virtio_net_intr();
++    } else if(irq == VIRTIO2_IRQ || irq == VIRTIO3_IRQ){
++      inputintr(irq - VIRTIO2_IRQ);
+     } else if(irq){
+       printf("unexpected interrupt irq=%d\n", irq);
+     }
+diff --git a/kernel/vm.c b/kernel/vm.c
+index 107e148..f016801 100644
+--- a/kernel/vm.c
++++ b/kernel/vm.c
+@@ -29,6 +29,7 @@ kvmmake(void)
+ 
+   // uart registers
+   kvmmap(kpgtbl, UART0, UART0, PGSIZE, PTE_R | PTE_W);
++  kvmmap(kpgtbl, UART1, UART1, PGSIZE, PTE_R | PTE_W);
+ 
+   // virtio mmio disk interface
+   kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+@@ -36,6 +37,13 @@ kvmmake(void)
+   // virtio mmio network interface
+   kvmmap(kpgtbl, VIRTIO1, VIRTIO1, PGSIZE, PTE_R | PTE_W);
+ 
++  // virtio mmio keyboard and tablet interfaces
++  kvmmap(kpgtbl, VIRTIO2, VIRTIO2, PGSIZE, PTE_R | PTE_W);
++  kvmmap(kpgtbl, VIRTIO3, VIRTIO3, PGSIZE, PTE_R | PTE_W);
++
++  // the screen
++  kvmmap(kpgtbl, FBMEM, FBMEM, FBSIZE, PTE_R | PTE_W);
++
+   // PLIC
+   kvmmap(kpgtbl, PLIC, PLIC, 0x4000000, PTE_R | PTE_W);
+ 
+diff --git a/kernel/vt.h b/kernel/vt.h
+new file mode 100644
+index 0000000..987b707
+--- /dev/null
++++ b/kernel/vt.h
+@@ -0,0 +1,215 @@
++//
++// The screen of the console as a small VT100, so that telnet and ssh through the
++// serial gateway (user/term.c) look right. The file that includes it has VTROWS,
++// VTCOLS, vtpeek() and vtpoke(). A cell is a 7-bit character, + 0x80: reverse.
++// As always in xv6, '\n' also goes to the start of the line: ESC D does not.
++//
++static struct {
++  int row, col;                // col can be VTCOLS: the next character wraps
++  int top, bot;                // what scrolls
++  int rev;
++  int app;                     // the arrow keys send ESC O, not ESC [
++  int priv;                    // ESC [ ? ...
++  int srow, scol;
++  int state, n, p[8];
++} vt = { .bot = VTROWS-1 };
++
++// Move the lines top to bot by n: up, or down if n < 0.
++static void
++vtscroll(int top, int bot, int n)
++{
++  int i, r, c, rows = bot - top + 1;
++
++#ifdef VTSCROLL
++  if(n == 1 && VTSCROLL(top, bot))
++    return;
++#endif
++  for(i = 0; i < rows; i++){
++    r = n > 0 ? top + i : bot - i;
++    for(c = 0; c < VTCOLS; c++)
++      vtpoke(r, c, r + n >= top && r + n <= bot ? vtpeek(r + n, c) : ' ');
++  }
++}
++
++static void
++vtdown(void)
++{
++  if(vt.row == vt.bot)
++    vtscroll(vt.top, vt.bot, 1);
++  else if(vt.row < VTROWS-1)
++    vt.row++;
++}
++
++static void
++vtclear(int r, int c, int r1, int c1)   // to r1, c1, without it
++{
++  for(; r < r1 || (r == r1 && c < c1); c++){
++    if(c >= VTCOLS){
++      c = -1;
++      r++;
++      continue;
++    }
++    vtpoke(r, c, ' ');
++  }
++}
++
++static int
++vtlimit(int v, int max)
++{
++  return v < 0 ? 0 : v > max ? max : v;
++}
++
++static void
++vtcsi(int c)
++{
++  int i, a = vt.p[0], n = a ? a : 1, row = vt.row, col = vtlimit(vt.col, VTCOLS-1);
++
++  switch(c){
++  case 'A': row = vtlimit(row - n, VTROWS-1); break;
++  case 'B': row = vtlimit(row + n, VTROWS-1); break;
++  case 'C': col = vtlimit(col + n, VTCOLS-1); break;
++  case 'D': col = vtlimit(col - n, VTCOLS-1); break;
++  case 'G': col = vtlimit(n - 1, VTCOLS-1); break;
++  case 'd': row = vtlimit(n - 1, VTROWS-1); break;
++  case 'H':
++  case 'f':
++    row = vtlimit(n - 1, VTROWS-1);
++    col = vtlimit(vt.p[1] - 1, VTCOLS-1);
++    break;
++  case 'J':
++    vtclear(a ? 0 : row, a ? 0 : col, a == 1 ? row : VTROWS-1, a == 1 ? col + 1 : VTCOLS);
++    break;
++  case 'K':
++    vtclear(row, a ? 0 : col, row, a == 1 ? col + 1 : VTCOLS);
++    break;
++  case 'X':
++    vtclear(row, col, row, vtlimit(col + n, VTCOLS));
++    break;
++  case 'L':
++  case 'M':
++    if(row >= vt.top && row <= vt.bot){
++      n = vtlimit(n, VTROWS);
++      vtscroll(row, vt.bot, c == 'M' ? n : -n);
++    }
++    break;
++  case 'P':
++    for(i = col; i < VTCOLS; i++)
++      vtpoke(row, i, n < VTCOLS - i ? vtpeek(row, i + n) : ' ');
++    break;
++  case '@':
++    for(i = VTCOLS-1; i >= col; i--)
++      vtpoke(row, i, n <= i - col ? vtpeek(row, i - n) : ' ');
++    break;
++  case 'm':
++    for(i = 0; i <= vt.n && i < 8; i++)
++      if(vt.p[i] == 0 || vt.p[i] == 27)
++        vt.rev = 0;
++      else if(vt.p[i] == 7)
++        vt.rev = 0x80;
++    return;
++  case 'r':
++    vt.top = vtlimit(n - 1, VTROWS-1);
++    vt.bot = vt.p[1] ? vtlimit(vt.p[1] - 1, VTROWS-1) : VTROWS-1;
++    if(vt.top >= vt.bot){
++      vt.top = 0;
++      vt.bot = VTROWS-1;
++    }
++    row = col = 0;
++    break;
++  default:
++    return;
++  }
++  vt.row = row;
++  vt.col = col;
++}
++
++static void
++vtescape(int c)
++{
++  int i;
++
++  if(vt.state == 1){           // after ESC
++    vt.state = 0;
++    switch(c){
++    case '[':
++      vt.state = 2;
++      vt.priv = vt.n = 0;
++      for(i = 0; i < 8; i++)
++        vt.p[i] = 0;
++      break;
++    case ']': vt.state = 4; break;
++    case '(':
++    case ')':
++    case '#': vt.state = 3; break;
++    case 'D': vtdown(); break;
++    case 'E': vt.col = 0; vtdown(); break;
++    case 'M':
++      if(vt.row == vt.top)
++        vtscroll(vt.top, vt.bot, -1);
++      else if(vt.row > 0)
++        vt.row--;
++      break;
++    case '7': vt.srow = vt.row; vt.scol = vt.col; break;
++    case '8': vt.row = vt.srow; vt.col = vt.scol; break;
++    }
++  } else if(vt.state == 2){    // ESC [ numbers letter
++    if(c >= '0' && c <= '9'){
++      if(vt.n < 8 && vt.p[vt.n] < 1000)
++        vt.p[vt.n] = vt.p[vt.n]*10 + c - '0';
++    } else if(c == ';'){
++      vt.n++;
++    } else if(c >= '<' && c <= '?'){
++      vt.priv = 1;
++    } else if(c >= '@'){
++      vt.state = 0;
++      if(!vt.priv)
++        vtcsi(c);
++      else if(vt.p[0] == 1 && (c == 'h' || c == 'l'))
++        vt.app = c == 'h';
++    }
++  } else if(vt.state == 3){    // one more character
++    vt.state = 0;
++  } else if(vt.state == 4){    // a window title, up to BEL or ESC \ .
++    if(c == 7)
++      vt.state = 0;
++  }
++}
++
++static void
++vtputc(int c)
++{
++  if(c == 0x1b)
++    vt.state = 1;
++  else if(vt.state)
++    vtescape(c);
++  else if(c == '\n'){
++    vt.col = 0;
++    vtdown();
++  } else if(c == '\r')
++    vt.col = 0;
++  else if(c == '\b'){
++    if(vt.col > 0)
++      vt.col = vtlimit(vt.col, VTCOLS-1) - 1;
++  } else if(c == '\t')
++    vt.col = vtlimit((vt.col + 8) & ~7, VTCOLS-1);
++  else if(c >= ' ' && c != 0x7f && (c < 0x80 || c >= 0xc0)){
++    if(vt.col == VTCOLS){
++      vt.col = 0;
++      vtdown();
++    }
++    vtpoke(vt.row, vt.col++, (c < 0x80 ? c : '?') | vt.rev);   // UTF-8: one ?
++  }
++}
++
++// The console's own backspace: back over the last character, and it goes.
++static void
++vterase(void)
++{
++  if(vt.col > 0)
++    vt.col--;
++  else if(vt.row > 0){
++    vt.row--;
++    vt.col = VTCOLS-1;
++  }
++  vtpoke(vt.row, vt.col, ' ');
++}
+diff --git a/user/gateway.h b/user/gateway.h
+new file mode 100644
+index 0000000..6fe42ce
+--- /dev/null
++++ b/user/gateway.h
+@@ -0,0 +1,35 @@
++//
++// What term, get and put share. They talk to LEMU's serial gateway on the second
++// serial port:  qemu-system-... -chardev bbs,id=gw,dir=FOLDER -serial chardev:gw
++//
++#ifdef __riscv
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "kernel/fcntl.h"
++#include "kernel/fs.h"
++#include "user/user.h"
++#define say(...) printf(__VA_ARGS__)
++#define quit(n) exit(n)
++#define waitchild() wait(0)
++#else
++#include "types.h"
++#include "stat.h"
++#include "fcntl.h"
++#include "fs.h"
++#include "user.h"
++#define say(...) printf(1, __VA_ARGS__)
++#define quit(n) exit()
++#define waitchild() wait()
++#endif
++
++static int port;
++
++static void
++openport(void)
++{
++  port = open("serial", O_RDWR);
++  if(port < 0 || read(port, "", 0) < 0){
++    say("no second serial port (qemu: -chardev bbs,id=gw,dir=FOLDER -serial chardev:gw)\n");
++    quit(1);
++  }
++}
+diff --git a/user/get.c b/user/get.c
+new file mode 100644
+index 0000000..0ab9f34
+--- /dev/null
++++ b/user/get.c
+@@ -0,0 +1,116 @@
++// get FILE...: copy files from the folder of LEMU's serial gateway.
++#include "ymodem.h"
++
++// One block into blk: its number, EOT, CAN, TIMEOUT or BAD. *len is its size.
++#define ENDED  256
++#define CANCEL 257
++
++static int
++block(int *len, int seconds)
++{
++  int c, i, num;
++
++  do {
++    if((c = next(seconds)) < 0)
++      return TIMEOUT;
++    if(c == EOT)
++      return ENDED;
++    if(c == CAN)
++      return next(2) == CAN ? CANCEL : BAD;
++  } while(c != SOH && c != STX);
++  *len = c == STX ? 1024 : 128;
++  num = next(2);
++  if(num < 0 || next(2) != 255 - num)
++    return BAD;
++  for(i = 0; i < *len + 2; i++){
++    if((c = next(2)) < 0)
++      return BAD;
++    blk[i] = c;
++  }
++  return crc16(blk, *len + 2) == 0 ? num : BAD;
++}
++
++// Ask with c until block want is in blk.
++static int
++wantblock(int want, int c, int *len, char *name)
++{
++  int r, tries;
++
++  for(tries = 0; tries < 10; tries++){
++    txc(c);
++    r = block(len, 5);
++    while(r == ((want - 1) & 255) && r != want){   // again: our ACK got lost
++      txc(ACK);
++      r = block(len, 5);
++    }
++    if(r == want || r == ENDED)
++      return r;
++    if(r == CANCEL)
++      stop("cancelled", name);
++    while(next(1) >= 0)
++      ;
++    if(c == ACK)
++      c = NAK;
++  }
++  stop("too many errors", name);
++  return 0;
++}
++
++static void
++get(char *name)
++{
++  int fd, r, len, n, size, want, total = 0;
++  char *info, *file = base(name);
++
++  if(strlen(file) > DIRSIZ){
++    say("%s: the name is too long for xv6 (%d)\n", file, DIRSIZ);
++    return;
++  }
++  command("sb ", name);
++  wantblock(0, 'C', &len, file);
++  for(info = (char*)blk; *info; info++)
++    ;
++  size = atoi(info + 1);
++  if(size > MAXFILE*BSIZE)
++    stop("too large for a file of xv6", file);
++  unlink(file);
++  if((fd = open(file, O_CREATE|O_WRONLY)) < 0)
++    stop("cannot create", file);
++  txc(ACK);
++  r = wantblock(want = 1, 'C', &len, file);
++  while(r != ENDED){
++    n = size - total < len ? size - total : len;
++    if(n > 0 && write(fd, blk, n) != n){
++      close(fd);
++      unlink(file);
++      stop("write error", file);
++    }
++    total += n;
++    want = (want + 1) & 255;
++    r = wantblock(want, ACK, &len, file);
++  }
++  close(fd);
++  txc(ACK);
++  wantblock(0, 'C', &len, file);             // no name: the end
++  txc(ACK);
++  expect("lemu> ", 0, 0);
++  if(total == size)
++    say("%s: %d bytes\n", file, total);
++  else
++    say("%s: only %d of %d bytes\n", file, total, size);
++}
++
++int
++main(int argc, char *argv[])
++{
++  int i;
++
++  if(argc < 2){
++    say("usage: get FILE...  (term, then dir, lists the files)\n");
++    quit(1);
++  }
++  openport();
++  for(i = 1; i < argc; i++)
++    get(argv[i]);
++  quit(0);
++}
+diff --git a/user/ifconfig.c b/user/ifconfig.c
+index 82a2254..27c5fb9 100644
+--- a/user/ifconfig.c
++++ b/user/ifconfig.c
+@@ -180,12 +180,29 @@ ifset(const char *name, uint32_t addr, uint32_t netmask)
+     close(fd);
+ }
+ 
++static void
++ifgateway(const char *name, uint32_t addr)
++{
++    int fd;
++    struct ifreq ifr;
++
++    fd = socket(AF_INET, SOCK_DGRAM, 0);
++    if (fd == -1)
++        return;
++    strcpy(ifr.ifr_name, name);
++    ifr.ifr_addr.sa_family = AF_INET;
++    ((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr.s_addr = addr;
++    if (ioctl(fd, SIOCSIFGATEWAY, &ifr) == -1)
++        printf("ifconfig: ioctl(SIOCSIFGATEWAY) failure, interface=%s\n", name);
++    close(fd);
++}
++
+ static void
+ usage(void)
+ {
+     printf("usage: ifconfig interface [command|address]\n");
+     printf("           - command: up | down\n");
+-    printf("           - address: ADDRESS/PREFIX | ADDRESS netmask NETMASK\n");
++    printf("           - address: ADDRESS/PREFIX | ADDRESS netmask NETMASK [gateway ADDRESS]\n");
+     printf("       ifconfig [-a]\n");
+     exit(-1);
+ }
+@@ -230,7 +247,7 @@ main(int argc, char *argv[])
+         ifset(argv[1], addr, netmask);
+         exit(0);
+     }
+-    if (argc == 5) {
++    if (argc == 5 || (argc == 7 && strcmp(argv[5], "gateway") == 0)) {
+         if (inet_pton(AF_INET, argv[2], (struct in_addr *)&addr) == -1)
+             usage();
+         if (strcmp(argv[3], "netmask") != 0)
+@@ -238,6 +255,11 @@ main(int argc, char *argv[])
+         if (inet_pton(AF_INET, argv[4], (struct in_addr *)&netmask) == -1)
+             usage();
+         ifset(argv[1], addr, netmask);
++        if (argc == 7) {
++            if (inet_pton(AF_INET, argv[6], (struct in_addr *)&addr) == -1)
++                usage();
++            ifgateway(argv[1], addr);
++        }
+         exit(0);
+     }
+     usage();
+diff --git a/user/init.c b/user/init.c
+index e0a5689..4dd4564 100644
+--- a/user/init.c
++++ b/user/init.c
+@@ -11,6 +11,10 @@
+ 
+ char *argv[] = { "sh", 0 };
+ 
++// QEMU's user network: the computer that runs QEMU is 10.0.2.2
++char *ifargv[] = { "ifconfig", "net0", "10.0.2.15", "netmask", "255.255.255.0",
++                   "gateway", "10.0.2.2", 0 };
++
+ int
+ main(void)
+ {
+@@ -22,6 +26,16 @@ main(void)
+   }
+   dup(0);  // stdout
+   dup(0);  // stderr
++  mknod("serial", SERIAL, 0);  // the second serial port
++  mknod("keys", KEYS, 0);
++
++  pid = fork();
++  if(pid == 0){
++    exec("ifconfig", ifargv);
++    exit(1);
++  }
++  if(pid > 0)
++    wait((int *) 0);
+ 
+   for(;;){
+     printf("init: starting sh\n");
+diff --git a/user/put.c b/user/put.c
+new file mode 100644
+index 0000000..f807fbb
+--- /dev/null
++++ b/user/put.c
+@@ -0,0 +1,106 @@
++// put FILE...: copy files to the folder of LEMU's serial gateway.
++#include "ymodem.h"
++
++static uchar out[3];
++
++static void
++waitfor(int want, char *name)
++{
++  int c;
++
++  while((c = next(15)) != want)
++    if(c < 0 || (c == CAN && next(2) == CAN))
++      stop(c < 0 ? "no answer" : "cancelled", name);
++}
++
++// Send blk as block num and wait for its ACK.
++static void
++sendblock(int num, int len, char *name)
++{
++  int c, crc, tries;
++
++  out[0] = len == 1024 ? STX : SOH;
++  out[1] = num;
++  out[2] = 255 - num;
++  crc = crc16(blk, len);
++  blk[len] = crc >> 8;
++  blk[len+1] = crc;
++  for(tries = 0; tries < 10; tries++){
++    tx((char*)out, 3);
++    tx((char*)blk, len + 2);
++    while((c = next(10)) >= 0 && c != NAK){
++      if(c == ACK)
++        return;
++      if(c == CAN && next(2) == CAN)
++        stop("cancelled", name);
++    }
++  }
++  stop("too many errors", name);
++}
++
++static void
++decimal(char *p, int v)
++{
++  char d[12];
++  int n = 0;
++
++  do
++    d[n++] = '0' + v % 10;
++  while((v /= 10) > 0);
++  while(n > 0)
++    *p++ = d[--n];
++  *p = 0;
++}
++
++static void
++put(char *name)
++{
++  struct stat st;
++  int fd, n, len, num = 1, total = 0;
++  char *file = base(name);
++
++  if((fd = open(name, O_RDONLY)) < 0 || fstat(fd, &st) < 0 || st.type != T_FILE){
++    say("put: cannot open %s\n", name);
++    if(fd >= 0)
++      close(fd);
++    return;
++  }
++  command("rb", "");
++  waitfor('C', file);
++  memset(blk, 0, 128);
++  strcpy((char*)blk, file);
++  decimal((char*)blk + strlen(file) + 1, st.size);
++  sendblock(0, 128, file);
++  waitfor('C', file);
++  while((n = read(fd, blk, 1024)) > 0){
++    len = n > 128 ? 1024 : 128;
++    memset(blk + n, 0x1a, len - n);
++    sendblock(num, len, file);
++    num = (num + 1) & 255;
++    total += n;
++  }
++  close(fd);
++  txc(EOT);
++  waitfor(ACK, file);
++  waitfor('C', file);
++  memset(blk, 0, 128);
++  sendblock(0, 128, file);                   // no name: the end
++  expect("lemu> ", 0, 1);
++  if(total != st.size)
++    say("%s: read error after %d bytes\n", file, total);
++}
++
++int
++main(int argc, char *argv[])
++{
++  int i;
++
++  if(argc < 2){
++    say("usage: put FILE...\n");
++    quit(1);
++  }
++  openport();
++  for(i = 1; i < argc; i++)
++    put(argv[i]);
++  quit(0);
++}
+diff --git a/user/term.c b/user/term.c
+new file mode 100644
+index 0000000..15df4dc
+--- /dev/null
++++ b/user/term.c
+@@ -0,0 +1,60 @@
++// term: a terminal on the second serial port, for the lemu> prompt of LEMU's serial
++// gateway: help, dir, telnet HOST, ssh USER@HOST. Ctrl-\ ends it.
++#include "gateway.h"
++
++#define CTRL_BACKSLASH 0x1c
++
++static char in[512], out[1024];
++
++// From the port to the console. A lone '\n' goes down only: in xv6 that is ESC D.
++static void
++show(void)
++{
++  int i, n, m, last = 0;
++
++  while((n = read(port, in, sizeof(in)/2)) >= 0){
++    for(i = m = 0; i < n; last = in[i++]){
++      if(in[i] == '\n' && last != '\r'){
++        out[m++] = '\033';
++        out[m++] = 'D';
++      } else
++        out[m++] = in[i];
++    }
++    if(m && write(1, out, m) != m)
++      break;
++  }
++}
++
++int
++main(void)
++{
++  char buf[64];
++  int i, n, pid, keys;
++
++  openport();
++  if((keys = open("keys", O_RDONLY)) < 0){
++    say("term: no keys\n");
++    quit(1);
++  }
++  // 24 lines, as the gateway tells telnet and ssh hosts
++  say("\033[H\033[2J\033[1;24rterm: the second serial port. Ctrl-\\ ends it.\n");
++  pid = fork();
++  if(pid == 0){
++    show();
++    quit(0);
++  }
++  if(pid > 0){
++    write(port, "\r", 1);
++    while((n = read(keys, buf, sizeof(buf))) > 0){
++      for(i = 0; i < n && buf[i] != CTRL_BACKSLASH; i++)
++        if(buf[i] == '\n')
++          buf[i] = '\r';
++      if(write(port, buf, i) != i || i < n)
++        break;
++    }
++    kill(pid);
++    waitchild();
++  }
++  say("\033[0m\033[?1l\033[r\033[24;1H\n");
++  quit(0);
++}
+diff --git a/user/user.h b/user/user.h
+index 56a192a..6ec5efb 100644
+--- a/user/user.h
++++ b/user/user.h
+@@ -34,6 +34,8 @@ int accept(int, struct sockaddr*, int*);
+ int recv(int, char*, int);
+ int send(int, char*, int);
+ int ioctl(int, int, void*);
++int gfx(int, void*, int);
++int waitio(int, int);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/user/usys.pl b/user/usys.pl
+index ecd14f5..6edd7a1 100755
+--- a/user/usys.pl
++++ b/user/usys.pl
+@@ -46,3 +46,5 @@ entry("accept");
+ entry("recv");
+ entry("send");
+ entry("ioctl");
++entry("gfx");
++entry("waitio");
+diff --git a/user/ymodem.h b/user/ymodem.h
+new file mode 100644
+index 0000000..33a8a2f
+--- /dev/null
++++ b/user/ymodem.h
+@@ -0,0 +1,138 @@
++// get and put: files from and to the gateway's folder, with YMODEM.
++#include "gateway.h"
++
++#define SOH 1
++#define STX 2
++#define EOT 4
++#define ACK 6
++#define NAK 0x15
++#define CAN 0x18
++
++#define TIMEOUT -1
++#define BAD     -2
++
++static uchar blk[1024 + 2];
++static uchar ibuf[512];
++static int ihave, inext;
++
++static void
++tx(char *s, int n)
++{
++  if(write(port, s, n) != n){
++    say("the serial port is gone\n");
++    quit(1);
++  }
++}
++
++static void
++txc(int c)
++{
++  char b = c;
++
++  tx(&b, 1);
++}
++
++// The next byte, or TIMEOUT after that many seconds without one.
++static int
++next(int seconds)
++{
++  while(inext == ihave){
++    if(seconds-- <= 0)
++      return TIMEOUT;
++    inext = 0;
++    if((ihave = read(port, ibuf, sizeof(ibuf))) < 0){
++      say("the serial port is gone\n");
++      quit(1);
++    }
++  }
++  return ibuf[inext++];
++}
++
++// Read up to one of two texts: 0 or 1, or TIMEOUT. What came before the
++// prompt (a message of the gateway) is shown if show is set.
++static int
++expect(char *a, char *b, int show)
++{
++  static char line[128];
++  int c, i, n = 0, la = strlen(a), lb = b ? strlen(b) : 0;
++
++  while((c = next(5)) >= 0){
++    if(c == '\r')
++      continue;
++    if(n == sizeof(line) - 1){
++      for(i = 1; i < n; i++)
++        line[i-1] = line[i];
++      n--;
++    }
++    line[n++] = c;
++    line[n] = 0;
++    if(n >= la && strcmp(line + n - la, a) == 0)
++      return 0;
++    if(b && n >= lb && strcmp(line + n - lb, b) == 0)
++      return 1;
++    if(c == '\n'){
++      if(show && n > 1)
++        say("%s", line);
++      n = 0;
++    }
++  }
++  return TIMEOUT;
++}
++
++static void
++prompt(void)
++{
++  while(read(port, ibuf, sizeof(ibuf)) > 0)   // old output
++    ;
++  tx("\r", 1);
++  if(expect("lemu> ", 0, 0) < 0){
++    say("no lemu> prompt. Start term, and end what runs there.\n");
++    quit(1);
++  }
++}
++
++// Type a command. The gateway starts, or says what is wrong.
++static void
++command(char *cmd, char *arg)
++{
++  prompt();
++  tx(cmd, strlen(cmd));
++  tx(arg, strlen(arg));
++  tx("\r", 1);
++  expect("\n", 0, 0);                         // the echo
++  if(expect("to stop.\n", "lemu> ", 1) != 0)
++    quit(1);
++}
++
++static int
++crc16(uchar *p, int n)
++{
++  int i, crc = 0;
++
++  while(n-- > 0){
++    crc ^= *p++ << 8;
++    for(i = 0; i < 8; i++)
++      crc = crc & 0x8000 ? crc << 1 ^ 0x1021 : crc << 1;
++  }
++  return crc & 0xffff;
++}
++
++static void
++stop(char *why, char *name)
++{
++  tx("\030\030\030\030\030", 5);
++  say("%s: %s\n", name, why);
++  expect("lemu> ", 0, 0);
++  quit(1);
++}
++
++static char*
++base(char *s)
++{
++  char *p = s;
++
++  for(; *s; s++)
++    if(*s == '/')
++      p = s + 1;
++  return p;
++}

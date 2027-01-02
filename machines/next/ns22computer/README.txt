@@ -8,8 +8,8 @@ Keys: the Command keys are the host's Windows keys (Command on a Mac); Alt (Opti
 Sound plays on the host's default sound output.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.
-Network is QEMU user mode NAT: NeXTSTEP gets 10.0.2.15 and the name next, and QEMU answers its bootparam, NetInfo and time requests, so it boots with no network wait and takes the date by NTP. -M next-computer,nfs-share=/some/folder shares a host folder, which NeXTSTEP mounts on /Net/nfs.
-Shut down: Log Out in the Workspace menu, then Power at the login window and Turn It Off; or as root, /usr/etc/halt -p. The machine turns itself off and QEMU exits.
+Network is QEMU user mode NAT: NeXTSTEP gets 10.0.2.15 and the name next, and QEMU answers its bootparam, NetInfo and time requests, so it boots with no network wait and takes the date by NTP. -M next-computer,nfs-share=/some/folder shares a host folder, which NeXTSTEP mounts on /Net/nfs. The disk is set up for the Internet: the router 10.0.2.2 in /etc/hostconfig, the name server 10.0.2.3 in /etc/resolv.conf.
+Shut down: press F10 (fn-F10 on most Mac keyboards), the NeXT's Power key, and click Power Off. Or as root, /usr/etc/halt -p. The machine turns itself off and QEMU exits.
 nvram.bin holds the NVRAM: the boot command, the Ethernet address, volume and brightness.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 

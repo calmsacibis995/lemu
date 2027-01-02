@@ -6475,17 +6475,44 @@ static void m68k_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
 /*
  * Before the first instruction of a loop that only counts a register down,
  *     1: subql #1,%dn; bgts 1b
- * let helper_delay_loop() set the pace.
+ *     1: subql #1,%dn; tstl %dn; bgts 1b
+ *     1: dbf %dn,1b
+ * let helper_delay_loop() set the pace: the cycles of a round from the cache
+ * of the 68030 or the 68040.
  */
 static void gen_delay_loop(DisasContext *dc, uint16_t insn)
 {
+    bool m68040 = m68k_feature(dc->env, M68K_FEATURE_M68040);
     TCGv reg = cpu_dregs[insn & 7];
+    TCGv_i32 pc = tcg_constant_i32(dc->base.pc_next);
+    uint16_t next;
 
-    if ((insn & 0xfff8) == 0x5380 &&
-        translator_is_same_page(&dc->base, dc->pc + 1) &&
-        translator_lduw_end(dc->env, &dc->base, dc->pc, MO_BE) == 0x6efc) {
-        gen_helper_delay_loop(reg, tcg_env, reg,
-                              tcg_constant_i32(dc->base.pc_next));
+    if (((insn & 0xfff8) != 0x5380 && (insn & 0xfff8) != 0x51c8) ||
+        !translator_is_same_page(&dc->base, dc->pc + 1)) {
+        return;
+    }
+    next = translator_lduw_end(dc->env, &dc->base, dc->pc, MO_BE);
+    if ((insn & 0xfff8) == 0x51c8) {
+        if (next == 0xfffe) {
+            /* it counts 16 bits, and the round that finds 0 is the last */
+            TCGv_i32 n = tcg_temp_new_i32();
+
+            tcg_gen_ext16u_i32(n, reg);
+            tcg_gen_addi_i32(n, n, 1);
+            gen_helper_delay_loop(n, tcg_env, n, pc,
+                                  tcg_constant_i32(m68040 ? 4 : 6));
+            tcg_gen_subi_i32(n, n, 1);
+            tcg_gen_deposit_i32(reg, reg, n, 0, 16);
+        }
+    } else if (next == 0x6efc) {
+        gen_helper_delay_loop(reg, tcg_env, reg, pc,
+                              tcg_constant_i32(m68040 ? 3 : 8));
+    } else if (next == (0x4a80 | (insn & 7)) &&
+               translator_is_same_page(&dc->base, dc->pc + 3) &&
+               translator_lduw_end(dc->env, &dc->base, dc->pc + 2,
+                                   MO_BE) == 0x6efa) {
+        gen_helper_delay_loop(reg, tcg_env, reg, pc,
+                              tcg_constant_i32(m68040 ? 4 : 10));
     }
 }
 #endif

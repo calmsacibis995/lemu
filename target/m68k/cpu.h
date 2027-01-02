@@ -78,6 +78,7 @@ const char *m68k_exception_name(int excp);
 #define M68K_ITTR1   3
 
 #define M68K_MAX_TTR 2
+#define M68030_ATC_ENTRIES 22
 #define TTR(type, index) ttr[((type & ACCESS_CODE) == ACCESS_CODE) * 2 + index]
 
 typedef CPU_LDoubleU FPReg;
@@ -280,6 +281,17 @@ struct ArchCPU {
     void *exc_hook_opaque;
 
     /*
+     * The 68030's address translation cache has 22 entries, QEMU's far more.
+     * A kernel may put another page at a user address and forget the PFLUSH:
+     * the real CPU has lost the old translation by then, QEMU has not. With
+     * atc_limit, set by the board, QEMU forgets like the CPU: the oldest
+     * translation goes when a new one comes.
+     */
+    bool atc_limit;
+    uint8_t atc_next;
+    uint32_t atc[M68030_ATC_ENTRIES];
+
+    /*
      * Run the kernel's delay loops as fast as a CPU with this clock, set by
      * the board (delay_loop.c); 0: as fast as they go
      */
@@ -310,6 +322,8 @@ void m68k_cpu_do_interrupt(CPUState *cpu);
 bool m68k_cpu_exec_interrupt(CPUState *cpu, int int_req);
 bool m68k_cpu_translate_for_debug(CPUState *cpu, vaddr addr,
                                   TranslateForDebugResult *result);
+bool m68k_cpu_translate_for_debug_user(CPUState *cpu, vaddr addr,
+                                       TranslateForDebugResult *result);
 bool m68k_cpu_translate_debug(CPUState *cpu, vaddr addr, bool super,
                               TranslateForDebugResult *result);
 bool m68k_cpu_translate_root(CPUState *cpu, vaddr addr, uint32_t root,

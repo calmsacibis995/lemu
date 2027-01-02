@@ -484,6 +484,9 @@ static void sdl_send_mouse_event(struct sdl2_console *scon, int dx, int dy,
     };
     static uint32_t prev_state;
 
+    scon->sent = true;
+    scon->sent_x = x;
+    scon->sent_y = y;
     if (prev_state != state) {
         qemu_input_update_buttons(scon->dcl.con, bmap, prev_state, state);
         prev_state = state;
@@ -1155,12 +1158,13 @@ static bool sdl2_window(DisplayChangeListener *dcl, bool raise,
     const char *driver = SDL_GetCurrentVideoDriver();
     Uint32 flags;
 
-    /* these two draw their windows nowhere */
-    if (!scon->real_window || !g_strcmp0(driver, "offscreen") ||
-        !g_strcmp0(driver, "dummy")) {
+    if (!scon->real_window) {
         return false;
     }
-    if (raise) {
+    /* these two draw their windows nowhere */
+    win->offscreen = !g_strcmp0(driver, "offscreen") ||
+                     !g_strcmp0(driver, "dummy");
+    if (raise && !win->offscreen) {
         scon->hidden = false;
         SDL_ShowWindow(scon->real_window);
         if (SDL_GetWindowFlags(scon->real_window) & SDL_WINDOW_MINIMIZED) {
@@ -1176,7 +1180,63 @@ static bool sdl2_window(DisplayChangeListener *dcl, bool raise,
     win->hidden = flags & SDL_WINDOW_HIDDEN;
     win->minimized = flags & SDL_WINDOW_MINIMIZED;
     win->focused = flags & SDL_WINDOW_INPUT_FOCUS;
+    win->resizable = flags & SDL_WINDOW_RESIZABLE;
+    win->full_screen = flags & SDL_WINDOW_FULLSCREEN;
     return true;
+}
+
+static bool sdl2_window_size(DisplayChangeListener *dcl, int w, int h)
+{
+    struct sdl2_console *scon = container_of(dcl, struct sdl2_console, dcl);
+    SDL_Event ev = { 0 };
+
+    if (!scon->real_window) {
+        return false;
+    }
+    SDL_SetWindowSize(scon->real_window, w, h);
+    /* SDL sends this one only when the user resizes the window */
+    SDL_GetWindowSize(scon->real_window, &w, &h);
+    ev.window.type = SDL_WINDOWEVENT;
+    ev.window.windowID = SDL_GetWindowID(scon->real_window);
+    ev.window.event = SDL_WINDOWEVENT_RESIZED;
+    ev.window.data1 = w;
+    ev.window.data2 = h;
+    SDL_PushEvent(&ev);
+    return true;
+}
+
+static bool sdl2_window_pointer(DisplayChangeListener *dcl, int x, int y,
+                                QemuWindowPointer what, int *gx, int *gy)
+{
+    struct sdl2_console *scon = container_of(dcl, struct sdl2_console, dcl);
+    SDL_Event ev = { 0 };
+
+    if (!scon->real_window) {
+        return false;
+    }
+    if (what == QEMU_WINDOW_POINTER_MOVE) {
+        ev.motion.type = SDL_MOUSEMOTION;
+        ev.motion.windowID = SDL_GetWindowID(scon->real_window);
+        ev.motion.x = x;
+        ev.motion.y = y;
+    } else {
+        bool down = what == QEMU_WINDOW_POINTER_PRESS;
+
+        ev.button.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+        ev.button.windowID = SDL_GetWindowID(scon->real_window);
+        ev.button.button = SDL_BUTTON_LEFT;
+        ev.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+        ev.button.clicks = 1;
+        ev.button.x = x;
+        ev.button.y = y;
+    }
+    /* through the queue: SDL scales the events of a renderer there */
+    scon->sent = false;
+    SDL_PushEvent(&ev);
+    sdl2_input_poll(NULL);
+    *gx = scon->sent_x;
+    *gy = scon->sent_y;
+    return scon->sent;
 }
 
 static const DisplayChangeListenerOps dcl_2d_ops = {
@@ -1188,6 +1248,8 @@ static const DisplayChangeListenerOps dcl_2d_ops = {
     .dpy_mouse_set        = sdl_mouse_warp,
     .dpy_cursor_define    = sdl_mouse_define,
     .dpy_window           = sdl2_window,
+    .dpy_window_size      = sdl2_window_size,
+    .dpy_window_pointer   = sdl2_window_pointer,
 };
 
 #ifdef CONFIG_OPENGL
@@ -1200,6 +1262,8 @@ static const DisplayChangeListenerOps dcl_gl_ops = {
     .dpy_mouse_set           = sdl_mouse_warp,
     .dpy_cursor_define       = sdl_mouse_define,
     .dpy_window              = sdl2_window,
+    .dpy_window_size         = sdl2_window_size,
+    .dpy_window_pointer      = sdl2_window_pointer,
 
     .dpy_gl_scanout_disable  = sdl2_gl_scanout_disable,
     .dpy_gl_scanout_texture  = sdl2_gl_scanout_texture,

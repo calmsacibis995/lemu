@@ -510,6 +510,7 @@ bool riscv_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         int interruptno = riscv_cpu_local_irq_pending(env);
         if (interruptno >= 0) {
             cs->exception_index = RISCV_EXCP_INT_FLAG | interruptno;
+            cs->interrupt_taken = interruptno;
             riscv_cpu_do_interrupt(cs);
             return true;
         }

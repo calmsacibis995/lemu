@@ -132,6 +132,24 @@ kits. `release/mkrelease.sh KIT VMDIR BINDIR OUT.tar.lz` packs one: VMDIR has
 the disk `KIT.img` and the ROMs, BINDIR is the output of
 `../release/buildall.sh`. The names are in `../release/README.md`.
 
+## GNU tools in the kits
+
+GCC 2.95.3 (C only), make 3.79.1 and bash 2.05b are in `/usr/local` of each
+kit, with GNU binutils 2.9.1 on 6.1.2. The patches, the build scripts and the
+original sources are in `newsos-gnu-src.tar.lz`, next to the kits.
+
+- **Blocks that are too old:** the kernels of 3.3 and 4.1C can start a program
+  with old data right after the link (`blkflush`). GCC's collect2 does an
+  `fsync` there; after Sony's `cc`, type `sync`.
+- **`sscanf` on 3.2, 3.3 and 4.1C** writes into the text that it reads. With
+  GCC a constant is read-only: use `-fwritable-strings`.
+- **5.0.2U:** Sony's `ld` breaks GCC's code in shared programs, so GCC makes
+  static ones. It also says "success" when functions are missing.
+- **6.1.2** has no `as`, `ld`, `crt1.o` or `stdio.h`. The headers come from
+  5.0.2U, in `gcc-lib/mips-sony-newsos6/2.95.3/sys-include`.
+- **A clock that stops:** NEWS-OS 5 starts its timer before its count of ticks
+  is ready. `nws3260` holds the first tick for it (`news_itimer()`).
+
 ## Installing NEWS-OS 3.2
 
 The tape is `newsos32.01` to `newsos32.22`, one file each, in 512-byte

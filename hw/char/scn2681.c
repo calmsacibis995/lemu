@@ -18,6 +18,7 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
+#include "chardev/char-serial.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
@@ -56,6 +57,7 @@ enum {
 #define ISR_INPUT       0x80
 
 #define MR1_BITS        0x03
+#define MR1_ODD         0x04
 #define MR1_NO_PARITY   0x10
 #define MR1_FFULL_INT   0x40
 
@@ -177,7 +179,8 @@ static uint16_t scn2681_ct_value(SCN2681State *s)
 
 /* -------- the lines -------- */
 
-static int64_t scn2681_char_ns(SCN2681Channel *c)
+/* In bits a second, for one half of CSR */
+static uint32_t scn2681_rate(SCN2681State *s, unsigned sel)
 {
     /* by the low digit of CSR, with ACR bit 7 clear and set */
     static const uint32_t baud[2][13] = {
@@ -186,9 +189,6 @@ static int64_t scn2681_char_ns(SCN2681Channel *c)
         { 75, 110, 134, 150, 300, 600, 1200, 2000, 2400, 4800, 1800, 9600,
           19200 },
     };
-    SCN2681State *s = c->chip;
-    int bits = 7 + (c->mr[0] & MR1_BITS) + !(c->mr[0] & MR1_NO_PARITY);
-    int sel = c->csr & 15;
     uint32_t rate;
 
     if (sel < 13) {
@@ -198,7 +198,28 @@ static int64_t scn2681_char_ns(SCN2681Channel *c)
         rate = NANOSECONDS_PER_SECOND /
                (scn2681_ct_tick(s) * 2 * MAX(s->ct_preset, 2) * 16);
     }
-    return bits * NANOSECONDS_PER_SECOND / MAX(rate, 50);
+    return MAX(rate, 50);
+}
+
+static int64_t scn2681_char_ns(SCN2681Channel *c)
+{
+    int bits = 7 + (c->mr[0] & MR1_BITS) + !(c->mr[0] & MR1_NO_PARITY);
+
+    return bits * NANOSECONDS_PER_SECOND / scn2681_rate(c->chip, c->csr & 15);
+}
+
+/* Tell the other end how the receiver is set up */
+static void scn2681_line_params(SCN2681Channel *c)
+{
+    QEMUSerialSetParams ssp = {
+        .speed = scn2681_rate(c->chip, c->csr >> 4),
+        .data_bits = 5 + (c->mr[0] & MR1_BITS),
+        .parity = c->mr[0] & MR1_NO_PARITY ? 'N' :
+                  c->mr[0] & MR1_ODD ? 'O' : 'E',
+        .stop_bits = (c->mr[1] & 15) > 7 ? 2 : 1,
+    };
+
+    qemu_chr_fe_ioctl(&c->chr, CHR_IOCTL_SERIAL_SET_PARAMS, &ssp);
 }
 
 static void scn2681_send(SCN2681Channel *c, uint8_t data)
@@ -430,10 +451,12 @@ static void scn2681_write(void *opaque, hwaddr addr, uint64_t val,
     case REG_MR + 8:
         c->mr[c->mr_ptr] = val;
         c->mr_ptr = 1;
+        scn2681_line_params(c);
         break;
     case REG_SR_CSR:
     case REG_SR_CSR + 8:
         c->csr = val;
+        scn2681_line_params(c);
         break;
     case REG_CR:
     case REG_CR + 8:
@@ -445,6 +468,9 @@ static void scn2681_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case REG_IPCR_ACR:
         s->acr = val;
+        for (int i = 0; i < SCN2681_CHANNELS; i++) {
+            scn2681_line_params(&s->ch[i]);
+        }
         break;
     case REG_ISR_IMR:
         s->imr = val;
@@ -581,6 +607,7 @@ static int scn2681_post_load(void *opaque, int version_id)
         if (s->ch[i].mr_ptr > 1 || s->ch[i].rx_count > SCN2681_FIFO) {
             return -EINVAL;
         }
+        scn2681_line_params(&s->ch[i]);
     }
     return 0;
 }
