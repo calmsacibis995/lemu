@@ -103,7 +103,7 @@ open a pull request.
 | PC/IX | IBM PC XT (8088) | [1.0](https://osarchive.dmtr.ru/os/interactiveunix/1.x/pcix10xt-lemu.tar.lz) |
 | QNX | IBM PC XT (8088) | [1.1 demo](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx11xt-lemu.tar.lz), [1.2](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx12xt-lemu.tar.lz) |
 | QNX | PC (486) | [2.15](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx215x86-lemu.tar.lz), [2.21](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx221x86-lemu.tar.lz) |
-| QNX | PC (Pentium III) | [4.25](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx425x86-lemu.tar.lz) |
+| QNX | PC (Pentium III) | [4.25](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx425x86-lemu.tar.lz), [6.0](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx60x86-lemu.tar.lz), [6.1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx61x86-lemu.tar.lz), [6.2.1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx621x86-lemu.tar.lz) |
 | RISC/os | MIPS RS2030 (R2000A) | [4.52](https://osarchive.dmtr.ru/os/risc_os/VM/riscos452rs2030-lemu.tar.lz) |
 | SCO XENIX 386 | PC AT (486) | [2.3.4](https://osarchive.dmtr.ru/os/xenix/sco/VMs/xenix234x86-lemu.tar.lz) |
 | SerenityOS | PC (x86-64) | [December 2026](https://osarchive.dmtr.ru/os/serenityos/serenityos-x86_64-lemu.tar.lz) |
