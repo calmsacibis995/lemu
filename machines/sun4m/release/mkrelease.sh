@@ -5,18 +5,20 @@
 # sunos414: SunOS 4.1.4 on the SPARCstation 5; VMDIR holds the disk sunos414.img (qcow2).
 # sol21 to sol26, sol7, sol8, sol9: Solaris on the SPARCstation 20; VMDIR holds the disk
 # solN.qcow2 and the boot ROM's settings nvram.bin.
+# smx: MINIX 2.0.0 and 1.7.4 for SPARC, which run in Solaris 2.5; VMDIR holds smx.qcow2 and
+# nvram.bin.
 # os42, ns33: OPENSTEP 4.2 and NeXTSTEP 3.3 on the SPARCstation 20; VMDIR holds the same two.
 # The pack converts the disk, which leaves its snapshots (savevm) out.
 # BINDIR is STAGE/sparc from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.gz or .tar.lz.
-# usage: mkrelease.sh sunos414|sol21|sol22|sol23|sol24|sol25|sol251|sol26|sol7|sol8|sol9|os42|ns33 VMDIR BINDIR OUT.tar.gz|OUT.tar.lz
+# usage: mkrelease.sh sunos414|sol21|sol22|sol23|sol24|sol25|sol251|sol26|sol7|sol8|sol9|smx|os42|ns33 VMDIR BINDIR OUT.tar.gz|OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 sunos414|sol21|sol22|sol23|sol24|sol25|sol251|sol26|sol7|sol8|sol9|os42|ns33 VMDIR BINDIR OUT.tar.gz|OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 sunos414|sol21|sol22|sol23|sol24|sol25|sol251|sol26|sol7|sol8|sol9|smx|os42|ns33 VMDIR BINDIR OUT.tar.gz|OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 os=$1 vm=$2 bin=$3 out=$4
 case $os in
 sunos414) img=$vm/sunos414.img ;;
-sol2[1-6]|sol251|sol7|sol8|sol9|os42|ns33) img=$vm/$os.qcow2 ;;
+sol2[1-6]|sol251|sol7|sol8|sol9|smx|os42|ns33) img=$vm/$os.qcow2 ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
 case $out in

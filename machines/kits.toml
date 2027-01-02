@@ -737,10 +737,23 @@ run = "acorn/minix15a420"
 url = "https://osarchive.dmtr.ru/os/minix/acorn/minix15a420-lemu.tar.lz"
 
 [[kit]]
+system = "Minix"
+version = "2.0.0 (SMX)"
+machine = "Sun SPARCstation 20"
+run = "sun4m/smx"
+url = "https://osarchive.dmtr.ru/os/minix/sun/minix200smx-ss20-lemu.tar.lz"
+
+[[kit]]
 system = "Minix-vmd"
 version = "1.7.0"
 machine = "PC (486)"
 url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minixvmd170x86-lemu.tar.lz"
+
+[[kit]]
+system = "Minix-vmd"
+version = "2.0.1"
+machine = "PC (486)"
+url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minixvmd201x86-lemu.tar.lz"
 
 [[kit]]
 system = "MorphOS"

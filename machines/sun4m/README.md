@@ -33,6 +33,10 @@ years. Their free software of 1996 was built for 2.4 and 2.5: small
 libraries (`compat24.so`, `compat23.so`, `compat21.so`) add what their libc
 lacks.
 
+[smx](smx/README.txt) is the kit `minix200smx-ss20-lemu`: MINIX 2.0.0 and 1.7.4
+for SPARC (smx), which run as processes of Solaris 2.5, in two OpenWindows
+terminals with an Ethernet between them.
+
 ## Options
 
 | Option | What it does |

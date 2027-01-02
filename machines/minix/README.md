@@ -1,6 +1,6 @@
 # MINIX on PCs
 
-Kits of the PC versions of MINIX, 1.1 (1987) to 3.4.0 (2017), and of Minix-vmd.
+Kits of the PC versions of MINIX, 1.1 (1987) to 3.4.0 (2017), and of Minix-386vm and Minix-vmd.
 `mkkit.py` has one table with the options, the README text and the notes of
 each version. It writes run.sh, run.cmd and README.txt:
 
@@ -23,7 +23,9 @@ MacMinix 1.5 is in [../q800](../q800).
 | 3.1.2 to 3.2.1 | Pentium III, NE2000 (PCI), Cirrus GD5446 | X.org hangs in the video BIOS of the standard VGA. |
 | 3.3.0 | Pentium III, NE2000 (PCI) | |
 | 3.4.0 | Pentium III, E1000 | Its X.org works with the standard VGA. |
+| Minix-386vm 1.6.25 | 486, 32 MB, WD8003E, ET4000, serial mouse | XFree86 2.0 has a driver for the ET4000. |
 | Minix-vmd 1.7.0 | 486, 32 MB, NE2000 (ISA), Cirrus GD5446 | XFree86 3.1.1 uses the Cirrus as a `clgd5434` with 2 MB. |
+| Minix-vmd 2.0.1 | 486 with an ISA bus (`-M isapc`), 64 MB, NE2000 (ISA) | With the PIIX3 its IDE driver says "DMA still active" and programs crash. |
 
 - `ata_no_dma=1` is set in the boot monitor of 3.1.2 and 3.1.3.
 - The PCI NE2000 needs `dp8390_arg='DPETH0=pci'` in /usr/etc/rc.local
@@ -56,6 +58,15 @@ second hard disk (`bootindex`, `ramimagedev=hd6`). The packages came over a DOS
 disk with `mcopy` and `pkgadd`. In the boot monitor: `DPETH0=300:9:0` and
 `servers=inet`. `/etc/rc.net` has the network, `/usr/local/etc/rc` the host
 name.
+
+Minix-vmd 2.0.1 is a live CD (snapshot-2023-03-24.iso) with no installer. The
+disk was made from the running CD: `mkfs -t 2f`, `tar` of `/.cdroot`,
+`installboot -device` and `-master`, `mkswap -a` for the swap space behind
+`/tmp`. Changes: `/etc/rc` mounts the root read-write again (the kernel mounts
+it read-only), `/etc/inet.conf` (`eth0 DP8390 0 { default; };`), `/etc/hosts`
+with `%nameserver`, telnet in `/etc/inetd.conf` and `/etc/serv.access`, the C
+library compiled as in `/usr/src/vmd/mnximg/self-replicate.sh`. In the boot
+monitor: `rootdev=bootdev`, `servers=inet`, `DPETH0=300:9:0`.
 
 ## The disks of MINIX 1.1 to 1.3
 
