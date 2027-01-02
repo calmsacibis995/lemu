@@ -26,6 +26,10 @@
 #include "exec/helper-proto.h"
 #include "fpu/softfloat.h"
 #include "fpu_helper.h"
+#include "fpu_fast.h"
+#ifndef CONFIG_USER_ONLY
+#include "hw/core/irq.h"
+#endif
 
 
 /* Complex FPU operations which may need stack space. */
@@ -35,6 +39,41 @@
 
 #define FP_TO_INT32_OVERFLOW 0x7fffffff
 #define FP_TO_INT64_OVERFLOW 0x7fffffffffffffffULL
+
+/*
+ * An exception of the FPU that the guest asked for. The FPU of an R3000 is
+ * a chip of its own: boards wire it to an interrupt of the CPU, which is
+ * then on until the guest clears the cause bits (fpu_irq_update()). With the
+ * interrupt masked, the instruction goes on and the interrupt waits.
+ */
+static void raise_fpe(CPUMIPSState *env, uintptr_t pc)
+{
+#ifndef CONFIG_USER_ONLY
+    int irq = env_archcpu(env)->fpu_irq;
+
+    if (irq) {
+        qemu_set_irq(env->irq[irq], 1);
+        if (cpu_mips_hw_interrupts_enabled(env) &&
+            (env->CP0_Status & env->CP0_Cause & (1 << (CP0Ca_IP + irq)))) {
+            do_raise_exception(env, EXCP_EXT_INTERRUPT, pc);
+        }
+        return;
+    }
+#endif
+    do_raise_exception(env, EXCP_FPE, pc);
+}
+
+/* The guest wrote the control register: is there still an exception? */
+static void fpu_irq_update(CPUMIPSState *env)
+{
+#ifndef CONFIG_USER_ONLY
+    int irq = env_archcpu(env)->fpu_irq;
+
+    if (irq && (env->CP0_Cause & (1 << (CP0Ca_IP + irq)))) {
+        qemu_set_irq(env->irq[irq], 0);
+    }
+#endif
+}
 
 target_ulong HELPER(cfc1)(CPUMIPSState *env, uint32_t reg)
 {
@@ -173,7 +212,9 @@ void HELPER(ctc1)(CPUMIPSState *env, target_ulong arg1, uint32_t fs,
     set_float_exception_flags(0, &env->active_fpu.fp_status);
     if ((GET_FP_ENABLE(env->active_fpu.fcr31) | 0x20) &
         GET_FP_CAUSE(env->active_fpu.fcr31)) {
-        do_raise_exception(env, EXCP_FPE, GETPC());
+        raise_fpe(env, GETPC());
+    } else {
+        fpu_irq_update(env);
     }
 }
 
@@ -216,12 +257,47 @@ static inline void update_fcr31(CPUMIPSState *env, uintptr_t pc)
         set_float_exception_flags(0, &env->active_fpu.fp_status);
 
         if (GET_FP_ENABLE(env->active_fpu.fcr31) & mips_exception_flags) {
-            do_raise_exception(env, EXCP_FPE, pc);
+            raise_fpe(env, pc);
         } else {
             UPDATE_FP_FLAGS(env->active_fpu.fcr31, mips_exception_flags);
         }
     }
 }
+
+/*
+ * Try the host's FPU (fpu_fast.h). An operation that rounds is left to
+ * softfloat if the guest wants the inexact exception for it.
+ */
+static inline bool fast_ok(CPUMIPSState *env)
+{
+    return MIPS_FPU_FAST && !(env->active_fpu.fcr31 & 3);
+}
+
+static inline bool fast_done(CPUMIPSState *env, bool inexact)
+{
+    if (inexact) {
+        if (GET_FP_ENABLE(env->active_fpu.fcr31) & FP_INEXACT) {
+            return false;
+        }
+        SET_FP_CAUSE(env->active_fpu.fcr31, FP_INEXACT);
+        UPDATE_FP_FLAGS(env->active_fpu.fcr31, FP_INEXACT);
+    } else {
+        SET_FP_CAUSE(env->active_fpu.fcr31, 0);
+    }
+    return true;
+}
+
+#define TRY_FAST(env, type, fn, ...)                                    \
+    do {                                                                \
+        type fast_res;                                                  \
+        bool fast_inexact;                                              \
+                                                                        \
+        if (likely(fast_ok(env) &&                                      \
+                   fn(__VA_ARGS__, &fast_res, &fast_inexact) &&         \
+                   fast_done(env, fast_inexact))) {                     \
+            return fast_res;                                            \
+        }                                                               \
+    } while (0)
 
 /*
  * Float support.
@@ -233,6 +309,8 @@ static inline void update_fcr31(CPUMIPSState *env, uintptr_t pc)
 /* unary operations, modifying fp status  */
 uint64_t HELPER(float_sqrt_d)(CPUMIPSState *env, uint64_t fdt0)
 {
+    TRY_FAST(env, uint64_t, fast_sqrt64, fdt0);
+
     fdt0 = float64_sqrt(fdt0, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return fdt0;
@@ -240,6 +318,8 @@ uint64_t HELPER(float_sqrt_d)(CPUMIPSState *env, uint64_t fdt0)
 
 uint32_t HELPER(float_sqrt_s)(CPUMIPSState *env, uint32_t fst0)
 {
+    TRY_FAST(env, uint32_t, fast_sqrt32, fst0);
+
     fst0 = float32_sqrt(fst0, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return fst0;
@@ -249,6 +329,8 @@ uint64_t HELPER(float_cvtd_s)(CPUMIPSState *env, uint32_t fst0)
 {
     uint64_t fdt2;
 
+    TRY_FAST(env, uint64_t, fast_f32_to_f64, fst0);
+
     fdt2 = float32_to_float64(fst0, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return fdt2;
@@ -257,6 +339,8 @@ uint64_t HELPER(float_cvtd_s)(CPUMIPSState *env, uint32_t fst0)
 uint64_t HELPER(float_cvtd_w)(CPUMIPSState *env, uint32_t wt0)
 {
     uint64_t fdt2;
+
+    TRY_FAST(env, uint64_t, fast_i32_to_f64, wt0);
 
     fdt2 = int32_to_float64(wt0, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
@@ -338,6 +422,8 @@ uint32_t HELPER(float_cvts_d)(CPUMIPSState *env, uint64_t fdt0)
 {
     uint32_t fst2;
 
+    TRY_FAST(env, uint32_t, fast_f64_to_f32, fdt0);
+
     fst2 = float64_to_float32(fdt0, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return fst2;
@@ -346,6 +432,8 @@ uint32_t HELPER(float_cvts_d)(CPUMIPSState *env, uint64_t fdt0)
 uint32_t HELPER(float_cvts_w)(CPUMIPSState *env, uint32_t wt0)
 {
     uint32_t fst2;
+
+    TRY_FAST(env, uint32_t, fast_i32_to_f32, wt0);
 
     fst2 = int32_to_float32(wt0, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
@@ -500,6 +588,8 @@ uint32_t HELPER(float_trunc_w_d)(CPUMIPSState *env, uint64_t fdt0)
 {
     uint32_t wt2;
 
+    TRY_FAST(env, uint32_t, fast_f64_trunc_i32, fdt0);
+
     wt2 = float64_to_int32_round_to_zero(fdt0, &env->active_fpu.fp_status);
     if (get_float_exception_flags(&env->active_fpu.fp_status)
         & (float_flag_invalid | float_flag_overflow)) {
@@ -512,6 +602,8 @@ uint32_t HELPER(float_trunc_w_d)(CPUMIPSState *env, uint64_t fdt0)
 uint32_t HELPER(float_trunc_w_s)(CPUMIPSState *env, uint32_t fst0)
 {
     uint32_t wt2;
+
+    TRY_FAST(env, uint32_t, fast_f32_trunc_i32, fst0);
 
     wt2 = float32_to_int32_round_to_zero(fst0, &env->active_fpu.fp_status);
     if (get_float_exception_flags(&env->active_fpu.fp_status)
@@ -1218,6 +1310,8 @@ uint64_t HELPER(float_add_d)(CPUMIPSState *env,
 {
     uint64_t dt2;
 
+    TRY_FAST(env, uint64_t, fast_add64, fdt0, fdt1);
+
     dt2 = float64_add(fdt0, fdt1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return dt2;
@@ -1227,6 +1321,8 @@ uint32_t HELPER(float_add_s)(CPUMIPSState *env,
                              uint32_t fst0, uint32_t fst1)
 {
     uint32_t wt2;
+
+    TRY_FAST(env, uint32_t, fast_add32, fst0, fst1);
 
     wt2 = float32_add(fst0, fst1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
@@ -1254,6 +1350,8 @@ uint64_t HELPER(float_sub_d)(CPUMIPSState *env,
 {
     uint64_t dt2;
 
+    TRY_FAST(env, uint64_t, fast_sub64, fdt0, fdt1);
+
     dt2 = float64_sub(fdt0, fdt1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return dt2;
@@ -1263,6 +1361,8 @@ uint32_t HELPER(float_sub_s)(CPUMIPSState *env,
                              uint32_t fst0, uint32_t fst1)
 {
     uint32_t wt2;
+
+    TRY_FAST(env, uint32_t, fast_sub32, fst0, fst1);
 
     wt2 = float32_sub(fst0, fst1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
@@ -1290,6 +1390,8 @@ uint64_t HELPER(float_mul_d)(CPUMIPSState *env,
 {
     uint64_t dt2;
 
+    TRY_FAST(env, uint64_t, fast_mul64, fdt0, fdt1);
+
     dt2 = float64_mul(fdt0, fdt1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return dt2;
@@ -1299,6 +1401,8 @@ uint32_t HELPER(float_mul_s)(CPUMIPSState *env,
                              uint32_t fst0, uint32_t fst1)
 {
     uint32_t wt2;
+
+    TRY_FAST(env, uint32_t, fast_mul32, fst0, fst1);
 
     wt2 = float32_mul(fst0, fst1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
@@ -1326,6 +1430,8 @@ uint64_t HELPER(float_div_d)(CPUMIPSState *env,
 {
     uint64_t dt2;
 
+    TRY_FAST(env, uint64_t, fast_div64, fdt0, fdt1);
+
     dt2 = float64_div(fdt0, fdt1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());
     return dt2;
@@ -1335,6 +1441,8 @@ uint32_t HELPER(float_div_s)(CPUMIPSState *env,
                              uint32_t fst0, uint32_t fst1)
 {
     uint32_t wt2;
+
+    TRY_FAST(env, uint32_t, fast_div32, fst0, fst1);
 
     wt2 = float32_div(fst0, fst1, &env->active_fpu.fp_status);
     update_fcr31(env, GETPC());

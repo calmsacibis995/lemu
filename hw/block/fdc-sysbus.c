@@ -95,7 +95,12 @@ static void fdctrl_external_reset_sysbus(DeviceState *d)
 
 static void fdctrl_handle_tc(void *opaque, int irq, int level)
 {
+    FDCtrlSysBus *sys = SYSBUS_FDC(opaque);
+
     trace_fdctrl_tc_pulse(level);
+    if (level) {
+        fdctrl_terminal_count(&sys->state);
+    }
 }
 
 void fdctrl_init_sysbus(qemu_irq irq, hwaddr mmio_base, DriveInfo **fds,
@@ -216,8 +221,10 @@ static const Property sysbus_fdc_properties[] = {
                      IsaDma *),
     DEFINE_PROP_INT32("dma-channel", FDCtrlSysBus, state.dma_chann, -1),
     DEFINE_PROP_BOOL("cmd-drops-irq", FDCtrlSysBus, state.cmd_drops_irq, false),
+    DEFINE_PROP_BOOL("dor-ejects", FDCtrlSysBus, state.dor_ejects, false),
     DEFINE_PROP_BOOL("recal-eqpmt-check", FDCtrlSysBus,
                      state.recal_eqpmt_check, false),
+    DEFINE_PROP_BOOL("strict-pio", FDCtrlSysBus, state.strict_pio, false),
 };
 
 static void sysbus_fdc_class_init(ObjectClass *klass, const void *data)
@@ -241,6 +248,12 @@ static const Property sun4m_fdc_properties[] = {
     DEFINE_PROP_SIGNED("fallback", FDCtrlSysBus, state.fallback,
                         FLOPPY_DRIVE_TYPE_144, qdev_prop_fdc_drive_type,
                         FloppyDriveType),
+    DEFINE_PROP_UINT32("reset-latency-us", FDCtrlSysBus,
+                       state.reset_latency_us, 0),
+    DEFINE_PROP_UINT32("overrun-us", FDCtrlSysBus, state.overrun_us, 0),
+    DEFINE_PROP_BOOL("dor-selects-drive", FDCtrlSysBus,
+                     state.dor_selects_drive, false),
+    DEFINE_PROP_BOOL("dor-ejects", FDCtrlSysBus, state.dor_ejects, false),
 };
 
 static void sun4m_fdc_class_init(ObjectClass *klass, const void *data)

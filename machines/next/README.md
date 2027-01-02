@@ -50,8 +50,9 @@ seven.
 - The disks are installations made with the Previous emulator, but for
   3.0: Previous's 3.0 disk is empty, so ns30station is a fresh install
   from the NeXTSTEP 3.0 installer disk, made in LEMU (below).
-- 0.8 and 0.9 do not answer telnet. The others refuse root logins over
-  telnet; on 2.2, me logs in, and on 3.x and 4.x, make a user first.
+- 0.8 has no Internet programs and its kernel has no Internet sockets, so
+  it has no network. The others refuse root logins over telnet; on 0.9 to
+  2.2, me logs in, and on 3.x and 4.x, make a user first.
 
 Each kit also has `nvram.bin` (`-drive if=mtd`), the 64 bytes of NVRAM
 that the ROM keeps its settings in. [release/mkrelease.sh](release/mkrelease.sh)
@@ -73,10 +74,12 @@ and, if the VM has one, `nvram.bin`. It is only read.
 | Ethernet | `hw/net/mb8795.c` | thin or twisted pair; `-nic user` adds NeXT's network services, below |
 | Sound | `hw/audio/next-sound.c` | 16-bit 44.1 kHz out, mu-law in; `-M ...,audiodev=ID` |
 | DSP | `hw/audio/next-dsp.c`, `hw/audio/dsp56k/` | the DSP56001 at 25 MHz with 8K words (`dsp-ram-expansion=on`: 32K) |
-| Keyboard, mouse | `hw/input/next-kms.c`; ADB on the Turbo machines | |
+| Keyboard, mouse | `hw/input/next-kms.c`; ADB on the Turbo machines | the ADB mouse has a wheel, below |
 | Screen | `hw/display/next-fb.c` | 2-bit grey, or 16-bit colour |
 | Clock, NVRAM | `hw/rtc/next-rtc.c` | MC68HC68T1, or the MCCS1850 (`new-rtc=on`, on by default on the Turbo machines) |
 | Printer | `hw/char/next-printer.c` | the NeXT 400 dpi laser printer; pages are saved as PBM images |
+| NeXTdimension | `hw/display/next-dimension.c`, `hw/display/i860/` | the cubes' 32-bit colour board with its i860, below |
+| NeXTbus | `hw/m68k/next-nbic.c` | the interface chip of the cubes' CPU board, there with the NeXTdimension |
 | Turbo | `hw/m68k/next-tmc.c` | memory controller; `nitro=on` gives the 40 MHz Nitro board |
 
 ## Options
@@ -89,7 +92,23 @@ and, if the VM has one, `nvram.bin`. It is only read.
 | `-M next-...,audiodev=ID` | Sound to that audiodev; without it, to the host's default |
 | `-M next-...,dsp-ram-expansion=on` | 32K words of DSP memory |
 | `-M next-station-turbo...,nitro=on` | The Nitro board |
+| `-M next-cube...,nextdimension=on` | A NeXTdimension colour board (default: off) |
 | `-drive file=nvram.bin,format=raw,if=mtd` | Keep the NVRAM in a 64-byte file; without it the defaults are built at every start |
+
+## Power key
+
+F10 and Delete on the host's keyboard are the NeXT's Power key: the software
+asks, then turns the machine off. NeXTSTEP up to 2.2 and OPENSTEP 4.0 log in
+by themselves, so there it is the short way to shut down.
+
+## Mouse wheel
+
+NeXT mice have no wheel, and NeXTSTEP has no wheel events. On the Turbo
+machines the ADB mouse knows Apple's Extended Mouse Protocol, and sends a
+step of the wheel as a click of button 4 (up) or 5 (down) once the guest has
+set its handler to 4. OPENSTEP 4.2 does that by itself, but ignores the two
+buttons. [WheelMouse](https://github.com/jadenekotenshi/WheelMouse) has a
+driver for both and makes applications scroll.
 
 ## Network
 
@@ -106,8 +125,14 @@ and, if the VM has one, `nvram.bin`. It is only read.
   file outside the folder.
 - With no answers, NeXTSTEP waits a long time at boot for the network
   (Ctrl-C, or c on 2.2, skips it).
-- NeXTSTEP refuses root logins over telnet. NeXTSTEP 2.2 has a `me`
+- NeXTSTEP refuses root logins over telnet. NeXTSTEP 0.9 to 2.2 have a `me`
   account with no password; on 3.x and 4.x, make a user first.
+- The NetInfo and bootparam answers hold no router and no name server. As
+  installed, `/etc/hostconfig` has `ROUTER=-NO-` (to 2.2) or `-ROUTED-`
+  (3.0 on, which waits for a RIP router), so the guest gets no further than
+  10.0.2.0. The kits' disks have `ROUTER=10.0.2.2` there and `nameserver
+  10.0.2.3` in `/etc/resolv.conf`. NeXTSTEP 0.9's `/etc/rc` adds the route
+  with metric 0, which means this host: the kit's says 1.
 
 ## Optical disks
 
@@ -122,6 +147,38 @@ The NeXT Computer and the NeXTcube have the 256 MB magneto-optical drive:
   NeXTSTEP 2.2's BuildDisk makes a bootable one in about an hour.
 - `drive1` is the second drive. The monitor's `eject` and `change` swap
   cartridges.
+
+## NeXTdimension
+
+The colour board of the cubes: 1120x832 in 32-bit colour, drawn by an
+Intel i860 with its own memory.
+
+    -M next-cube,nextdimension=on
+
+- It needs the board's ROM, `ND_step1_v43.BIN` (128 KB, not in this tree),
+  in QEMU's data folder or a folder given with `-L`.
+- NeXTSTEP 3.3 has the driver on board and finds the card by itself: the
+  ROM monitor and the boot messages stay on the cube's grey screen, the
+  login window and the Workspace come up in colour on the NeXTdimension.
+- The cube then has two screens. In the Mac window, choose one in the View
+  menu; SDL opens a window for each; for VNC and the monitor's `screendump`
+  the board's screen is the display `nextdimension`.
+
+| Option | What it does |
+|---|---|
+| `-global next-dimension.ram-mb=N` | The board's memory: 4, 8, 12, 16, 32 (default), 48 or 64 MB |
+| `-global next-dimension.clock-mhz=N` | The i860's speed: 33 by default, as the board; 0 for as fast as the host can |
+| `-global next-dimension.slot=N` | NeXTbus slot 2 (default), 4 or 6 |
+| `-global next-dimension.romfile=FILE` | Another ROM image |
+
+- The i860 is interpreted, one instruction or dual pair a clock, in a
+  thread of its own. The 68040 has no such limit, so what the i860 draws
+  slowly, such as large translucent areas, is slow next to the cube's own
+  processor: 100 of 640x480 and 1000 strings took 26 s at 33 MHz and 6 s
+  with `clock-mhz=0` on an Apple silicon Mac that was busy with other work.
+- Not emulated: the video input and output, the JPEG chip, the caches, the
+  i860's floating-point traps, and the i860 reaching the rest of the
+  machine over the NeXTbus.
 
 ## Installing from CD
 
@@ -150,6 +207,24 @@ at ID 6:
   boots only from disks.
 - 3.3 then restarts into the first-boot setup, 2.2 into the Workspace.
 
+## Delay loops
+
+- The ROMs and the boot program of NeXTSTEP 1.0 and 1.0a count the time a
+  disk may take to answer with empty loops: 1000 times 10000 rounds, 4
+  seconds on the 68030. TCG ran that in 11 ms, and with a slow or busy
+  disk on the host 1.0 stopped at `sc: Didn't complete`. Such loops now
+  take as long as on the real machine (`target/m68k/delay_loop.c`).
+
+## Event counter
+
+- NeXTSTEP 1.0 and 1.0a lose their time when the 20-bit event counter wraps
+  in the 15 ms between the start of the clock and its first interrupt. Then
+  the boot stops after `setting hostname to localhost`. On the real machine
+  that is one start in 70. Here the clock starts at about the same count
+  each time, so on some hosts it can be half of them.
+- So a wrap that is near comes when the clock starts
+  (`next_eventc_settle()` in `hw/m68k/next-cube.c`).
+
 ## Idle
 
 - Mach on the NeXT never stops the CPU: its idle loop spins over the run
@@ -176,6 +251,8 @@ at ID 6:
   machine off, and QEMU exits.
 - NeXTSTEP 3.3 plays mu-law sounds through the DSP, and its sounds and
   beeps through the sound hardware.
+- NeXTSTEP 3.3 records with `sndrecord`. The sound comes from the audiodev's
+  input: the `coreaudio` one has none and gives silence, `sdl` has one.
 - NeXTSTEP 2.2 boots from an optical disk that its BuildDisk made, on the
   NeXT Computer.
 - NeXTSTEP 2.2 installs from its CD and floppy on the NeXTstation (ROM
@@ -187,23 +264,53 @@ at ID 6:
 - The ten kits from ns08computer to os40cubeturbo come up as the table
   above says, through their run.sh; telnet answers on the eight from 1.0
   on.
+- 2026-12-28 on macOS (Apple silicon): NeXTSTEP 3.3 comes up on the
+  NeXTdimension on the 25 MHz cube (32 MB in slot 2, 8 MB in slot 4) and
+  on the Turbo cube (64 MB in slot 2). Fills, lines, curves, text, a turned
+  colour image and transparency look as on the NeXTstation Color; the
+  desktop survives `savevm` and `loadvm`, and comes back after
+  `system_reset` and the guest's own `reboot`. Checked with `screendump`: not in the Mac or SDL window,
+  and not with other releases of the system.
 - The q800 still boots A/UX 3.0.1, 3.1 and 3.1.1 and System 7.1 to 7.5.3
   (the 68040, interrupt and ESP changes are shared).
 
+- 2027-01-01 on macOS (Apple silicon), the kits' disks with the router and
+  the name server set, after a normal boot: telnet by name to a host on the
+  Internet works on the 13 kits from ns09computer to os42color.
+
 ## Gaps
 
-- The 0.8 v31 ROM fails its SCC test: it needs the SCC's DMA in loopback.
+- NeXTSTEP 1.0 and 1.0a drop the clock chip's date when it is more than 90
+  days away from the root file system's (`fs_time`, "clock not set
+  properly"), and their `date` command knows no year after 1999: a disk from
+  2012 stays in 2012. The 1.0 kits' disks got a new `fs_time`, the big endian
+  word at 32 of the superblock (magic `0x011954` at 1372).
+- The 0.8 v31 and 1.0 v41 ROMs fail their SCC test (codes 5000f and 51): it
+  needs the SCC's DMA in loopback.
+- The 2.5 v66 ROM fails its RTC test (code 91): it waits 1.1 s for the clock to
+  tick in a counted loop, which this CPU runs far faster than a 68040. The
+  machine works all the same.
+- The 3.3 v74 ROM passes, but on a busy host its event counter test may fail
+  (codes d1 to d3): it measures a delay of 1 ms to 10%. With `-icount shift=5`
+  it does not depend on the host.
 - The DSP's SSI port (sound in at 44.1 kHz through the DSP) is not
   emulated.
-- NeXTdimension is not emulated.
+- The NeXTdimension has no video input or output and no JPEG (above).
 
 ## Making a kit
+
+For a root shell without a login, boot with `-s`: the NVRAM's boot command is
+the 12 bytes at 18, and bytes 30 and 31 are the checksum, the ones' complement
+of the ones' complement sum of the first fifteen big endian words. With a
+copy of `nvram.bin` that says `sd -s`, NeXTSTEP comes up in single-user mode
+with the disk writable, and `/usr/etc/halt -p` turns it off.
 
 1. Copy the VM's disk and NVRAM (`cp --reflink` or `cp -c`) and boot the
    copy with the kit's `run.sh` line.
 2. Log in, clear root's and the user's shell history, `/usr/adm/wtmp`,
    `/usr/adm/lastlog` and the logs in `/usr/adm`, and keep only `localhost`
    and `next` in `/etc/hosts`.
-3. Power off from the login window, so that the file systems are clean.
-4. Pack with `release/mkrelease.sh`, which converts the disk to a new
+3. Set the router and the name server (Network, above).
+4. Power off from the login window, so that the file systems are clean.
+5. Pack with `release/mkrelease.sh`, which converts the disk to a new
    qcow2 and leaves out what the guest never wrote.

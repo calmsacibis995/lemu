@@ -704,6 +704,10 @@ bdrv_wait_serialising_requests_locked(BdrvTrackedRequest *self)
 {
     BdrvTrackedRequest *req;
 
+    if (!qatomic_read(&self->bs->serialising_in_flight)) {
+        return;
+    }
+
     while ((req = bdrv_find_conflicting_request(self))) {
         /*
          * If this request is the active owner of the data blocks it accesses,
@@ -2375,6 +2379,49 @@ int coroutine_fn bdrv_co_read_cd_raw(BlockDriverState *bs, int64_t lba,
     while (bs && bs->drv) {
         if (bs->drv->bdrv_co_read_cd_raw) {
             return bs->drv->bdrv_co_read_cd_raw(bs, lba, raw, subchannel);
+        }
+        bs = bdrv_filter_bs(bs);
+    }
+
+    return -ENOTSUP;
+}
+
+/*
+ * Sector tags (Apple disks): the driver of the image answers, through any
+ * filters above it. -ENOTSUP when the image keeps no tags.
+ */
+int coroutine_fn bdrv_co_get_sector_tag_size(BlockDriverState *bs)
+{
+    IO_CODE();
+    assert_bdrv_graph_readable();
+
+    while (bs && bs->drv) {
+        if (bs->drv->bdrv_get_sector_tag_size) {
+            return bs->drv->bdrv_get_sector_tag_size(bs);
+        }
+        bs = bdrv_filter_bs(bs);
+    }
+
+    return -ENOTSUP;
+}
+
+int coroutine_fn bdrv_co_rw_sector_tag(BlockDriverState *bs, int64_t sector,
+                                       uint8_t *tag,
+                                       BlockSectorTagFormat format,
+                                       bool write)
+{
+    IO_CODE();
+    assert_bdrv_graph_readable();
+
+    while (bs && bs->drv) {
+        if (bs->drv->bdrv_co_rw_sector_tag) {
+            int ret;
+
+            bdrv_inc_in_flight(bs);
+            ret = bs->drv->bdrv_co_rw_sector_tag(bs, sector, tag, format,
+                                                 write);
+            bdrv_dec_in_flight(bs);
+            return ret;
         }
         bs = bdrv_filter_bs(bs);
     }

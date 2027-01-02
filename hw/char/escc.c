@@ -2,6 +2,7 @@
  * QEMU ESCC (Z8030/Z8530/Z85C30/SCC/ESCC) serial port emulation
  *
  * Copyright (c) 2003-2005 Fabrice Bellard
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -30,6 +31,7 @@
 #include "migration/vmstate.h"
 #include "qemu/module.h"
 #include "hw/char/escc.h"
+#include "chardev/sunkbd.h"
 #include "standard-headers/linux/input-event-codes.h"
 #include "ui/console.h"
 
@@ -95,6 +97,8 @@
 #define INTR_RXINT1ST  0x08
 #define INTR_RXINTALL  0x10
 #define INTR_WTRQ_TXRX 0x20
+#define INTR_WTRQ_REQ  0x40
+#define INTR_WTRQ_EN   0x80
 #define W_IVEC    2
 #define W_RXCTRL  3
 #define RXCTRL_RXEN    0x01
@@ -125,6 +129,7 @@
 #define W_MINTR   9
 #define MINTR_VIS      0x01
 #define MINTR_NV       0x02
+#define MINTR_MIE      0x08
 #define MINTR_STATUSHI 0x10
 #define MINTR_SOFTIACK 0x20
 #define MINTR_RST_MASK 0xc0
@@ -140,11 +145,13 @@
 #define W_MISC2  14
 #define MISC2_BRG_EN   0x01
 #define MISC2_BRG_SRC  0x02
+#define MISC2_DTR_REQ  0x04
 #define MISC2_LCL_LOOP 0x10
 #define MISC2_PLLCMD0  0x20
 #define MISC2_PLLCMD1  0x40
 #define MISC2_PLLCMD2  0x80
 #define W_EXTINT 15
+#define EXTINT_ZC      0x02
 #define EXTINT_DCD     0x08
 #define EXTINT_SYNCINT 0x10
 #define EXTINT_CTSINT  0x20
@@ -201,6 +208,7 @@
 static uint8_t sunkbd_layout_dip_switch(const char *sunkbd_layout);
 static void handle_kbd_command(ESCCChannelState *s, int val);
 static void sunmouse_send(ESCCChannelState *s);
+static void sunmouse_feed(ESCCChannelState *s);
 static int serial_can_receive(void *opaque);
 static void serial_receive_byte(ESCCChannelState *s, int ch);
 
@@ -257,7 +265,11 @@ static uint32_t get_queue(void *opaque)
     if (q->count > 0) {
         serial_receive_byte(s, 0);
     } else if (s->type == escc_mouse) {
-        /* The guest has caught up: send the motion that was held back */
+        /*
+         * The guest has caught up: the rest of the packet on the line, or
+         * the motion that was held back
+         */
+        sunmouse_feed(s);
         sunmouse_send(s);
     }
     return val;
@@ -376,7 +388,33 @@ static void escc_update_intr_regs(ESCCChannelState *s)
         }
         break;
     }
-    b->rregs[R_IVEC] = ivec;
+    if (!a->vector_readback) {
+        b->rregs[R_IVEC] = ivec;
+        return;
+    }
+    /*
+     * WR2, the vector, is one register for both channels: channel A reads
+     * it back as written, channel B with the status in bits 3-1, or 6-4.
+     */
+    a->rregs[R_IVEC] = a->wregs[W_IVEC];
+    b->rregs[R_IVEC] = (a->wregs[W_IVEC] & ~(hi ? 0x70 : 0x0e)) | ivec;
+}
+
+uint8_t escc_iack(ESCCState *s)
+{
+    int i;
+
+    if (s->iack_wr2) {
+        for (i = 0; i < 2; i++) {
+            if (escc_update_irq_chn(&s->chn[i])) {
+                return s->chn[i].wregs[W_IVEC];
+            }
+        }
+        return 0;
+    }
+
+    escc_update_intr_regs(&s->chn[0]);
+    return s->chn[0].rregs[R_IVEC];
 }
 
 /*
@@ -388,14 +426,37 @@ static void escc_update_intr_regs(ESCCChannelState *s)
  */
 static void escc_update_irq(ESCCChannelState *s)
 {
+    /* channel B is the first of the two */
+    ESCCState *serial = s->chn == escc_chn_a ?
+                        container_of(s, ESCCState, chn[1]) :
+                        container_of(s, ESCCState, chn[0]);
     int irq;
 
     escc_update_intr_regs(s);
 
-    irq = escc_update_irq_chn(s);
+    irq = escc_update_irq_chn(s) && (serial->mie || !serial->master_ie);
+    /*
+     * The pending bits in RR3 do not need MIE, the INT line does. FreeMiNT's
+     * scc.xdd polls RR3 for the BRG zero count with MIE off, before it has
+     * vectors: an interrupt then goes to TOS, which loops on it.
+     */
+    if (s->honor_mie && !(s->wregs[W_MINTR] & MINTR_MIE)) {
+        irq = 0;
+    }
 
     trace_escc_update_irq(irq);
     qemu_set_irq(s->irq, irq);
+}
+
+/* The DMA requests of a channel */
+static void escc_update_dreq(ESCCChannelState *s)
+{
+    const uint8_t rx_req = INTR_WTRQ_EN | INTR_WTRQ_REQ | INTR_WTRQ_TXRX;
+
+    qemu_set_irq(s->rx_dreq, (s->wregs[W_INTR] & rx_req) == rx_req &&
+                             (s->rregs[R_STATUS] & STATUS_RXAV));
+    qemu_set_irq(s->tx_dreq, (s->wregs[W_MISC2] & MISC2_DTR_REQ) &&
+                             (s->rregs[R_STATUS] & STATUS_TXEMPTY));
 }
 
 /*
@@ -417,15 +478,23 @@ static void escc_update_ext(ESCCChannelState *s)
             s->ext_ip = true;
         }
     }
+    if (s->brk_wait && (s->rregs[R_STATUS] & STATUS_BRK) && !s->ext_ip) {
+        /* RR0 shows the break, and no interrupt is there to reset */
+        s->brk_wait = false;
+    }
     escc_update_irq(s);
 }
 
 /*
  * A break ends one character time after it began (the chardev gives no
- * length), but not before the guest has reset the interrupt that showed
- * its start: the guest must see the bit go to 1 and back to 0. The line
- * back at mark leaves a NUL character in the receiver, as on a real SCC;
- * the drivers take it as part of the break.
+ * length), or the time the property break-ms says for a guest that polls
+ * for it now and then, but not before RR0 has shown its start and the
+ * guest has reset the interrupt that showed it, if one did: the guest must
+ * see the bit go to 1 and back to 0. A start that shows only when the guest
+ * resets an earlier change, with the interrupt off by then (Linux's zs
+ * driver reloading the registers for another rate), has no interrupt to
+ * wait for. The line back at mark leaves a NUL character in the receiver,
+ * as on a real SCC; the drivers take it as part of the break.
  */
 static void escc_break_end(ESCCChannelState *s)
 {
@@ -434,6 +503,15 @@ static void escc_break_end(ESCCChannelState *s)
     }
     trace_escc_serial_break(CHN_C(s), 0);
     s->brk = false;
+    if (s->type == escc_mouse) {
+        /* The mouse's characters come from the queue: the NUL too */
+        if (s->wregs[W_RXCTRL] & RXCTRL_RXEN) {
+            put_queue(s, 0);
+        }
+        escc_update_ext(s);
+        sunmouse_feed(s);
+        return;
+    }
     if ((s->wregs[W_RXCTRL] & RXCTRL_RXEN) &&
         !(s->rregs[R_STATUS] & STATUS_RXAV)) {
         serial_receive_byte(s, 0);
@@ -454,8 +532,65 @@ static void escc_reset_ext(ESCCChannelState *s)
         s->brk_wait = false;
     }
     s->ext_ip = false;
+    s->rregs[R_STATUS] &= ~STATUS_ZERO;
     escc_break_end(s);
     escc_update_ext(s);
+    /* A break that showed only now, with the interrupt off, may be over */
+    escc_break_end(s);
+    escc_update_dreq(s);
+}
+
+/*
+ * The baud rate generator counts down from the time constant (WR12/WR13)
+ * at its clock, PCLK or RTxC (both taken as PCLK here), and reaches 0 every
+ * TC + 2 clocks. With the zero count interrupt on (WR15 bit 1, WR1 bit 0)
+ * that is an external/status interrupt with RR0 bit 1. FreeMiNT's scc.xdd
+ * counts 40 of them against the 200 Hz timer to find PCLK, and waits for
+ * them for ever without it. Only with the property brg-zero-count.
+ */
+static bool escc_brg_on(ESCCChannelState *s)
+{
+    return s->brg_hz && (s->wregs[W_MISC2] & MISC2_BRG_EN) &&
+           (s->wregs[W_EXTINT] & EXTINT_ZC) &&
+           (s->wregs[W_INTR] & INTR_INTALL);
+}
+
+static int64_t escc_brg_period_ns(ESCCChannelState *s)
+{
+    uint32_t tc = s->wregs[W_BRGLO] | (s->wregs[W_BRGHI] << 8);
+
+    /* at most 100000 a second: a small constant left on can't swamp us */
+    return MAX(muldiv64(tc + 2, NANOSECONDS_PER_SECOND, s->brg_hz),
+               10 * SCALE_US);
+}
+
+static void escc_update_brg(ESCCChannelState *s)
+{
+    if (!s->brg_timer) {
+        return;
+    }
+    if (!escc_brg_on(s)) {
+        timer_del(s->brg_timer);
+    } else if (!timer_pending(s->brg_timer)) {
+        timer_mod(s->brg_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  escc_brg_period_ns(s));
+    }
+}
+
+static void escc_brg_timer(void *opaque)
+{
+    ESCCChannelState *s = opaque;
+
+    if (!escc_brg_on(s)) {
+        return;
+    }
+    if (!s->ext_ip) {
+        s->rregs[R_STATUS] |= STATUS_ZERO;
+        s->ext_ip = true;
+        escc_update_irq(s);
+    }
+    timer_mod(s->brg_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              escc_brg_period_ns(s));
 }
 
 static void escc_reset_chn(ESCCChannelState *s)
@@ -463,15 +598,24 @@ static void escc_reset_chn(ESCCChannelState *s)
     if (s->kbd_timer) {
         timer_del(s->kbd_timer);
     }
+    if (s->tx_timer && timer_pending(s->tx_timer)) {
+        /* the character in the Tx buffer is dropped: the buffer is empty */
+        timer_del(s->tx_timer);
+        s->rregs[R_STATUS] |= STATUS_TXEMPTY;
+        s->rregs[R_SPEC] |= SPEC_ALLSENT;
+    }
     s->kbd_resp_len = 0;
     s->reg = 0;
     s->rx = s->tx = 0;
     s->rxint = s->txint = 0;
     s->rxint_under_svc = s->txint_under_svc = 0;
+    s->txint_seen = s->txint_unseen = false;
     s->e0_mode = s->led_mode = 0;
     bitmap_zero(s->sunkbd_down, ESCC_SUNKBD_KEYS);
     memset(s->sunkbd_count, 0, sizeof(s->sunkbd_count));
     s->sunmouse_dx = s->sunmouse_dy = s->sunmouse_buttons = 0;
+    s->sunmouse_dz = 0;
+    s->sunmouse_line_len = s->sunmouse_line_pos = 0;
     clear_queue(s);
 }
 
@@ -497,7 +641,7 @@ static void escc_soft_reset_chn(ESCCChannelState *s)
 
     s->rregs[R_STATUS] &= STATUS_DCD | STATUS_SYNC | STATUS_CTS | STATUS_BRK;
     s->rregs[R_STATUS] |= STATUS_TXEMPTY | STATUS_TXUNDRN;
-    if (s->disabled) {
+    if (s->disabled || s->lines_on) {
         s->rregs[R_STATUS] |= STATUS_DCD | STATUS_SYNC | STATUS_CTS;
     }
     s->rregs[R_SPEC] &= SPEC_ALLSENT;
@@ -527,12 +671,15 @@ static void escc_hard_reset_chn(ESCCChannelState *s)
     s->wregs[W_CLOCK] = CLOCK_TRXC;
     s->wregs[W_MISC2] &= MISC2_PLLCMD1 | MISC2_PLLCMD2;
     s->wregs[W_MISC2] |= MISC2_LCL_LOOP | MISC2_PLLCMD0;
+    escc_update_dreq(s);
 }
 
 static void escc_reset(DeviceState *d)
 {
     ESCCState *s = ESCC(d);
     int i, j;
+
+    s->mie = false;
 
     for (i = 0; i < 2; i++) {
         ESCCChannelState *cs = &s->chn[i];
@@ -558,11 +705,29 @@ static void escc_reset(DeviceState *d)
          * gets stuck in an infinite loop if it is not set.
          */
         cs->rregs[R_STATUS] |= STATUS_TXEMPTY;
+        if (cs->lines_on) {
+            /*
+             * The terminal is there from the start, and not only after the
+             * guest resets the chip: NCR UNIX resets one of its two.
+             */
+            cs->rregs[R_STATUS] |= STATUS_DCD | STATUS_SYNC | STATUS_CTS;
+        }
+
+        /*
+         * RR1 is 0x07 after a reset: nothing is left to send. The OpenBoot of
+         * the Ultra 2 waits for "all sent" when a guest restarts the machine,
+         * before it sets the port up.
+         */
+        cs->rregs[R_SPEC] |= SPEC_ALLSENT | SPEC_BITS8;
 
         cs->brk = cs->brk_wait = cs->ext_ip = false;
         timer_del(cs->brk_timer);
+        if (cs->brg_timer) {
+            timer_del(cs->brg_timer);
+        }
 
         escc_reset_chn(cs);
+        escc_update_dreq(cs);
     }
 }
 
@@ -636,7 +801,12 @@ static void escc_get_parameters(ESCCChannelState *s,
         data_bits = 8;
         break;
     }
-    speed = s->clock / ((s->wregs[W_BRGLO] | (s->wregs[W_BRGHI] << 8)) + 2);
+    if (s->rtxc_hz && !(s->wregs[W_MISC2] & MISC2_BRG_SRC)) {
+        speed = s->rtxc_hz / 2;
+    } else {
+        speed = s->clock;
+    }
+    speed /= (s->wregs[W_BRGLO] | (s->wregs[W_BRGHI] << 8)) + 2;
     switch (s->wregs[W_TXCTRL1] & TXCTRL1_CLKMSK) {
     case TXCTRL1_CLK1X:
         break;
@@ -684,6 +854,45 @@ static int64_t escc_char_time_ns(ESCCChannelState *s)
                     NANOSECONDS_PER_SECOND, ssp.speed);
 }
 
+/* The character has left the Tx buffer: it is empty, and asks for the next */
+/* The guest reads which interrupts are pending */
+static void escc_txint_read(ESCCChannelState *s)
+{
+    if (escc_tx_ip(s)) {
+        s->txint_seen = true;
+        s->txint_unseen = false;
+    }
+}
+
+/*
+ * Reset Tx Int Pending is for the interrupt the guest has read. With two
+ * CPUs one can write a character between the other's read and its reset. On
+ * the wire that takes a millisecond; here it is gone at once, and the reset
+ * would drop its interrupt, which FreeBSD then waits for forever.
+ */
+static void escc_reset_txint(ESCCChannelState *s)
+{
+    bool keep = s->txint_seen && s->txint_unseen;
+
+    s->txint_seen = s->txint_unseen = false;
+    if (!keep) {
+        clr_txint(s);
+    }
+}
+
+static void escc_tx_done(ESCCChannelState *s)
+{
+    s->rregs[R_STATUS] |= STATUS_TXEMPTY;
+    s->rregs[R_SPEC] |= SPEC_ALLSENT;
+    set_txint(s);
+    escc_update_dreq(s);
+}
+
+static void escc_tx_timer(void *opaque)
+{
+    escc_tx_done(opaque);
+}
+
 static void escc_mem_write(void *opaque, hwaddr addr,
                            uint64_t val, unsigned size)
 {
@@ -700,6 +909,12 @@ static void escc_mem_write(void *opaque, hwaddr addr,
     case SERIAL_CTRL:
         trace_escc_mem_writeb_ctrl(CHN_C(s), s->reg, val & 0xff);
         newreg = 0;
+        if (s->reg == W_TXBUF) {
+            /* WR8 is the Tx buffer: the same as a write to the data port */
+            s->reg = 0;
+            escc_mem_write(opaque, addr | (1 << reg_shift(serial)), val, size);
+            return;
+        }
         switch (s->reg) {
         case W_CMD:
             newreg = val & CMD_PTR_MASK;
@@ -712,7 +927,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 escc_reset_ext(s);
                 break;
             case CMD_CLR_TXINT:
-                clr_txint(s);
+                escc_reset_txint(s);
                 break;
             case CMD_CLR_IUS:
                 if (s->rxint_under_svc) {
@@ -735,6 +950,15 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 s->rregs[R_STATUS] |= STATUS_SYNC;
             }
             break;
+        case W_IVEC:
+            if (s->vector_readback) {
+                s->wregs[W_IVEC] = val;
+                s->otherchn->wregs[W_IVEC] = val;
+                escc_update_intr_regs(s);
+            } else {
+                s->wregs[s->reg] = val;
+            }
+            break;
         case W_INTR:
             s->wregs[s->reg] = val;
             /*
@@ -745,12 +969,24 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             if (serial->txint_follows_ie && !(val & INTR_TXINT) && s->txint) {
                 clr_txint(s);
             }
+            /*
+             * An interrupt the guest enables with its condition there, a
+             * character it has not read, is pending at once: Linux's zs
+             * driver turns the interrupts off to set a new rate, and a
+             * character of the mouse can come meanwhile.
+             */
+            escc_update_irq(s);
+            escc_update_brg(s);
+            escc_update_dreq(s);
             break;
-        case W_IVEC:
-        case W_SYNC1 ... W_TXBUF:
+        case W_SYNC1 ... W_SYNC2:
         case W_MISC1 ... W_CLOCK:
+            s->wregs[s->reg] = val;
+            break;
         case W_MISC2 ... W_EXTINT:
             s->wregs[s->reg] = val;
+            escc_update_brg(s);
+            escc_update_dreq(s);
             break;
         case W_TXCTRL1:
             s->wregs[s->reg] = val;
@@ -776,11 +1012,25 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             s->wregs[s->reg] = val;
             s->rregs[s->reg] = val;
             escc_update_parameters(s);
+            escc_update_brg(s);
             break;
         case W_MINTR:
+            serial->mie = (val & MINTR_MIE) &&
+                          (val & MINTR_RST_MASK) != MINTR_RST_ALL;
+            if (serial->master_ie) {
+                escc_update_irq(&serial->chn[0]);
+                escc_update_irq(&serial->chn[1]);
+            }
             switch (val & MINTR_RST_MASK) {
             case 0:
             default:
+                if (s->honor_mie) {
+                    /* WR9 is one register for both channels */
+                    serial->chn[0].wregs[W_MINTR] = val;
+                    serial->chn[1].wregs[W_MINTR] = val;
+                    escc_update_irq(&serial->chn[0]);
+                    escc_update_irq(&serial->chn[1]);
+                }
                 break;
             case MINTR_RST_B:
                 trace_escc_soft_reset_chn(CHN_C(&serial->chn[0]));
@@ -814,11 +1064,16 @@ static void escc_mem_write(void *opaque, hwaddr addr,
          * the Tx buffer becomes empty below.
          */
         s->txint = 0;
+        s->txint_unseen = s->txint_seen;
         escc_update_irq(s);
         s->tx = val;
         if (s->wregs[W_TXCTRL2] & TXCTRL2_TXEN) { /* tx enabled */
             if (s->wregs[W_MISC2] & MISC2_LCL_LOOP) {
-                serial_receive_byte(s, s->tx);
+                if (s->type == escc_kbd || s->type == escc_mouse) {
+                    put_queue(s, s->tx);    /* where its reads look */
+                } else {
+                    serial_receive_byte(s, s->tx);
+                }
             } else if (qemu_chr_fe_backend_connected(&s->chr)) {
                 /*
                  * XXX this blocks entire thread. Rewrite to use
@@ -829,9 +1084,28 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 handle_kbd_command(s, val);
             }
         }
-        s->rregs[R_STATUS] |= STATUS_TXEMPTY; /* Tx buffer empty */
-        s->rregs[R_SPEC] |= SPEC_ALLSENT; /* All sent */
-        set_txint(s);
+        if (serial->tx_pace_ns && s->type == escc_serial) {
+            /*
+             * The character takes a while to leave: the Tx buffer empties,
+             * and the Tx interrupt comes, after tx-pace-ns. Linux 2.0's zs
+             * driver sends one character per interrupt and returns from it
+             * with traps on before its rett: a Tx interrupt that is back at
+             * once nests there for every character, until the kernel stack
+             * runs out (Red Hat 5.1 and 5.2 at the installer's first screen).
+             * The byte itself has gone to the backend above, also when the
+             * guest writes while the buffer is still full. Off by default:
+             * it caps interrupt-driven output at one character per
+             * tx-pace-ns, and a guest that powers off right after writing
+             * loses what its tty layer still holds.
+             */
+            s->rregs[R_STATUS] &= ~STATUS_TXEMPTY;
+            s->rregs[R_SPEC] &= ~SPEC_ALLSENT;
+            escc_update_dreq(s);
+            timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                   serial->tx_pace_ns);
+            break;
+        }
+        escc_tx_done(s);
         break;
     default:
         break;
@@ -852,9 +1126,20 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
     s = &serial->chn[channel];
     switch (saddr) {
     case SERIAL_CTRL:
+        if (s->reg == R_RXBUF) {
+            /* RR8 is the Rx buffer: the same as a read of the data port */
+            s->reg = 0;
+            return escc_mem_read(opaque, addr | (1 << reg_shift(serial)), size);
+        }
         if (s->reg == R_IVEC || s->reg == R_INTR) {
             /* The guest may have changed which interrupts are enabled */
             escc_update_intr_regs(s);
+            escc_txint_read(s);
+            escc_txint_read(s->otherchn);
+        } else if (s->reg == R_STATUS &&
+                   (s->rregs[R_STATUS] & STATUS_TXEMPTY)) {
+            /* it has seen that the last character is out */
+            s->txint_unseen = false;
         }
         trace_escc_mem_readb_ctrl(CHN_C(s), s->reg, s->rregs[s->reg]);
         ret = s->rregs[s->reg];
@@ -863,6 +1148,7 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
     case SERIAL_DATA:
         s->rregs[R_STATUS] &= ~STATUS_RXAV;
         clr_rxint(s);
+        escc_update_dreq(s);
         if (s->type == escc_kbd || s->type == escc_mouse) {
             ret = get_queue(s);
         } else {
@@ -875,6 +1161,21 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
         break;
     }
     return 0;
+}
+
+static hwaddr escc_data_addr(ESCCState *s, ESCCChnID chn)
+{
+    return (1 << reg_shift(s)) | ((chn == escc_chn_a) << chn_shift(s));
+}
+
+uint8_t escc_dma_read(ESCCState *s, ESCCChnID chn)
+{
+    return escc_mem_read(s, escc_data_addr(s, chn), 1);
+}
+
+void escc_dma_write(ESCCState *s, ESCCChnID chn, uint8_t val)
+{
+    escc_mem_write(s, escc_data_addr(s, chn), val, 1);
 }
 
 static const MemoryRegionOps escc_mem_ops = {
@@ -909,6 +1210,7 @@ static void serial_receive_byte(ESCCChannelState *s, int ch)
     s->rregs[R_STATUS] |= STATUS_RXAV;
     s->rx = ch;
     set_rxint(s);
+    escc_update_dreq(s);
 }
 
 /*
@@ -921,12 +1223,12 @@ static void serial_receive_break(ESCCChannelState *s)
     trace_escc_serial_break(CHN_C(s), 1);
     if (!s->brk) {
         s->brk = true;
-        s->brk_wait = (s->wregs[W_INTR] & INTR_INTALL) &&
-                      (s->wregs[W_EXTINT] & EXTINT_BRKINT);
+        s->brk_wait = true;
         escc_update_ext(s);
     }
     timer_mod(s->brk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                            escc_char_time_ns(s));
+                            (s->brk_ms ? s->brk_ms * (int64_t)SCALE_MS :
+                                         escc_char_time_ns(s)));
 }
 
 static void serial_receive1(void *opaque, const uint8_t *buf, int size)
@@ -964,6 +1266,42 @@ static const VMStateDescription vmstate_escc_chn_break = {
     }
 };
 
+static bool escc_chn_tx_needed(void *opaque)
+{
+    ESCCChannelState *s = opaque;
+
+    return s->tx_timer && timer_pending(s->tx_timer);
+}
+
+static const VMStateDescription vmstate_escc_chn_tx = {
+    .name = "escc_chn/tx",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = escc_chn_tx_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(tx_timer, ESCCChannelState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool escc_chn_brg_needed(void *opaque)
+{
+    ESCCChannelState *s = opaque;
+
+    return s->brg_timer && timer_pending(s->brg_timer);
+}
+
+static const VMStateDescription vmstate_escc_chn_brg = {
+    .name = "escc_chn/brg",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = escc_chn_brg_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(brg_timer, ESCCChannelState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_escc_chn = {
     .name = "escc_chn",
     .version_id = 2,
@@ -983,7 +1321,27 @@ static const VMStateDescription vmstate_escc_chn = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_escc_chn_break,
+        &vmstate_escc_chn_tx,
+        &vmstate_escc_chn_brg,
         NULL
+    }
+};
+
+static bool escc_mie_needed(void *opaque)
+{
+    ESCCState *s = opaque;
+
+    return s->master_ie;
+}
+
+static const VMStateDescription vmstate_escc_mie = {
+    .name = "escc/mie",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = escc_mie_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(mie, ESCCState),
+        VMSTATE_END_OF_LIST()
     }
 };
 
@@ -995,6 +1353,10 @@ static const VMStateDescription vmstate_escc = {
         VMSTATE_STRUCT_ARRAY(chn, ESCCState, 2, 2, vmstate_escc_chn,
                              ESCCChannelState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_escc_mie,
+        NULL
     }
 };
 
@@ -1208,6 +1570,12 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
             }
             /* Indicate we have a supported button event */
             s->sunmouse_buttons |= 0x80;
+        } else if (s->sunmouse_wheel && evt->btn.down) {
+            if (evt->btn.button == INPUT_BUTTON_WHEEL_UP) {
+                s->sunmouse_dz--;
+            } else if (evt->btn.button == INPUT_BUTTON_WHEEL_DOWN) {
+                s->sunmouse_dz++;
+            }
         }
         break;
 
@@ -1221,22 +1589,89 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
 #define SUNMOUSE_PACKET 5
 
 /*
- * Send the motion and the buttons as one packet. While the guest has two
- * packets or more to read, motion alone waits and adds up, so a burst of
- * host events can't fill the queue and leave the pointer behind the mouse.
- * get_queue() sends what waited, and what did not fit in one packet, once
- * the guest has read everything.
+ * No Sun mouse has a wheel, and the protocol has no place for one. With the
+ * property sunmouse-wheel, a byte of its own between two packets carries it:
+ * 0x90 plus the steps as a signed number of four bits, 1 to 7 down and -1 to
+ * -7 up. A driver that does not know it skips it, because it waits for a
+ * start byte there: SunOS, Solaris and NeXTSTEP take 0x80 to 0x8f, Linux 0x80
+ * to 0x87, NetBSD 0x80 to 0x8f and 0xc0 to 0xcf.
  */
+#define SUNMOUSE_WHEEL 0x90
+
+/*
+ * Give the guest what its receiver takes of the packet on the line. A
+ * break waits until the guest has read the characters before it, and the
+ * rest of the packet until the break is over (escc_break_end()).
+ */
+static void sunmouse_feed(ESCCChannelState *s)
+{
+    while (s->sunmouse_line_pos < s->sunmouse_line_len) {
+        uint16_t c = s->sunmouse_line[s->sunmouse_line_pos];
+
+        if (c == SUN_SERIAL_RX_BREAK) {
+            if (s->queue.count || s->brk) {
+                return;
+            }
+            s->sunmouse_line_pos++;
+            serial_receive_break(s);
+            return;
+        }
+        if (s->queue.count >= ESCC_SERIO_QUEUE_SIZE) {
+            return;
+        }
+        put_queue(s, c);
+        s->sunmouse_line_pos++;
+    }
+}
+
+/*
+ * Send the motion and the buttons as one packet. While the guest has two
+ * packets or more to read, or the last packet is not all through, motion
+ * alone waits and adds up, so a burst of host events can't fill the queue
+ * and leave the pointer behind the mouse. get_queue() sends what waited,
+ * and what did not fit in one packet, once the guest has read everything.
+ * A packet that ends in a break is through when the break is over: no
+ * character crosses the line while it is at space, and the next packet
+ * comes at the rate the guest set at the break.
+ *
+ * The mouse sends at 1200 baud, 8N1, whatever the channel is set up for:
+ * at another rate the receiver gets what a real one would, other
+ * characters and breaks (sun_serial_rx()).
+ */
+/*
+ * Split a movement of -127 to 127 over the two pairs of a packet. Linux
+ * expects the second pair to go on like the first: if it is empty, the
+ * pointer goes half as far again and then back, and where the screen ends
+ * only the way back is seen. Two thirds and one third avoid that, and leave
+ * little for Linux to correct with the next packet.
+ *
+ * NetBSD takes 0x80 to 0x8f and 0xc0 to 0xcf for the first byte of a packet
+ * wherever they come, and is then out of step: neither part is one of them.
+ */
+static int sunmouse_first(int d)
+{
+    int first = d - d / 3;
+
+    return first <= -49 && first >= -64 ? -48 : first;
+}
+
 static void sunmouse_send(ESCCChannelState *s)
 {
-    int ch;
+    static const int rx_bits[4] = { 5, 7, 6, 8 };    /* WR3 bits 7-6 */
+    QEMUSerialSetParams ssp;
+    uint8_t pkt[1 + SUNMOUSE_PACKET];
+    int n = 0, dx, dy, dz;
 
-    if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 &&
+    if (s->sunmouse_line_pos < s->sunmouse_line_len || s->brk) {
+        /* The last packet, or the break that ends it, is still on its way */
+        return;
+    }
+    if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 && s->sunmouse_dz == 0 &&
         (s->sunmouse_buttons & 0x80) == 0) {
         /* Nothing to do after button event filter */
         return;
     }
-    if (s->queue.count > ESCC_SERIO_QUEUE_SIZE - SUNMOUSE_PACKET) {
+    if (s->queue.count > ESCC_SERIO_QUEUE_SIZE - SUNMOUSE_PACKET - 1) {
         /* Half a packet would put the guest out of step with the stream */
         return;
     }
@@ -1245,28 +1680,40 @@ static void sunmouse_send(ESCCChannelState *s)
         return;
     }
 
-    /* Clear our button event flag */
-    s->sunmouse_buttons &= ~0x80;
-    trace_escc_sunmouse_event(s->sunmouse_dx, s->sunmouse_dy,
-                              s->sunmouse_buttons);
-    ch = 0x80 | 0x7; /* protocol start byte, no buttons pressed */
-    ch ^= s->sunmouse_buttons;
-    put_queue(s, ch);
+    if (s->sunmouse_dz) {
+        dz = MAX(-7, MIN(7, s->sunmouse_dz));
+        s->sunmouse_dz -= dz;
+        trace_escc_sunmouse_wheel(dz);
+        pkt[n++] = SUNMOUSE_WHEEL | (dz & 0xf);
+    }
+    if (s->sunmouse_dx || s->sunmouse_dy || (s->sunmouse_buttons & 0x80)) {
+        /* Clear our button event flag */
+        s->sunmouse_buttons &= ~0x80;
+        trace_escc_sunmouse_event(s->sunmouse_dx, s->sunmouse_dy,
+                                  s->sunmouse_buttons);
+        /* protocol start byte, no buttons pressed */
+        pkt[n++] = (0x80 | 0x7) ^ s->sunmouse_buttons;
 
-    ch = MAX(-127, MIN(127, s->sunmouse_dx));
-    put_queue(s, ch & 0xff);
-    s->sunmouse_dx -= ch;
+        /* SunOS adds both pairs in one signed byte: 127 is the most */
+        dx = MAX(-127, MIN(127, s->sunmouse_dx));
+        dy = MAX(-127, MIN(127, s->sunmouse_dy));
+        s->sunmouse_dx -= dx;
+        s->sunmouse_dy -= dy;
 
-    ch = MAX(-127, MIN(127, s->sunmouse_dy));
-    put_queue(s, ch & 0xff);
-    s->sunmouse_dy -= ch;
+        pkt[n++] = sunmouse_first(dx);
+        pkt[n++] = sunmouse_first(dy);
+        pkt[n++] = dx - sunmouse_first(dx);
+        pkt[n++] = dy - sunmouse_first(dy);
+    }
 
-    /*
-     * The second pair stays empty: SunOS adds both pairs of a packet in
-     * one signed byte and stops at 127, so it would lose what is more.
-     */
-    put_queue(s, 0);
-    put_queue(s, 0);
+    escc_get_parameters(s, &ssp);
+    s->sunmouse_line_len = sun_serial_rx(pkt, n, ssp.speed,
+                                         rx_bits[s->wregs[W_RXCTRL] >> 6],
+                                         ssp.parity, s->sunmouse_line,
+                                         ESCC_SUNMOUSE_LINE);
+    s->sunmouse_line_pos = 0;
+    trace_escc_sunmouse_line(ssp.speed, s->sunmouse_line_len);
+    sunmouse_feed(s);
 }
 
 static void sunmouse_sync(DeviceState *dev)
@@ -1293,6 +1740,12 @@ static void escc_init1(Object *obj)
     }
     s->chn[0].otherchn = &s->chn[1];
     s->chn[1].otherchn = &s->chn[0];
+    for (i = 0; i < 2; i++) {
+        ESCCChannelState *cs = &s->chn[i == escc_chn_a];
+
+        qdev_init_gpio_out_named(DEVICE(obj), &cs->rx_dreq, ESCC_RX_DREQ, 1);
+        qdev_init_gpio_out_named(DEVICE(obj), &cs->tx_dreq, ESCC_TX_DREQ, 1);
+    }
 
     sysbus_init_mmio(dev, &s->mmio);
 }
@@ -1304,14 +1757,32 @@ static void escc_realize(DeviceState *dev, Error **errp)
 
     s->chn[0].disabled = s->disabled;
     s->chn[1].disabled = s->disabled;
+    s->chn[0].brk_ms = s->break_ms;
+    s->chn[1].brk_ms = s->break_ms;
+    s->chn[0].vector_readback = s->vector_readback;
+    s->chn[1].vector_readback = s->vector_readback;
+    s->chn[0].honor_mie = s->honor_mie;
+    s->chn[1].honor_mie = s->honor_mie;
 
     memory_region_init_io(&s->mmio, OBJECT(dev), &escc_mem_ops, s, "escc",
                           ESCC_SIZE << s->it_shift);
 
     for (i = 0; i < 2; i++) {
+        s->chn[i].rtxc_hz = s->rtxc_frequency;
         s->chn[i].brk_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                            escc_break_timer, &s->chn[i]);
+        s->chn[i].tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                          escc_tx_timer, &s->chn[i]);
+        if (s->chn[i].type == escc_mouse) {
+            s->chn[i].clock = s->frequency / 2;
+        }
+        if (s->brg_zero_count && s->frequency) {
+            s->chn[i].brg_hz = s->frequency;
+            s->chn[i].brg_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                               escc_brg_timer, &s->chn[i]);
+        }
         if (qemu_chr_fe_backend_connected(&s->chn[i].chr)) {
+            s->chn[i].lines_on = s->modem_lines;
             s->chn[i].clock = s->frequency / 2;
             qemu_chr_fe_set_handlers(&s->chn[i].chr, serial_can_receive,
                                      serial_receive1, serial_event, NULL,
@@ -1333,10 +1804,31 @@ static void escc_realize(DeviceState *dev, Error **errp)
 
 static const Property escc_properties[] = {
     DEFINE_PROP_UINT32("frequency", ESCCState, frequency,   0),
+    /* the clock at RTxC, for a baud rate generator that runs from it (0: PCLK) */
+    DEFINE_PROP_UINT32("rtxc-frequency", ESCCState, rtxc_frequency, 0),
     DEFINE_PROP_UINT32("it_shift",  ESCCState, it_shift,    0),
     DEFINE_PROP_BOOL("bit_swap",    ESCCState, bit_swap,    false),
+    /*
+     * RR2 as the datasheet has it: channel A reads WR2 back, channel B
+     * carries WR2's other bits.  The Lisa's software needs it.
+     */
+    DEFINE_PROP_BOOL("vector-readback", ESCCState, vector_readback, false),
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
+    /* a port with a character device has a terminal: DCD, SYNC and CTS on */
+    DEFINE_PROP_BOOL("modem-lines", ESCCState, modem_lines, false),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
+    DEFINE_PROP_BOOL("master-ie", ESCCState, master_ie, false),
+    DEFINE_PROP_UINT64("tx-pace-ns", ESCCState, tx_pace_ns, 0),
+    DEFINE_PROP_UINT32("break-ms",  ESCCState, break_ms, 0),
+    DEFINE_PROP_BOOL("brg-zero-count", ESCCState, brg_zero_count, false),
+    DEFINE_PROP_BOOL("honor-mie", ESCCState, honor_mie, false),
+    DEFINE_PROP_BOOL("sunmouse-wheel", ESCCState, chn[0].sunmouse_wheel,
+                     false),
+    /*
+     * A pseudo IACK port that puts WR2 on the bus unmodified (MVME1600's
+     * SCC IRQ test sweeps every value of WR2 and compares it verbatim).
+     */
+    DEFINE_PROP_BOOL("iack-wr2", ESCCState, iack_wr2, false),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
     DEFINE_PROP_UINT32("chnAtype",  ESCCState, chn[1].type, 0),
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),

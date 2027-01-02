@@ -40,6 +40,8 @@
 #include "trace.h"
 
 #define POINTER_HOME_PACKET     100     /* counts per homing packet */
+#define POINTER_HOME_TAKEN_MS   10000   /* the guest may read them slowly */
+#define POINTER_STEP_TAKEN_MS   200     /* ... and a step */
 #define POINTER_HOME_ROUNDS     8       /* closed loop: homing rounds at most */
 #define POINTER_STALE_MS        10000
 #define POINTER_LOOP_CAP        40      /* largest closed-loop move */
@@ -48,6 +50,7 @@
 #define POINTER_SETTLE_MS       150
 #define POINTER_IMAGE_HOLD_MS   60      /* a new cursor image holds this long */
 #define POINTER_IMAGE_SETTLE_MS 600     /* and settles in this time at most */
+#define POINTER_SHOW_WAIT_MS    500     /* a hidden cursor may come back */
 #define POINTER_CAL_DIST        48      /* counts each step test covers */
 #define POINTER_CAL_SLACK       2       /* px two travels may differ */
 #define POINTER_CAL_BAND        0.2     /* ... and a part of the travel, more
@@ -62,6 +65,30 @@
 #define POINTER_CAL_MIN_PX      4       /* px the step test must travel */
 #define POINTER_CAL_MAX_MOVES   150     /* moves of the gain test at most */
 #define POINTER_CAL_STEP_MAX    16      /* counts; 800 px/s at 1 px a count */
+#define POINTER_CAL_SPLIT       96      /* counts of the test of steps along
+                                           one axis (see QemuPointer.split) */
+#define POINTER_SPLIT_MIN       0.4     /* ... which go this part as far
+                                           as across both, at least */
+/*
+ * Long moves on a guest that speeds up big steps (see pointer_co_fast):
+ * a move that would take POINTER_FAST_FROM small steps or more goes in
+ * at most POINTER_FAST_PARTS parts of big ones, until POINTER_FAST_FINE
+ * small ones are left.  A first part of POINTER_FAST_RECAL_PX or more
+ * that went POINTER_FAST_RECAL times as far as meant, or that part of
+ * it: the guest's mouse speed changed, so lemu measures again.  A look
+ * POINTER_FAST_TRUST_PX, or POINTER_FAST_TRUST of the part, from where
+ * the part should end looks again.
+ */
+#define POINTER_FAST_SIZES      3       /* big steps a guest speeds up, kept */
+#define POINTER_FAST_FROM       48
+#define POINTER_FAST_FINE       16
+#define POINTER_FAST_MIN        3       /* big steps a part takes at least */
+#define POINTER_FAST_PARTS      4
+#define POINTER_FAST_RECAL      1.8
+#define POINTER_FAST_RECAL_PX   150
+#define POINTER_FAST_LEARN_PX   64      /* px of a part a look learns from */
+#define POINTER_FAST_TRUST_PX   16
+#define POINTER_FAST_TRUST      0.35
 #define POINTER_DRIFT_SLACK     1.0     /* px of drift that homing must save */
 #define POINTER_CHECK_EVERY     300     /* px of open loop travel per check */
 #define POINTER_WAY_SPREAD      0.1     /* first guess of the spread of what
@@ -86,10 +113,20 @@
 #define POINTER_GAIN_MIN        0.05    /* px per count we believe */
 #define POINTER_GAIN_MAX        20.0
 #define POINTER_GAIN_FIRST      0.25    /* the first homing covers this */
+#define POINTER_GAIN_LEARN_PX   160     /* px of travel on an axis a look
+                                           checks the gain by */
+#define POINTER_GAIN_AGREE      0.03    /* a part the gain may be off, and
+                                           what the looks see, for it to
+                                           agree */
+#define POINTER_GAIN_FIX_MAX    1.25    /* looks change it this much at most */
+#define POINTER_GAIN_SNAP       0.01    /* ... to a simple fraction this near */
+#define POINTER_GAIN_LOOKS      4       /* looks that check it, at most */
 #define POINTER_SHAPES          16      /* cursor images it keeps hotspots of */
 #define POINTER_PROBES          4       /* closed loop: steps sent again */
 #define POINTER_HOT_HOMINGS     2       /* closed loop: homings in one move */
 #define POINTER_GLIDE_TICK_MS   16      /* natural: time between moves */
+#define POINTER_ABS_DRAG_PX     16      /* absolute, a button held: px a step */
+#define POINTER_ABS_DRAG_REST_MS 100    /* ... and a rest at the end */
 /*
  * ... in the open loop: 4 or 2 moves each frame of a 30 fps video, so
  * the pointer goes as far in each frame and does not judder
@@ -141,6 +178,7 @@ typedef struct QemuPointer {
     uint64_t foreign;
     QemuPointerMethod method;
     bool unknown_told;          /* qemu_pointer_unknown_once() said so */
+    bool cursor_shown;          /* the card's cursor showed at the last look */
     /*
      * Closed loop: the hotspot of each cursor image seen.  A guest
      * may load another image, with its hotspot elsewhere, for each
@@ -152,10 +190,61 @@ typedef struct QemuPointer {
     /* open loop: the biggest step the guest takes as it is; 0: unknown */
     bool cal_done;
     int cal_step;
+    bool ones_apart;            /* single counts must not come close together */
     double gain_x, gain_y;      /* px one count moves; 0: unknown */
     double err_x, err_y;        /* how far off the gain may be, as a part */
     double drift;               /* px the position may be off, from that */
     int cal_w, cal_h;           /* the screen size it was measured at */
+    /*
+     * open loop: bigger steps the guest speeds up (Mac OS, X), biggest
+     * first, and how much further a count went in each (both axes at
+     * once) than in steps of one, as calibration measured; long moves
+     * go most of the way in them.  fast_n 0: none.
+     */
+    /*
+     * open loop: the guest speeds up a step of one count across both
+     * axes at once, as it does steps of 2 (Mac OS takes one of 1,1 half
+     * again as far as one of 1,0): small steps go one axis at a time,
+     * and the gain is theirs
+     */
+    bool split;
+    int fast_n;
+    int fast_step[POINTER_FAST_SIZES];
+    double fast_k[POINTER_FAST_SIZES];  /* ... as a part of the gain */
+    /*
+     * looks after big steps that found nothing in a row: from
+     * POINTER_FAST_FAILS on, moves go in small steps, until a look finds
+     * the pointer again
+     */
+    int fast_fails;
+    /*
+     * calibration could not measure, and nothing measured before was
+     * kept: the gain is a guess (a count is a pixel), so moves look
+     */
+    bool cal_failed;
+    int cal_fails;              /* calibrations in a row that failed so */
+    /* measure again at the next move that may: a look found it far off */
+    bool recal;
+    /*
+     * a calibration again after big steps lost the pointer failed: that
+     * does not measure again, till a look after big steps finds it
+     */
+    bool recal_lost_failed;
+    /*
+     * open loop: the moves since the pointer was at a known place, for
+     * a look to check the gain by: that place, px it may be off, and the
+     * counts sent since, added up with and without their sign.  False
+     * once anything else moved the pointer, as a hop or a natural move.
+     */
+    bool meas;
+    int meas_x, meas_y, meas_slack;
+    int meas_nx, meas_ny, meas_ax, meas_ay;
+    double meas_g;              /* px a count across that the last look
+                                   which disagreed saw; 0: none */
+    bool gain_sure;             /* a look agreed with the gain */
+    int gain_looks;             /* looks that checked it */
+    bool stale_blind;           /* a look for an old position failed:
+                                   home without one, till a look works */
     /*
      * closed loop: px a count moved, across and down, in steps whose
      * bigger axis had n counts; 0: not seen.  A guest that speeds up
@@ -246,6 +335,8 @@ static void pointer_reset(void *opaque)
         p->known = false;
         p->n_hot = 0;
         p->cal_done = false;    /* another guest may boot */
+        p->recal = p->recal_lost_failed = false;
+        p->cal_fails = 0;
         memset(p->step_gain, 0, sizeof(p->step_gain));
         p->unknown_told = false;
     }
@@ -295,6 +386,20 @@ static void pointer_set(QemuPointer *p, int x, int y, int w, int h,
     p->live_known = true;
     p->live_x = x;
     p->live_y = y;
+    p->meas = false;
+}
+
+/*
+ * The pointer is at @x, @y, give or take @slack px: moves from here
+ * count for checking the gain
+ */
+static void pointer_meas_start(QemuPointer *p, int x, int y, int slack)
+{
+    p->meas = true;
+    p->meas_x = x;
+    p->meas_y = y;
+    p->meas_slack = slack;
+    p->meas_nx = p->meas_ny = p->meas_ax = p->meas_ay = 0;
 }
 
 /* A batch got to a step that should have put the pointer at @x, @y */
@@ -350,7 +455,9 @@ static void pointer_found(QemuPointer *p, int x, int y, int w, int h)
     p->look_dy = p->live_known ? y - p->live_y : 0;
     p->looks++;
     p->unseen = 0;
+    p->stale_blind = false;
     pointer_set(p, x, y, w, h, QEMU_POINTER_OPEN_LOOP);
+    pointer_meas_start(p, x, y, POINTER_CHECK_CORNER);
 }
 
 /*
@@ -379,6 +486,7 @@ void qemu_pointer_opts_init(QemuPointerOpts *o)
     o->scatter_px = 0;
     o->dragging = false;
     o->check = false;
+    o->check_unsure = false;
     o->look = true;
 }
 
@@ -909,20 +1017,115 @@ static int clamp_step(int d, int cap)
     return MAX(-cap, MIN(cap, d));
 }
 
-/* Push toward a corner, twice the screen for a guest moving @gain px/count */
+/*
+ * Closed loop: the hotspot of the cursor @cs, if known.  A card that
+ * reports the pointer itself (exact) has it at the box's corner.
+ */
+static bool pointer_cursor_hot(QemuPointer *p, const QemuCursorState *cs,
+                               PointerHot *hot)
+{
+    if (cs->exact) {
+        hot->shape = cs->shape;
+        hot->x = hot->y = 0;
+        return true;
+    }
+    return pointer_hot_get(p, cs->shape, hot);
+}
+
+/*
+ * Closed loop: how far @t is from the hotspot at @c along one axis, 0
+ * when an exact cursor's box of @size px covers it
+ */
+static int pointer_off(const QemuCursorState *cs, int t, int c, int size)
+{
+    return cs->exact && t >= c && t < c + MAX(size, 1) ? 0 : t - c;
+}
+
+/* ... and the counts that take an exact cursor there, one per box */
+static int pointer_off_counts(const QemuCursorState *cs, int d, int size)
+{
+    size = cs->exact ? MAX(size, 1) : 1;
+    return d >= 0 ? d / size : -((-d + size - 1) / size);
+}
+
+/*
+ * One step of a move that lemu counts on.  An ADB mouse that gets two
+ * steps between the guest's polls passes them on as one, and a guest
+ * that speeds up big steps (A/UX) moves that one further: so the next
+ * step waits until the guest has this one.
+ */
+static void pointer_add_step(QemuInputBatch *b, int sx, int sy)
+{
+    qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+    qemu_input_batch_taken(b, POINTER_STEP_TAKEN_MS);
+}
+
+/*
+ * Steps for @nx, @ny counts, @step at most, each followed by a pause of
+ * @delay_ms; with @split one axis at a time, in the order a straight
+ * line takes, as a step across both is bigger on such a guest.  After
+ * each, note where it should put the pointer: from @x0, @y0 at @gx, @gy
+ * px a count (@gx 0: do not).  Returns the count of steps.
+ */
+static int pointer_add_line(QemuInputBatch *b, int nx, int ny, int step,
+                            bool split, int delay_ms, double x0, double y0,
+                            double gx, double gy, int w, int h)
+{
+    int sx = 0, sy = 0, n = 0;
+
+    while (sx != nx || sy != ny) {
+        int dx = clamp_step(nx - sx, step);
+        int dy = clamp_step(ny - sy, step);
+
+        if (split && dx && dy) {
+            /* the axis that is further behind the line */
+            if (fabs((double)(sx + dx) / nx - (double)sy / ny) <=
+                fabs((double)(sy + dy) / ny - (double)sx / nx)) {
+                dy = 0;
+            } else {
+                dx = 0;
+            }
+        }
+        pointer_add_step(b, dx, dy);
+        sx += dx;
+        sy += dy;
+        if (gx > 0) {
+            pointer_add_note(b, x0 + sx * gx, y0 + sy * gy, w, h);
+        }
+        qemu_input_batch_delay(b, delay_ms);
+        n++;
+    }
+    return n;
+}
+
+/*
+ * Push toward a corner, twice the screen for a guest moving @gain px/count.
+ * Across first, then along the side edge: a push into both at once runs
+ * along the top edge, over a menu bar, and GEM opens a menu on hover.
+ */
 static void pointer_add_homing(QemuInputBatch *b, int w, int h,
                                int dir, double gain, int delay_ms)
 {
-    int n = DIV_ROUND_UP((int)(2 * MAX(w, h) / MAX(gain, POINTER_GAIN_MIN)),
-                         POINTER_HOME_PACKET);
+    double g = MAX(gain, POINTER_GAIN_MIN);
+    int nx = DIV_ROUND_UP((int)(2 * w / g), POINTER_HOME_PACKET);
+    int ny = DIV_ROUND_UP((int)(2 * h / g), POINTER_HOME_PACKET);
     int i;
 
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < nx; i++) {
         qemu_input_batch_move(b, INPUT_EVENT_KIND_REL,
-                              dir * POINTER_HOME_PACKET,
+                              dir * POINTER_HOME_PACKET, 0);
+        qemu_input_batch_delay(b, delay_ms);
+    }
+    for (i = 0; i < ny; i++) {
+        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, 0,
                               dir * POINTER_HOME_PACKET);
         qemu_input_batch_delay(b, delay_ms);
     }
+    /*
+     * An ADB mouse gives the guest 63 counts a poll: the next steps
+     * would take from what it still holds, and be lost at the corner
+     */
+    qemu_input_batch_taken(b, POINTER_HOME_TAKEN_MS);
 }
 
 static void pointer_add_abs(QemuInputBatch *b, int x, int y, int w, int h)
@@ -945,6 +1148,7 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
                                              Error **errp)
 {
     QemuInputBatch *b = qemu_input_batch_new(p->con);
+    bool rest = false;
 
     /* natural: glide from where it is; from nowhere known, it jumps */
     if (o->natural && pointer_valid(p, w, h) && (p->x != x || p->y != y)) {
@@ -963,8 +1167,30 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
             }
             qemu_input_batch_delay(b, POINTER_GLIDE_TICK_MS);
         }
+    } else if (o->dragging && pointer_valid(p, w, h) &&
+               (p->x != x || p->y != y)) {
+        /*
+         * direct, with a button held: a straight line, a step each tick,
+         * then a rest. A guest that follows the pointer while a button is
+         * down may take one jump for no move at all: olvwm under MachTen
+         * moves no window, Mac OS opens no submenu
+         */
+        int n = DIV_ROUND_UP(MAX(abs(x - p->x), abs(y - p->y)),
+                             POINTER_ABS_DRAG_PX);
+        int i;
+
+        for (i = 1; i < n; i++) {
+            pointer_add_abs(b, p->x + (x - p->x) * i / n,
+                            p->y + (y - p->y) * i / n, w, h);
+            res->steps++;
+            qemu_input_batch_delay(b, POINTER_GLIDE_TICK_MS);
+        }
+        rest = true;
     }
     pointer_add_abs(b, x, y, w, h);
+    if (rest) {
+        qemu_input_batch_delay(b, POINTER_ABS_DRAG_REST_MS);
+    }
     if (!qemu_input_co_run(ctx, b, errp)) {
         p->known = false;
         return false;
@@ -983,6 +1209,10 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_CELL_GAP        1       /* cells between changes of a group */
 #define POINTER_SHIFT_MAX       96      /* px the wiggle may move the pointer */
 #define POINTER_MOVED_MIN       4       /* pixels that must move with it */
+#define POINTER_MOVED_PART      4       /* a change that a move fits in less
+                                           than 1/this of its pixels ... */
+#define POINTER_UNFIT_PART      20      /* ... and leaves more than 1/this
+                                           unfit, changed in place */
 #define POINTER_DRAW_MAX_MS     1000    /* a busy guest may draw this late */
 #define POINTER_DRAWN_AROUND_PX 32      /* a look waits for a change this far
                                            past where the pointer may be */
@@ -1069,6 +1299,17 @@ typedef struct PointerMoved {
     bool middle;                /* the hotspot is in the image's middle */
     bool bar;                   /* ... on the bars of a resize pointer */
     bool side;                  /* ... in the middle of one side */
+    /*
+     * it moved as the pointer does; else it is one small change, taken
+     * for the pointer without @hot, and @dx, @dy are 0
+     */
+    bool moved;
+    /*
+     * not found: the pointer may have changed its shape on the way, or
+     * what it went onto changed (a window's frame lights up), so a
+     * wiggle another way may find it
+     */
+    bool turn;
 } PointerMoved;
 
 static inline uint32_t pointer_old(const PointerDiff *d, int x, int y)
@@ -1127,9 +1368,18 @@ static int pointer_moved_score(const PointerDiff *d, int x0, int y0,
             for (y = MAX(y0, -dy); y <= y1 && y + dy < d->h; y++) {
                 for (x = MAX(x0, -dx); x <= x1 && x + dx < d->w; x++) {
                     uint32_t old = pointer_old(d, x, y);
+                    uint32_t to = pointer_new(d, x + dx, y + dy);
 
+                    /*
+                     * It counts where it went only if that changed: on a
+                     * two-colour checkerboard (a Mac's grey desktop) a
+                     * pixel that changed is the colour of its neighbour
+                     * on the plain screen, so an odd shift would fit
+                     * every one
+                     */
                     if (old != pointer_new(d, x, y)) {
-                        n += old == pointer_new(d, x + dx, y + dy) ? 1 : -1;
+                        n += old != to ? -1 :
+                             pointer_old(d, x + dx, y + dy) != to;
                     }
                 }
             }
@@ -1164,6 +1414,40 @@ static int pointer_moved_away(const PointerDiff *d, int x0, int y0, int x1,
         }
     }
     return n;
+}
+
+/*
+ * Did @x0,@y0-@x1,@y1 change in place, as a label that shows a window's
+ * size while mwm resizes it, rather than move by @dx, @dy, the move that
+ * fits it best with @score?  A pointer image that moved fits that move
+ * in every changed pixel: where it was, its pixels show up moved; where
+ * it went, they came from there.  A label that changes in place fits
+ * some move by chance, but in few of its pixels (a small @score), and
+ * leaves many it does not fit either way.
+ */
+static bool pointer_in_place(const PointerDiff *d, int x0, int y0, int x1,
+                             int y1, int score, int dx, int dy)
+{
+    int changed = 0, unfit = 0, x, y;
+
+    for (y = y0; y <= y1; y++) {
+        for (x = x0; x <= x1; x++) {
+            uint32_t old = pointer_old(d, x, y), now = pointer_new(d, x, y);
+            bool fwd, rev;
+
+            if (old == now) {
+                continue;
+            }
+            changed++;
+            fwd = x + dx < 0 || x + dx >= d->w || y + dy < 0 ||
+                  y + dy >= d->h || old == pointer_new(d, x + dx, y + dy);
+            rev = x - dx < 0 || x - dx >= d->w || y - dy < 0 ||
+                  y - dy >= d->h || now == pointer_old(d, x - dx, y - dy);
+            unfit += !fwd && !rev;
+        }
+    }
+    return score * POINTER_MOVED_PART < changed &&
+           unfit * POINTER_UNFIT_PART > changed;
 }
 
 /*
@@ -2247,7 +2531,8 @@ static int pointer_group_parts(const PointerDiff *d, const int *cell, int gw,
  * the pointer's group is the one whose pixels moved with the mouse, so
  * a blinking text cursor elsewhere is not taken for part of it.  True
  * with @m, its hotspot as pointer_hotspot() guesses it with @hot, else
- * the top-left corner of the group; else @why says what was seen.
+ * the top-left corner of where it was; else @why says what was seen,
+ * and @m->turn whether the pointer may have changed its shape.
  */
 static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
                                bool hot, const PointerRange *r,
@@ -2266,6 +2551,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     g_autofree int *cell = NULL;        /* 0: same, -1: changed, n: group */
     g_autofree int *queue = NULL;
     int groups = 0, big = 0, moved_wrong = 0, far_off = 0, busy = 0, best = -1;
+    int in_place = 0;
     int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, bdx = 0, bdy = 0, x, y, i;
     int bdist = INT_MAX, bg = 0, cands = 0, part, np;
     PointerPart parts[POINTER_PARTS];
@@ -2423,6 +2709,14 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
                 trace_pointer_group(x0, y0, x1, y1, score, dx, dy, "not away");
                 continue;           /* where it went, not where it was */
             }
+            if (score >= POINTER_MOVED_MIN &&
+                pointer_in_place(&d, x0, y0, x1, y1, score, dx, dy)) {
+                trace_pointer_group(x0, y0, x1, y1, score, dx, dy,
+                                    "in place");
+                in_place += !part;
+                score = 0;
+                dx = dy = 0;
+            }
             if (r->near_r > 0 &&
                 (r->near_x < x0 - r->near_r || r->near_x > x1 + r->near_r ||
                  r->near_y < y0 - r->near_r || r->near_y > y1 + r->near_r)) {
@@ -2501,22 +2795,30 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         }
         *m = (PointerMoved) {
             .x0 = bx0, .y0 = by0, .x1 = bx1, .y1 = by1,
-            .dx = best >= POINTER_MOVED_MIN ? bdx : 0,
-            .dy = best >= POINTER_MOVED_MIN ? bdy : 0,
-            .hx = bx0, .hy = by0,
+            .moved = best >= POINTER_MOVED_MIN,
         };
+        if (m->moved) {
+            m->dx = bdx;
+            m->dy = bdy;
+        }
+        /* the group spans where it was and where it went */
+        m->hx = bx0 - MIN(0, m->dx);
+        m->hy = by0 - MIN(0, m->dy);
         if (hot) {
             pointer_hotspot(&d, bx0, by0, bx1, by1, bdx, bdy, r->shapes,
                             &m->hx, &m->hy, &m->middle, &m->bar, &m->side);
         }
         return true;
     }
+    m->turn = groups && (big || moved_wrong || (!far_off && busy < groups));
     if (!groups) {
         g_strlcpy(why, "nothing on the screen moved with the mouse",
                   why_size);
     } else if (big) {
-        g_strlcpy(why, "the screen changed too much while the mouse moved to"
-                  " find the pointer; try again when it is still", why_size);
+        g_strlcpy(why, "too much of the screen changed with the mouse to"
+                  " find the pointer, as when a window's outline follows it"
+                  " (a move or resize) or the screen was not still",
+                  why_size);
     } else if (moved_wrong) {
         g_strlcpy(why, "what moved with the mouse moved another way than"
                   " the pointer would, or the pointer changed its shape"
@@ -2528,10 +2830,15 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     } else if (busy == groups) {
         g_strlcpy(why, "all that changed also moves by itself, as an"
                   " animation", why_size);
+    } else if (in_place) {
+        g_strlcpy(why, "what changed with the mouse changed in place, as a"
+                  " label that shows a size or a position, and did not"
+                  " move as the pointer would", why_size);
     } else {
-        snprintf(why, why_size, "%d places on the screen changed while the"
-                 " mouse moved, and none moved with it; the pointer may have"
-                 " changed its shape there", groups);
+        snprintf(why, why_size, "%d place%s on the screen changed while"
+                 " the mouse moved, and none moved with it; the pointer may"
+                 " have changed its shape there", groups,
+                 groups == 1 ? "" : "s");
     }
     return false;
 }
@@ -2675,22 +2982,27 @@ pointer_co_drawn(QemuInputCtx *ctx, QemuConsole *con, pixman_image_t *ref,
     }
 }
 
+/*
+ * Move by @dx, @dy in steps of @step counts at most, @delay_ms apart,
+ * and return the screen once the guest drew it
+ */
 static pixman_image_t *coroutine_fn
 pointer_co_nudge(QemuInputCtx *ctx, QemuConsole *con, int dx, int dy,
-                 pixman_image_t *ref, int max_ms, Error **errp)
+                 int step, int delay_ms, pixman_image_t *ref, int max_ms,
+                 Error **errp)
 {
     QemuInputBatch *b = qemu_input_batch_new(con);
 
     /* in small steps, as a hand moves: some guests drop a big one */
     while (dx || dy) {
-        int sx = clamp_step(dx, POINTER_WIGGLE_STEP);
-        int sy = clamp_step(dy, POINTER_WIGGLE_STEP);
+        int sx = clamp_step(dx, step);
+        int sy = clamp_step(dy, step);
 
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         dx -= sx;
         dy -= sy;
-        if (dx || dy) {
-            qemu_input_batch_delay(b, POINTER_WIGGLE_STEP_MS);
+        if ((dx || dy) && delay_ms) {
+            qemu_input_batch_delay(b, delay_ms);
         }
     }
     if (!qemu_input_co_run(ctx, b, errp)) {
@@ -2806,6 +3118,51 @@ static pixman_image_t *coroutine_fn pointer_co_still(QemuInputCtx *ctx,
     return NULL;
 }
 
+/*
+ * A wiggle did not bring the pointer back to where it was (@m forward,
+ * @mb back, in @r): the guest lost a part of it, or still draws it, a
+ * part at a time, as X on a slow machine that reads the mouse now and
+ * then.  A moment later, if the screen around there changed, *@back is
+ * the screen then and *@late is true.  False only on error.
+ */
+static bool coroutine_fn pointer_co_late(QemuInputCtx *ctx, QemuConsole *con,
+                                         pixman_image_t **back,
+                                         const PointerMoved *m,
+                                         const PointerMoved *mb,
+                                         const PointerRange *r, bool *late,
+                                         Error **errp)
+{
+    int w = pixman_image_get_width(*back), h = pixman_image_get_height(*back);
+    int px = MAX(abs(r->x_lo), abs(r->x_hi));
+    int py = MAX(abs(r->y_lo), abs(r->y_hi));
+    pixman_image_t *later;
+
+    *late = false;
+    qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
+                              POINTER_DRAWN_MAX_MS * SCALE_MS);
+    if (ctx->cancelled) {
+        error_setg(errp, "cancelled");
+        return false;
+    }
+    later = qemu_console_co_capture(con, NULL, 1.0, errp);
+    if (!later) {
+        return false;
+    }
+    if (pixman_image_get_width(later) != w ||
+        pixman_image_get_height(later) != h ||
+        pointer_same_box(*back, later, MAX(0, MIN(m->x0, mb->x0) - px),
+                         MAX(0, MIN(m->y0, mb->y0) - py),
+                         MIN(w - 1, MAX(m->x1, mb->x1) + px),
+                         MIN(h - 1, MAX(m->y1, mb->y1) + py))) {
+        pixman_image_unref(later);
+        return true;
+    }
+    pixman_image_unref(*back);
+    *back = later;
+    *late = true;
+    return true;
+}
+
 /* How far a wiggle of @counts moves the pointer at @gain px a count */
 static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
 {
@@ -2828,7 +3185,31 @@ static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
  * else the top-left corner of the pointer image.  Either is where the
  * pointer is after the wiggle: a guest may lose a part of it.
  * *@sure_out: the image's shape told the hotspot; else it is a guess.
+ *
+ * A guest that speeds up steps of POINTER_WIGGLE_STEP counts (Mac OS
+ * does, by how fast they come) does not take them back alike, so the
+ * wiggle would move the pointer a few px: there it goes in the steps
+ * calibration found the guest takes as they are, as far as
+ * POINTER_WIGGLE_PX.  With a button held, as down a menu, it wiggles
+ * sideways only, so the pointer stays on the row.
+ *
+ * Where the pointer changes its shape on the way, as from an I-beam
+ * over text to a resize pointer on a window's frame in X, or what it
+ * goes onto changes (a frame that lights up), the wiggle shows no image
+ * that moved: then it wiggles half as far, the other way, up and left,
+ * then across the other diagonal, then down and right again, as one of
+ * them stays on what the pointer is over, even on a small button.
+ * While nothing is known of how the guest speeds the mouse up, these go
+ * in single counts: NeXTSTEP makes 120 px of 3 steps of 4 counts.
  */
+#define POINTER_WIGGLE_ONE_MS   20      /* between single counts: closer ones
+                                         * come to the guest as one */
+#define POINTER_WIGGLE_PX       8       /* px a wiggle in small steps goes */
+#define POINTER_WIGGLE_COUNTS   48      /* ... in this many counts at most */
+
+static const int pointer_turns[][2] = { { 1, 1 }, { -1, -1 }, { 1, -1 },
+                                        { -1, 1 }, { 1, 1 } };
+
 static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
                                          bool hot, double gx, double gy,
                                          int near_x, int near_y, int near_r,
@@ -2842,8 +3223,11 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     PointerShape *shapes = p ? p->shapes : NULL;
     PointerRange fwd, rev;
     char why[160];
-    bool on;
-    int i;
+    bool on, flat = qemu_input_button_held(con);
+    int wig_counts = POINTER_WIGGLE, wig_step = POINTER_WIGGLE_STEP;
+    int wig_ms = POINTER_WIGGLE_STEP_MS, dir = 1;
+    int grow = 0, turn = 0, turns = flat ? 3 : ARRAY_SIZE(pointer_turns);
+    bool found, waited, late, measured = false;
 
     if (sure_out) {
         *sure_out = false;
@@ -2853,24 +3237,64 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         *how = "display cursor";
         return true;
     }
+    if (p && p->cal_done && p->cal_w == w && p->cal_h == h &&
+        p->cal_step && p->cal_step < POINTER_WIGGLE_STEP && gx > 0 &&
+        gy > 0) {
+        measured = true;
+        wig_step = p->cal_step;
+        if (qemu_input_rel_paced(con)) {
+            wig_ms = 0;         /* each step waits for the guest to take it */
+        }
+        if (wig_step == 1 && p->ones_apart) {
+            wig_ms = POINTER_WIGGLE_ONE_MS;     /* ... and may add them up */
+        }
+        wig_counts = MAX(POINTER_WIGGLE,
+                         MIN(POINTER_WIGGLE_COUNTS,
+                             (int)ceil(POINTER_WIGGLE_PX /
+                                       (flat ? gx : MIN(gx, gy)))));
+        wig_counts = QEMU_ALIGN_UP(wig_counts, wig_step);
+    }
+    /* sideways, where there is room */
+    if (flat && near_r && near_x >= w - POINTER_WIGGLE_MAX_BOX) {
+        dir = -1;
+    }
     g_strlcpy(why, "nothing on the screen moved with the mouse", sizeof(why));
     /*
      * Look again if something else changed just then, or the guest lags
-     * or loses most of the wiggle: longer each time
+     * or loses most of the wiggle: longer each time; another way if the
+     * pointer may have changed its shape
      */
-    for (i = 0; i < POINTER_FIND_TRIES; i++) {
-        int wig = POINTER_WIGGLE * (i + 1);
+    while (grow < POINTER_FIND_TRIES && turn < turns) {
+        int wig = (turn ? MAX(1, wig_counts / 2) : wig_counts) * (grow + 1);
+        int lo, hi;
+        int sx = dir * pointer_turns[turn][0];
+        int sy = flat ? 0 : pointer_turns[turn][1];
         g_autoptr(pixman_image_t) before = NULL;
         g_autoptr(pixman_image_t) after = NULL;
         g_autoptr(pixman_image_t) back = NULL;
-        int max_ms = POINTER_DRAW_MAX_MS * (i + 1);
-        PointerMoved m, mb;
+        int max_ms = POINTER_DRAW_MAX_MS * (grow + 1);
+        PointerMoved m = { 0 }, mb = { 0 };
         char why_back[160];
 
+        if (turn && (!measured || wig_step == 1)) {
+            /* it may have gone too far to see: single counts, apart */
+            wig_step = 1;
+            wig_ms = POINTER_WIGGLE_ONE_MS;
+        }
         fwd = (PointerRange) { 0 };
-        pointer_wiggle_range(wig, gx, &fwd.x_lo, &fwd.x_hi);
-        pointer_wiggle_range(wig, gy, &fwd.y_lo, &fwd.y_hi);
-        fwd.ratio = gx > 0 && gy > 0 ? gy / gx : 1;
+        pointer_wiggle_range(wig, gx, &lo, &hi);
+        fwd.x_lo = sx > 0 ? lo : -hi;
+        fwd.x_hi = sx > 0 ? hi : -lo;
+        if (flat) {
+            fwd.y_lo = -POINTER_CAL_SLACK;
+            fwd.y_hi = POINTER_CAL_SLACK;
+            fwd.ratio = 0;
+        } else {
+            pointer_wiggle_range(wig, gy, &lo, &hi);
+            fwd.y_lo = sy > 0 ? lo : -hi;
+            fwd.y_hi = sy > 0 ? hi : -lo;
+            fwd.ratio = (gx > 0 && gy > 0 ? gy / gx : 1) * sx * sy;
+        }
         fwd.near_x = near_x;
         fwd.near_y = near_y;
         fwd.near_r = near_r;
@@ -2886,26 +3310,53 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         if (!before) {
             return false;
         }
-        after = pointer_co_nudge(ctx, con, wig, wig, before, max_ms, errp);
+        after = pointer_co_nudge(ctx, con, sx * wig, sy * wig,
+                                 wig_step, wig_ms, before, max_ms, errp);
         if (!after) {
             return false;
         }
-        back = pointer_co_nudge(ctx, con, -wig, -wig, after, max_ms, errp);
+        back = pointer_co_nudge(ctx, con, -sx * wig, -sy * wig,
+                                wig_step, wig_ms, after, max_ms, errp);
         if (!back) {
             return false;
         }
-        if (!pointer_find_moved(before, after, hot, &fwd, &m, why,
-                                sizeof(why))) {
+        found = pointer_find_moved(before, after, hot, &fwd, &m, why,
+                                   sizeof(why));
+        if (found && !m.moved && (sx < 0 || sy < 0)) {
+            /* one change that did not move: which corner is where it was? */
+            g_strlcpy(why, "what changed with the mouse did not move as the"
+                      " pointer would; the pointer may have changed its"
+                      " shape there", sizeof(why));
+            found = false;
+            m.turn = true;
+        }
+        if (!found) {
+            trace_pointer_look_why(near_x, near_y, fwd.x_lo, fwd.x_hi,
+                                   fwd.y_lo, fwd.y_hi, why);
+            /*
+             * after a turn, any way may fail (an edge stops the pointer
+             * there): the next
+             */
+            if (m.turn || turn) {
+                turn++;
+            } else {
+                grow++;
+            }
             continue;
         }
+        waited = false;
+back_again:
         /* the same image must go back: else it was not the pointer */
         if (!pointer_find_moved(after, back, false, &rev, &mb, why_back,
                                 sizeof(why_back))) {
+            trace_pointer_look_why(near_x, near_y, rev.x_lo, rev.x_hi,
+                                   rev.y_lo, rev.y_hi, why_back);
             g_strlcpy(why, pointer_same_screen(after, back) ?
                       "the pointer did not come back from the wiggle in"
                       " time; the guest is busy" :
                       "what moved with the mouse did not move back with it",
                       sizeof(why));
+            grow++;
             continue;
         }
         /* where the pointer was in @after must be in what moved back */
@@ -2913,6 +3364,7 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
             m.hy + m.dy < mb.y0 - 3 || m.hy + m.dy > mb.y1 + 3) {
             g_strlcpy(why, "what moved with the mouse did not move back"
                       " with it", sizeof(why));
+            grow++;
             continue;
         }
         if (pointer_same_box(before, back, MIN(m.x0, mb.x0),
@@ -2922,9 +3374,35 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
             *x = m.hx;
             *y = m.hy;
         } else {
+            if (!waited) {
+                waited = true;
+                if (!pointer_co_late(ctx, con, &back, &m, &mb, &fwd, &late,
+                                     errp)) {
+                    return false;
+                }
+                if (late) {
+                    goto back_again;    /* it moved on: go by the screen now */
+                }
+            }
+            if (!mb.moved) {
+                /*
+                 * it did not come back, and what changed did not move as
+                 * the pointer does: where it is now is not known (the
+                 * shape changed), so it must not count as where it went
+                 */
+                g_strlcpy(why, "what moved with the mouse did not move back"
+                          " with it", sizeof(why));
+                trace_pointer_look_why(near_x, near_y, rev.x_lo, rev.x_hi,
+                                       rev.y_lo, rev.y_hi, why);
+                grow++;
+                continue;
+            }
             /* the guest lost a part of a wiggle */
             *x = MAX(0, MIN(w - 1, m.hx + m.dx + mb.dx));
             *y = MAX(0, MIN(h - 1, m.hy + m.dy + mb.dy));
+        }
+        if (measured && turn && wig_ms == POINTER_WIGGLE_ONE_MS) {
+            p->ones_apart = true;
         }
         if (sure_out) {
             *sure_out = m.middle || m.bar || m.side;
@@ -2944,7 +3422,8 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         return true;
     }
     error_setg(errp, "%s; the guest may draw no pointer here, or be too"
-               " busy to move it", why);
+               " busy to move it; if a screenshot shows the pointer, give"
+               " pointer-locate its x and y", why);
     return false;
 }
 
@@ -2967,6 +3446,24 @@ static double pointer_gain(QemuPointer *p, int w, int h, bool vertical)
     return pointer_cal_valid(p, w, h) && g > 0 ? g : 1.0;
 }
 
+/* Do steps of @step counts go one axis at a time (see QemuPointer.split)? */
+static bool pointer_split(QemuPointer *p, int w, int h, int step)
+{
+    return step == 1 && p->split && pointer_cal_valid(p, w, h);
+}
+
+/*
+ * The pause after each step of @step counts: steps along one axis on a
+ * guest that speeds up others need none on a mouse that waits for the
+ * guest to take each step (ADB), as Mac OS does not speed them up
+ */
+static int pointer_line_delay(QemuPointer *p, int w, int h, int step,
+                              const QemuPointerOpts *o)
+{
+    return pointer_split(p, w, h, step) && !o->step_delay_set &&
+           qemu_input_rel_paced(p->con) ? 0 : o->step_delay_ms;
+}
+
 /* Step @n counts down and right, @step at a time; where did it land? */
 static bool coroutine_fn pointer_co_cal_move(QemuPointer *p,
                                              QemuInputCtx *ctx, int n,
@@ -2979,13 +3476,36 @@ static bool coroutine_fn pointer_co_cal_move(QemuPointer *p,
     int i;
 
     for (i = 0; i < n / step; i++) {
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, step, step);
+        pointer_add_step(b, step, step);
         qemu_input_batch_delay(b, o->step_delay_ms);
     }
     qemu_input_batch_delay(b, POINTER_SETTLE_MS);
     return qemu_input_co_run(ctx, b, errp) &&
            pointer_co_find(p->con, ctx, false, 0, 0, 0, 0, 0, NULL, x, y, NULL,
                            &how, errp);
+}
+
+/*
+ * As pointer_co_cal_move, in steps of one count, with @split along one
+ * axis at a time; the look moves at about @gx, @gy px a count
+ */
+static bool coroutine_fn pointer_co_cal_line(QemuPointer *p,
+                                             QemuInputCtx *ctx, int n,
+                                             bool split, double gx,
+                                             double gy,
+                                             const QemuPointerOpts *o,
+                                             int *x, int *y, Error **errp)
+{
+    QemuInputBatch *b = qemu_input_batch_new(p->con);
+    const char *how;
+
+    pointer_add_line(b, n, n, 1, split,
+                     !o->step_delay_set && qemu_input_rel_paced(p->con) ?
+                     0 : o->step_delay_ms, 0, 0, 0, 0, 1, 1);
+    qemu_input_batch_delay(b, POINTER_SETTLE_MS);
+    return qemu_input_co_run(ctx, b, errp) &&
+           pointer_co_find(p->con, ctx, false, gx, gy, 0, 0, 0, NULL, x, y,
+                           NULL, &how, errp);
 }
 
 /*
@@ -3023,6 +3543,82 @@ static double pointer_cal_gain(int px, int n, double *err)
     return MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, g));
 }
 
+/* Steps of @step counts went @k times as far as steps of one: keep them */
+static void pointer_fast_add(QemuPointer *p, int step, double k)
+{
+    int i;
+
+    if (p->fast_n == POINTER_FAST_SIZES) {
+        return;
+    }
+    for (i = p->fast_n++; i > 0 && p->fast_step[i - 1] < step; i--) {
+        p->fast_step[i] = p->fast_step[i - 1];
+        p->fast_k[i] = p->fast_k[i - 1];
+    }
+    p->fast_step[i] = step;
+    p->fast_k[i] = k;
+}
+
+/*
+ * What calibration measured, kept while it measures again: a
+ * calibration that fails (the pointer has a shape a look cannot follow,
+ * as an I-beam over a text field) does not replace a good one
+ */
+typedef struct PointerCalSaved {
+    bool done, split;
+    int w, h, step, fast_n, fast_step[POINTER_FAST_SIZES];
+    double gain_x, gain_y, err_x, err_y, fast_k[POINTER_FAST_SIZES];
+    double way_ratio[3], way_spread[3], lose;
+    bool gain_sure;
+    int gain_looks;
+} PointerCalSaved;
+
+static void pointer_cal_save(QemuPointer *p, PointerCalSaved *c)
+{
+    c->done = p->cal_done && p->cal_step && !p->cal_failed &&
+              p->gain_x > 0 && p->gain_y > 0;
+    c->w = p->cal_w;
+    c->h = p->cal_h;
+    c->step = p->cal_step;
+    c->split = p->split;
+    c->fast_n = p->fast_n;
+    memcpy(c->fast_step, p->fast_step, sizeof(c->fast_step));
+    memcpy(c->fast_k, p->fast_k, sizeof(c->fast_k));
+    c->gain_x = p->gain_x;
+    c->gain_y = p->gain_y;
+    c->err_x = p->err_x;
+    c->err_y = p->err_y;
+    memcpy(c->way_ratio, p->way_ratio, sizeof(c->way_ratio));
+    memcpy(c->way_spread, p->way_spread, sizeof(c->way_spread));
+    c->lose = p->lose;
+    c->gain_sure = p->gain_sure;
+    c->gain_looks = p->gain_looks;
+}
+
+/* Calibration failed: go back to @c if it is good for @w x @h */
+static bool pointer_cal_restore(QemuPointer *p, const PointerCalSaved *c,
+                                int w, int h)
+{
+    if (!c->done || c->w != w || c->h != h) {
+        return false;
+    }
+    p->cal_step = c->step;
+    p->split = c->split;
+    p->fast_n = c->fast_n;
+    memcpy(p->fast_step, c->fast_step, sizeof(c->fast_step));
+    memcpy(p->fast_k, c->fast_k, sizeof(c->fast_k));
+    p->gain_x = c->gain_x;
+    p->gain_y = c->gain_y;
+    p->err_x = c->err_x;
+    p->err_y = c->err_y;
+    memcpy(p->way_ratio, c->way_ratio, sizeof(c->way_ratio));
+    memcpy(p->way_spread, c->way_spread, sizeof(c->way_spread));
+    p->lose = c->lose;
+    p->gain_sure = c->gain_sure;
+    p->gain_looks = c->gain_looks;
+    return true;
+}
+
 /*
  * Measure how the guest moves the pointer: the biggest step that
  * travels as far as steps of one count (so the guest does not speed it
@@ -3033,31 +3629,46 @@ static double pointer_cal_gain(int px, int n, double *err)
  * or take POINTER_CAL_BAND: further, the guest speeds them up; less, it
  * loses them, as a busy guest may lose a big step more than a small
  * one.  Travels off by more than a few pixels do not count for the
- * gain.  From the corner it steps down
+ * gain.  Sizes the guest speeds up are kept, with how much further a
+ * count went in them, for long moves (see pointer_co_fast).  On a guest
+ * that speeds up steps of 2, the gain is measured in steps along one
+ * axis (see QemuPointer.split).  From the corner it steps down
  * and right, finding the pointer after each part.  Travels are
  * differences of landings found the same way, so the hotspot's place in
- * the pointer image cancels out.  If the pointer cannot be found, the
- * default step stays, a count is taken as a pixel, and @why says what
- * went wrong.  False only if cancelled.
+ * the pointer image cancels out.  If the pointer cannot be found, what
+ * an earlier calibration measured stays (*@kept), else the default
+ * step stays and a count is taken as a pixel; @why says what went
+ * wrong.  False only if cancelled.
  */
 static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
                                               QemuInputCtx *ctx,
                                               int w, int h,
                                               const QemuPointerOpts *o,
                                               char *why, size_t why_size,
-                                              Error **errp)
+                                              bool *kept, Error **errp)
 {
-    static const int steps[] = { 4, POINTER_CAL_STEP_MAX };
+    PointerCalSaved saved;
+    static const int steps[] = { 4, POINTER_CAL_STEP_MAX, 2 };
     QemuInputBatch *b = qemu_input_batch_new(p->con);
     Error *local_err = NULL;
     int ax, ay, bx, by, x, y, d1x, d1y, i, n, step = 1;
     int skip_x = 0, skip_y = 0, skip_n = 0; /* travels that were off */
+    const char *how;
     int since_a = POINTER_CAL_DIST;         /* counts from A to B */
+    bool sped = false;                      /* 4 counts were sped up */
 
+    *kept = false;
+    pointer_cal_save(p, &saved);
     p->cal_done = true;
+    p->split = false;
+    p->cal_failed = false;
+    p->recal = false;
+    p->fast_fails = 0;
     p->cal_w = w;
     p->cal_h = h;
     p->cal_step = 0;
+    p->ones_apart = false;
+    p->fast_n = 0;
     p->step_cap = p->cap_clean = 0;
     p->tick_slow = false;
     p->way_ratio[0] = p->way_ratio[1] = p->way_ratio[2] = 1;
@@ -3066,12 +3677,25 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->lose = 0;
     p->gain_x = p->gain_y = 0;
     p->err_x = p->err_y = 0;
+    p->meas_g = 0;
+    p->gain_sure = false;
+    p->gain_looks = 0;
+    p->stale_blind = false;
 
-    /* A lands POINTER_CAL_DIST counts from the corner, B as far again */
+    /*
+     * A lands POINTER_CAL_DIST counts from the corner, B as far again.
+     * To A down the left edge, then across: a diagonal from the corner
+     * crosses the first menu title, and GEM opens a menu on hover.
+     */
     pointer_add_homing(b, w, h, -1, POINTER_GAIN_FIRST, o->step_delay_ms);
+    pointer_add_line(b, 0, POINTER_CAL_DIST, 1, false, o->step_delay_ms,
+                     0, 0, 0, 0, 1, 1);
+    pointer_add_line(b, POINTER_CAL_DIST, 0, 1, false, o->step_delay_ms,
+                     0, 0, 0, 0, 1, 1);
+    qemu_input_batch_delay(b, POINTER_SETTLE_MS);
     if (!qemu_input_co_run(ctx, b, &local_err) ||
-        !pointer_co_cal_move(p, ctx, POINTER_CAL_DIST, 1, o, &ax, &ay,
-                             &local_err) ||
+        !pointer_co_find(p->con, ctx, false, 0, 0, 0, 0, 0, NULL, &ax, &ay,
+                         NULL, &how, &local_err) ||
         !pointer_co_cal_move(p, ctx, POINTER_CAL_DIST, 1, o, &bx, &by,
                              &local_err)) {
         goto out;
@@ -3084,13 +3708,17 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
         goto out;
     }
 
-    for (i = 0; i <= ARRAY_SIZE(steps); i++) {
-        /* after 4 counts were sped up, try 2 */
-        int s = i < ARRAY_SIZE(steps) ? steps[i] : 2;
+    /*
+     * 4, then 16 if 4 went as it is; else 2.  After 4 was sped up, 16
+     * too, for the long moves only (see pointer_co_fast).
+     */
+    for (i = 0; i < ARRAY_SIZE(steps); i++) {
+        int s = steps[i];
         bool faster, lost, off;
 
-        if (s == 2 && step > 1) {
-            break;
+        if (s == POINTER_CAL_STEP_MAX ? step != 4 && !sped
+                                      : s == 2 && step > 1) {
+            continue;
         }
         if (!pointer_co_cal_move(p, ctx, POINTER_CAL_DIST, s, o,
                                  &x, &y, &local_err)) {
@@ -3102,6 +3730,13 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
                d1y - (y - by) > MAX(POINTER_CAL_SLACK, d1y * POINTER_CAL_BAND);
         off = abs(x - bx - d1x) > POINTER_CAL_SLACK ||
               abs(y - by - d1y) > POINTER_CAL_SLACK;
+        if (faster && !lost && (s == 4 || sped)) {
+            pointer_fast_add(p, s, ((double)(x - bx) / d1x +
+                                    (double)(y - by) / d1y) / 2);
+        }
+        if (s == 4) {
+            sped = faster && !lost;
+        }
         if (off) {
             skip_x += x - bx;
             skip_y += y - by;
@@ -3110,28 +3745,98 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
         since_a += POINTER_CAL_DIST;
         bx = x;
         by = y;
-        if (faster || lost) {
-            if (s != 4) {
-                break;
-            }
-            i = ARRAY_SIZE(steps) - 1;      /* on to 2 */
-            continue;
-        }
-        step = s;
-        if (s == 2) {
-            break;
+        if (!faster && !lost && (s != POINTER_CAL_STEP_MAX || step == 4)) {
+            step = s;
         }
     }
     p->cal_step = step;
 
     /*
-     * Go on to 3/4 of the smaller side for a longer travel, so the gain
-     * is good to a fraction of a percent; at most POINTER_CAL_MAX_MOVES
-     * moves, so a slow guest does not take long.
+     * A guest that speeds up steps of 2 may speed up one of one count
+     * across both axes too (Mac OS does), and the looks so far may have
+     * moved the pointer a little: measure the gain again with looks that
+     * do not move it, in steps along one axis, then across both.  If the
+     * first go clearly less far, small steps go one axis at a time, and
+     * theirs is the gain.  The big steps went that much further than
+     * these.
      */
     n = (int)MIN((w * 0.75 - bx) * POINTER_CAL_DIST / d1x,
                  (h * 0.75 - by) * POINTER_CAL_DIST / d1y);
-    n = MIN(n, POINTER_CAL_MAX_MOVES * step) / step * step;
+    if (step == 1 && n >= 2 * POINTER_CAL_SPLIT) {
+        double g1x = (double)d1x / POINTER_CAL_DIST;
+        double g1y = (double)d1y / POINTER_CAL_DIST;
+        double kx, ky;
+        int sx = bx, sy = by, lx, ly;
+
+        /*
+         * the looks so far wiggled in steps the guest speeds up, which
+         * may leave the pointer a few px off; from here they do not
+         * (see pointer_co_find), so look again where it starts
+         */
+        n = POINTER_CAL_SPLIT;
+        if (!pointer_co_find(p->con, ctx, false, g1x, g1y, 0, 0, 0, NULL,
+                             &sx, &sy, NULL, &how, &local_err) ||
+            !pointer_co_cal_line(p, ctx, n, true, g1x, g1y, o, &lx, &ly,
+                                 &local_err) ||
+            !pointer_co_cal_line(p, ctx, n, false, g1x, g1y, o, &x, &y,
+                                 &local_err)) {
+            if (ctx->cancelled) {
+                goto out;
+            }
+            g_clear_pointer(&local_err, error_free);
+            x = lx = sx;
+            y = ly = sy;
+        }
+        kx = (double)(lx - sx) * POINTER_CAL_DIST / (n * d1x);
+        ky = (double)(ly - sy) * POINTER_CAL_DIST / (n * d1y);
+        trace_pointer_cal_split(sx - bx, sy - by, lx - sx, ly - sy,
+                                x - lx, y - ly, n);
+        if (kx >= POINTER_SPLIT_MIN && ky >= POINTER_SPLIT_MIN &&
+            kx <= 1 + POINTER_CAL_BAND && ky <= 1 + POINTER_CAL_BAND &&
+            x - lx >= POINTER_CAL_MIN_PX && y - ly >= POINTER_CAL_MIN_PX) {
+            p->split = lx - sx < (x - lx) * (1 - POINTER_CAL_BAND / 2) &&
+                       ly - sy < (y - ly) * (1 - POINTER_CAL_BAND / 2);
+            if (!p->split) {
+                /* both alike: the gain is of both */
+                kx = (double)(x - sx) * POINTER_CAL_DIST / (2 * n * d1x);
+                ky = (double)(y - sy) * POINTER_CAL_DIST / (2 * n * d1y);
+                lx = x;
+                ly = y;
+                n *= 2;
+            }
+            /*
+             * as measured: a simple fraction near it may be further off
+             * than the looks, as 1/3 for 0.31
+             */
+            p->gain_x = (double)(lx - sx) / n;
+            p->gain_y = (double)(ly - sy) / n;
+            p->err_x = 2.0 / (lx - sx);
+            p->err_y = 2.0 / (ly - sy);
+            for (i = 0; i < p->fast_n; i++) {
+                p->fast_k[i] *= 2 / (kx + ky);
+            }
+            goto out;
+        }
+        /* not for the gain */
+        skip_x += x - bx;
+        skip_y += y - by;
+        skip_n += 2 * n;
+        since_a += 2 * n;
+        bx = x;
+        by = y;
+    }
+
+    /*
+     * Go on to 3/4 of the smaller side for a longer travel, so the gain
+     * is good to a fraction of a percent; at most POINTER_CAL_MAX_MOVES
+     * moves, so a slow guest does not take long.  A guest that speeds
+     * up bigger steps gets at most POINTER_FAST_FROM small ones in a
+     * move (see pointer_co_fast): as many do here.
+     */
+    n = (int)MIN((w * 0.75 - bx) * POINTER_CAL_DIST / d1x,
+                 (h * 0.75 - by) * POINTER_CAL_DIST / d1y);
+    n = MIN(n, (p->fast_n ? POINTER_FAST_FROM : POINTER_CAL_MAX_MOVES) *
+               step) / step * step;
     if (n >= POINTER_CAL_DIST) {
         if (pointer_co_cal_move(p, ctx, n, step, o, &x, &y, &local_err) &&
             pointer_cal_agrees(x - bx, n, d1x) &&
@@ -3161,7 +3866,16 @@ out:
     }
     if (local_err) {
         p->cal_step = 0;
+        p->split = false;
+        p->fast_n = 0;
+        p->gain_x = p->gain_y = 0;
+        p->err_x = p->err_y = 0;
+        *kept = pointer_cal_restore(p, &saved, w, h);
+        p->cal_failed = !*kept;
+        p->cal_fails += p->cal_failed;
         g_strlcpy(why, error_get_pretty(local_err), why_size);
+    } else {
+        p->cal_fails = 0;
     }
     error_free(local_err);
     return true;
@@ -4168,7 +4882,8 @@ static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
  * of the menu and the row that lights up does not move with it: else a
  * look could take that row for the pointer.  A look that finds
  * the pointer far off is made sure of first, with another few px
- * sideways.  Then it goes to the target, as a hand does, and looks
+ * sideways, and one that does not find it is done again so, once.
+ * Then it goes to the target, as a hand does, and looks
  * again if that was far.  The move aims as far as the guest took such
  * moves, which it learns from the first look.  *@ex, *@ey: where the
  * pointer should be at the end; *@bp: the batch so far, then what is
@@ -4187,6 +4902,7 @@ static bool coroutine_fn pointer_co_held_look(QemuPointer *p,
     int ax = fx, ay = fy, px = 0, py = 0, i;
     QemuInputBatch *b = *bp;
     bool counted = false, unsure = false, again = true, learn = false;
+    bool blind = false;
 
     *bp = NULL;
     pointer_co_ref_take(p, res, fx, fy, x, y);
@@ -4240,7 +4956,19 @@ static bool coroutine_fn pointer_co_held_look(QemuPointer *p,
         ax += cx - bx;
         ay += cy - by;
         if (!seen) {
-            again = false;      /* it goes on as if it got there */
+            /*
+             * The guest lost a little of the move, so the pointer may be
+             * where two rows meet, and the row that lit up hid it: look
+             * once more, a few px sideways.  Then go on as if it got
+             * there.
+             */
+            again = false;
+            if (!counted && !unsure && !blind) {
+                blind = true;
+                unsure = true;
+            } else if (blind) {
+                unsure = false;
+            }
             continue;
         }
         if (hypot(lx - cx, ly - cy) > POINTER_LOOK_TRUST_PX) {
@@ -4302,6 +5030,254 @@ fail:
     return false;
 }
 
+/*
+ * lemu placed the pointer long ago, and the guest may have moved it
+ * since: look where it is.  That is quicker than homing on a guest
+ * that reads homing packets slowly (A/UX takes 10 s).  *@found false:
+ * the look failed, so home.
+ */
+static bool coroutine_fn pointer_co_stale_look(QemuPointer *p,
+                                               QemuInputCtx *ctx,
+                                               int w, int h,
+                                               double gx, double gy,
+                                               QemuPointerResult *res,
+                                               bool *found, Error **errp)
+{
+    g_autofree uint8_t *follow = pointer_follow_known(p);
+    Error *local_err = NULL;
+    const char *how;
+    bool sure;
+    int fx, fy;
+
+    *found = false;
+    if (!pointer_co_find(p->con, ctx, true, gx, gy, p->x, p->y, 0, follow,
+                         &fx, &fy, &sure, &how, &local_err)) {
+        if (ctx->cancelled) {
+            error_propagate(errp, local_err);
+            return false;
+        }
+        trace_pointer_stale_look(p->x, p->y, -1, -1);
+        error_free(local_err);
+        p->stale_blind = true;
+        return true;
+    }
+    trace_pointer_stale_look(p->x, p->y, fx, fy);
+    res->stale_looked = true;
+    res->stale_dx = fx - p->x;
+    res->stale_dy = fy - p->y;
+    pointer_found(p, fx, fy, w, h);
+    p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
+    *found = true;
+    return true;
+}
+
+/*
+ * Should a plain move from @fx, @fy to @x, @y go most of the way in big
+ * steps the guest speeds up?  In small steps it would take more than
+ * POINTER_FAST_FROM, and each waits for the guest to read it: across
+ * a Mac OS screen, 2000 steps of 1 count took 90 s.  Only where lemu
+ * may look, since the guest's speed-up varies: also with a button held,
+ * as down a menu (a look there wiggles sideways, along the row), but not
+ * in a drag, where what is dragged moves with the pointer.  Not after
+ * POINTER_FAST_FAILS looks in a row found nothing.
+ */
+#define POINTER_FAST_FAILS      2
+
+static bool pointer_fast_want(QemuPointer *p, const QemuPointerOpts *o,
+                              int fx, int fy, int x, int y, int w, int h,
+                              double gx, double gy, int step)
+{
+    return p->fast_n && p->fast_fails < POINTER_FAST_FAILS &&
+           o->step_auto && (o->dragging ? o->look : o->check) &&
+           o->method == QEMU_POINTER_AUTO && !o->natural &&
+           pointer_cal_valid(p, w, h) &&
+           MAX(abs(x - fx) / gx, abs(y - fy) / gy) > POINTER_FAST_FROM * step;
+}
+
+/*
+ * A long plain move on a guest that speeds up big steps (see
+ * pointer_fast_want): most of the way in those, in parts, with a look
+ * after each.  How far the guest takes a big step depends on its
+ * direction (one across both axes is bigger) and on how fast they
+ * come, so each part goes along the line from where the last look found
+ * the pointer, in steps all alike, and learns from the look how far
+ * they went; it takes the biggest steps of which a few are left.  The
+ * caller sends the last few px in small steps.  *@bp: the batch so far
+ * (homing), sent with the first part; then a new one, or NULL if this
+ * fails.  *@fx, *@fy: where the pointer is, then where the last look
+ * found it.  When the first part goes far more or less than meant,
+ * or a look fails (the pointer may be stuck in a corner), the guest's
+ * mouse speed may have changed: it stops, and the caller calibrates
+ * again (@res says why).  After calibration, or after such a
+ * calibration failed, a look that fails sets *@blind: the caller homes,
+ * and after POINTER_FAST_FAILS in a row the guest gets no more big
+ * steps till a look finds the pointer.  With a button held it never
+ * calibrates or homes, as that would drag to the corner: it goes on
+ * from where the steps should have taken the pointer.  False if
+ * cancelled.
+ */
+static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
+                                         QemuInputBatch **bp, int *fx,
+                                         int *fy, int x, int y, int w, int h,
+                                         double gx, double gy, int step,
+                                         const QemuPointerOpts *o,
+                                         QemuPointerResult *res, bool *blind,
+                                         Error **errp)
+{
+    /* once a move, and not just after calibration */
+    bool recal = !res->calibrated && o->home != QEMU_POINTER_HOME_NEVER &&
+                 !o->dragging;
+    double ratio[POINTER_FAST_SIZES];
+    int part, k;
+
+    *blind = false;
+    for (k = 0; k < p->fast_n; k++) {
+        ratio[k] = 1;
+    }
+    for (part = 0; part < POINTER_FAST_PARTS; part++) {
+        g_autofree uint8_t *follow = NULL;
+        Error *local_err = NULL;
+        QemuInputBatch *b = *bp;
+        int rx = x - *fx, ry = y - *fy, sx = 0, sy = 0, nx, ny, n, i;
+        int lx, ly, ox, oy;
+        double kx, ky, d2;
+        const char *how;
+        bool found, sure, edge;
+
+        /* a few small steps left: the caller sends them */
+        if (MAX(abs(rx) / gx, abs(ry) / gy) <= POINTER_FAST_FINE * step) {
+            break;
+        }
+        /* the biggest steps of which a few are left, else the smallest */
+        for (k = 0; k < p->fast_n; k++) {
+            double c = p->fast_step[k] * p->fast_k[k] * ratio[k];
+            double left = MAX(abs(rx) / (gx * c), abs(ry) / (gy * c));
+
+            if (left >= POINTER_FAST_MIN ||
+                (k == p->fast_n - 1 && left >= 1)) {
+                break;
+            }
+        }
+        if (k == p->fast_n) {
+            break;
+        }
+        kx = gx * p->fast_k[k] * ratio[k];
+        ky = gy * p->fast_k[k] * ratio[k];
+        nx = (int)lround(rx / kx);
+        ny = (int)lround(ry / ky);
+        n = DIV_ROUND_UP(MAX(abs(nx), abs(ny)), p->fast_step[k]);
+        for (i = 1; i <= n; i++) {
+            /* spread evenly, so the steps are alike */
+            int tx = (int)lround((double)nx * i / n);
+            int ty = (int)lround((double)ny * i / n);
+
+            pointer_add_step(b, tx - sx, ty - sy);
+            sx = tx;
+            sy = ty;
+            pointer_add_note(b, *fx + sx * kx, *fy + sy * ky, w, h);
+            qemu_input_batch_delay(b, o->step_delay_ms);
+            res->steps++;
+        }
+        *bp = NULL;
+        if (!qemu_input_co_run(ctx, b, errp)) {
+            return false;
+        }
+        *bp = qemu_input_batch_new(p->con);
+        res->fast_step = MAX(res->fast_step, p->fast_step[k]);
+        lx = MAX(0, MIN(w - 1, (int)lround(*fx + nx * kx)));
+        ly = MAX(0, MIN(h - 1, (int)lround(*fy + ny * ky)));
+        d2 = (double)(lx - *fx) * (lx - *fx) + (double)(ly - *fy) * (ly - *fy);
+        follow = pointer_follow_known(p);
+        found = pointer_co_find(p->con, ctx, true, gx, gy, lx, ly,
+                                pointer_near_r(abs(lx - *fx) + abs(ly - *fy)),
+                                follow, &ox, &oy, &sure, &how, &local_err);
+        trace_pointer_fast(n, p->fast_step[k], lx, ly, found ? ox : -1,
+                           found ? oy : -1);
+        /*
+         * Far from where the part was meant to end: a look over a busy
+         * place, such as a striped title bar, may take something else
+         * for the pointer, so another look must find it there too
+         */
+        if (found &&
+            hypot(ox - lx, oy - ly) > MAX(POINTER_FAST_TRUST_PX,
+                                          sqrt(d2) * POINTER_FAST_TRUST)) {
+            int ox2, oy2;
+
+            res->fast_looks++;
+            found = pointer_co_find(p->con, ctx, true, gx, gy, ox, oy,
+                                    POINTER_NEAR_PX, follow, &ox2, &oy2, &sure,
+                                    &how, &local_err) &&
+                    abs(ox2 - ox) <= POINTER_CHECK_CORNER &&
+                    abs(oy2 - oy) <= POINTER_CHECK_CORNER;
+            trace_pointer_fast_again(ox, oy, found ? ox2 : -1,
+                                     found ? oy2 : -1);
+            ox = ox2;
+            oy = oy2;
+        }
+        if (!found) {
+            if (ctx->cancelled) {
+                error_propagate(errp, local_err);
+                return false;
+            }
+            error_free(local_err);
+            if (part || o->dragging) {
+                /* small steps on from where these should have taken it */
+                res->fast_unsure = true;
+                pointer_set(p, lx, ly, w, h, QEMU_POINTER_OPEN_LOOP);
+                p->check_travel = MAX(p->check_travel, p->check_every);
+                *fx = lx;
+                *fy = ly;
+            } else if (recal && !p->recal_lost_failed) {
+                /* it may be in a corner, past where it was meant to go */
+                res->fast_lost = true;
+                p->recal = true;
+            } else {
+                p->fast_fails++;
+                *blind = true;
+            }
+            return true;
+        }
+        res->fast_looks++;
+        p->fast_fails = 0;
+        p->recal_lost_failed = false;
+        pointer_found(p, ox, oy, w, h);
+        p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
+        /* the small steps at the end may lose motion: a click still looks */
+        p->check_travel += abs(ox - *fx) + abs(oy - *fy);
+        /*
+         * how far the steps went along the line, for the next part; an
+         * edge may have stopped them short
+         */
+        edge = ox <= 0 || ox >= w - 1 || oy <= 0 || oy >= h - 1;
+        if (d2 > 0) {
+            double r = ((double)(ox - *fx) * (lx - *fx) +
+                        (double)(oy - *fy) * (ly - *fy)) / d2;
+
+            /*
+             * far more or less than the guest's pace and the direction
+             * make of it: its mouse speed changed (Mac OS's Mouse
+             * control panel), and the small steps are off too
+             */
+            if (recal && !part &&
+                d2 >= POINTER_FAST_RECAL_PX * POINTER_FAST_RECAL_PX &&
+                (r > POINTER_FAST_RECAL ||
+                 (!edge && r < 1 / POINTER_FAST_RECAL))) {
+                res->fast_recal = r;
+                p->recal = true;
+                return true;
+            }
+            /* a look may be off by a few px: learn from long parts */
+            if (!edge && d2 >= POINTER_FAST_LEARN_PX * POINTER_FAST_LEARN_PX &&
+                r <= POINTER_FAST_RECAL && r >= 1 / POINTER_FAST_RECAL) {
+                ratio[k] *= r;
+            }
+        }
+        *fx = ox;
+        *fy = oy;
+    }
+    return true;
+}
+
 /* Step from the model's position (homing first if needed) to @x, @y */
 static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
                                               QemuInputCtx *ctx,
@@ -4315,7 +5291,8 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     int step = MAX(1, o->step_px);
     QemuInputBatch *b;
     double gx, gy, ex, ey, drift;
-    int fx, fy, nx, ny;
+    int fx, fy, nx, ny, cnx, cny;
+    bool meas, corner, stale = false;
 
     p->way = false;
     switch (o->home) {
@@ -4333,23 +5310,31 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         /*
          * A natural move trusts an old position: homing would show on
          * the video, and a recording that freezes the guest between
-         * tool calls makes every position old
+         * tool calls makes every position old.  So does a move with a
+         * button held: homing would drag to the corner.
          */
-        res->homed = !valid ||
-                     (!o->natural && now - p->sync_ms > POINTER_STALE_MS);
+        stale = valid && !o->natural && !o->dragging &&
+                now - p->sync_ms > POINTER_STALE_MS;
+        res->homed = !valid || stale;
         break;
     }
 
+    /*
+     * not with a button held: calibration's trips to the corner would
+     * drag what is held there
+     */
     if (o->step_auto && o->home != QEMU_POINTER_HOME_NEVER &&
-        !pointer_cal_valid(p, w, h)) {
+        !o->dragging && (!pointer_cal_valid(p, w, h) || p->recal)) {
         if (!pointer_co_calibrate(p, ctx, w, h, o, res->cal_error,
-                                  sizeof(res->cal_error), errp)) {
+                                  sizeof(res->cal_error), &res->cal_kept,
+                                  errp)) {
             p->known = false;
             return false;
         }
         res->calibrated = true;
         res->homed = true;      /* it left the pointer somewhere else */
     }
+    res->cal_guess = pointer_cal_valid(p, w, h) && p->cal_failed;
     if (o->step_auto && pointer_cal_valid(p, w, h) && p->cal_step) {
         step = pointer_auto_step(p);
     }
@@ -4358,6 +5343,17 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     res->step_px = step;
     res->gain_x = gx;
     res->gain_y = gy;
+    if (stale && !res->calibrated && o->method == QEMU_POINTER_AUTO &&
+        !p->stale_blind) {
+        bool found;
+
+        if (!pointer_co_stale_look(p, ctx, w, h, gx, gy, res, &found,
+                                   errp)) {
+            p->known = false;
+            return false;
+        }
+        res->homed = !found;
+    }
     ex = pointer_cal_valid(p, w, h) ? p->err_x : 0;
     ey = pointer_cal_valid(p, w, h) ? p->err_y : 0;
     /* moves from moves add up the gain's error; from the corner they don't */
@@ -4365,9 +5361,14 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     if (!res->homed) {
         double chained = p->drift + abs(x - p->x) * ex + abs(y - p->y) * ey;
 
-        /* natural: a trip to the corner would show on the video */
+        /*
+         * natural: a trip to the corner would show on the video; a
+         * button held: it would drag there; big steps: their looks find
+         * where it is
+         */
         if (o->home == QEMU_POINTER_HOME_AUTO && !o->natural &&
-            chained > drift + POINTER_DRIFT_SLACK) {
+            !o->dragging && chained > drift + POINTER_DRIFT_SLACK &&
+            !pointer_fast_want(p, o, p->x, p->y, x, y, w, h, gx, gy, step)) {
             res->homed = true;
         } else {
             drift = chained;
@@ -4382,6 +5383,32 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         fx = p->x;
         fy = p->y;
     }
+    corner = res->homed;
+    if (pointer_fast_want(p, o, fx, fy, x, y, w, h, gx, gy, step)) {
+        bool blind;
+
+        if (!pointer_co_fast(p, ctx, &b, &fx, &fy, x, y, w, h, gx, gy, step,
+                             o, res, &blind, errp)) {
+            qemu_input_batch_free(b);
+            p->known = false;
+            return false;
+        }
+        if (res->fast_recal || res->fast_lost) {
+            qemu_input_batch_free(b);   /* the caller measures again */
+            res->method = QEMU_POINTER_OPEN_LOOP;
+            return true;
+        }
+        if (blind) {
+            /* the corner is a place it knows: small steps from there */
+            res->fast_blind = res->homed = corner = true;
+            pointer_add_homing(b, w, h, -1, MIN(gx, gy), o->step_delay_ms);
+            fx = fy = 0;
+            drift = x * ex + y * ey;
+        } else if (res->fast_looks) {
+            corner = false;     /* the last look found it */
+            drift = abs(x - fx) * ex + abs(y - fy) * ey;
+        }
+    }
     /*
      * The guest moves the pointer gx, gy px per count, so it lands on
      * the nearest pixel it can reach
@@ -4390,6 +5417,14 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     ny = (int)lround((y - fy) / gy);
     x = MAX(0, MIN(w - 1, (int)lround(fx + nx * gx)));
     y = MAX(0, MIN(h - 1, (int)lround(fy + ny * gy)));
+    /*
+     * a plain move's counts add up, for a look to check the gain; not
+     * to an edge, where the guest may stop the pointer short
+     */
+    meas = !o->natural && !o->dragging && (corner || p->meas) &&
+           !(nx && (x == 0 || x == w - 1)) && !(ny && (y == 0 || y == h - 1));
+    cnx = nx;
+    cny = ny;
     if (o->natural && (nx || ny)) {
         unsigned looks = p->looks;
         bool look = o->look && o->method == QEMU_POINTER_AUTO;
@@ -4437,25 +5472,44 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         }
         nx = ny = 0;
     }
-    while (nx || ny) {
-        int sx = clamp_step(nx, step);
-        int sy = clamp_step(ny, step);
+    if (corner && nx && ny > 0) {
+        /*
+         * from the top-left corner: down the left edge first, then
+         * across.  A diagonal start crosses the first menu title, and
+         * GEM opens a menu on hover.
+         */
+        int delay = pointer_line_delay(p, w, h, step, o);
 
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
-        nx -= sx;
-        ny -= sy;
-        pointer_add_note(b, x - nx * gx, y - ny * gy, w, h);
-        qemu_input_batch_delay(b, o->step_delay_ms);
-        res->steps++;
+        res->steps += pointer_add_line(b, 0, ny, step, false, delay,
+                                       x - nx * gx, y - ny * gy, gx, gy,
+                                       w, h);
+        res->steps += pointer_add_line(b, nx, 0, step, false, delay,
+                                       x - nx * gx, y, gx, gy, w, h);
+    } else {
+        res->steps += pointer_add_line(b, nx, ny, step,
+                                       pointer_split(p, w, h, step),
+                                       pointer_line_delay(p, w, h, step, o),
+                                       x - nx * gx, y - ny * gy, gx, gy,
+                                       w, h);
     }
     if (!qemu_input_co_run(ctx, b, errp)) {
         p->known = false;
         return false;
     }
+    if (meas && corner) {
+        pointer_meas_start(p, 0, 0, 2);
+    }
     pointer_set(p, x, y, w, h, QEMU_POINTER_OPEN_LOOP);
+    if (meas) {
+        p->meas = true;
+        p->meas_nx += cnx;
+        p->meas_ny += cny;
+        p->meas_ax += abs(cnx);
+        p->meas_ay += abs(cny);
+    }
     p->drift = drift;
     p->check_travel += abs(x - fx) + abs(y - fy);
-    p->unseen = (res->homed ? 0 : p->unseen) + abs(x - fx) + abs(y - fy);
+    p->unseen = (corner ? 0 : p->unseen) + abs(x - fx) + abs(y - fy);
     res->method = QEMU_POINTER_OPEN_LOOP;
     return true;
 }
@@ -4502,6 +5556,123 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off)
 }
 
 /*
+ * Travel of the plain moves since the pointer was at a known place, in
+ * px, on axis @a (1: down), as lemu meant it; 0 if a look cannot check
+ * the gain by it: too short, or back and forth
+ */
+static double pointer_meas_px(QemuPointer *p, int a)
+{
+    int n = a ? p->meas_ny : p->meas_nx;
+    int all = a ? p->meas_ay : p->meas_ax;
+    double px = fabs(n * (a ? p->gain_y : p->gain_x));
+
+    return p->meas && px >= POINTER_GAIN_LEARN_PX && abs(n) * 10 >= all * 9 ?
+           px : 0;
+}
+
+/* A look now could check the gain */
+static bool pointer_gain_unsure(QemuPointer *p, int w, int h)
+{
+    return pointer_cal_valid(p, w, h) && p->cal_step && !p->gain_sure &&
+           p->gain_looks < POINTER_GAIN_LOOKS &&
+           (pointer_meas_px(p, 0) > 0 || pointer_meas_px(p, 1) > 0);
+}
+
+/*
+ * A sure look found the pointer at @fx, @fy after plain moves alone
+ * since a known place: does the gain agree with how far it went?
+ * Calibration may measure a guest that speeds the pointer up just then
+ * (X that merges packets while busy), and then each move falls short,
+ * or goes too far, by a part of its length.  A look that agrees makes
+ * the gain sure.  Two looks in a row that disagree, but agree with
+ * each other, set it to what the last saw, across and down alike, as
+ * speeding up does; a guest that loses motion in one place (X busy over
+ * a window) seldom shows the same in two.  At most POINTER_GAIN_LOOKS
+ * looks.  True if the gain changed.
+ */
+static bool pointer_gain_check(QemuPointer *p, int fx, int fy, int w, int h,
+                               QemuPointerResult *res)
+{
+    double r[2] = { 0, 0 }, px[2], sum = 0, ratio = 0, least = 0, tol;
+    double seen, f, err;
+    int a, n = 0;
+
+    if (!pointer_gain_unsure(p, w, h)) {
+        return false;
+    }
+    for (a = 0; a < 2; a++) {
+        int got = a ? fy - p->meas_y : fx - p->meas_x;
+        int at = a ? fy : fx, lim = a ? h : w;
+
+        px[a] = pointer_meas_px(p, a);
+        if (!px[a] || at <= 0 || at >= lim - 1) {
+            continue;
+        }
+        r[a] = got / ((a ? p->meas_ny : p->meas_nx) *
+                      (a ? p->gain_y : p->gain_x));
+        ratio += r[a] * px[a];
+        sum += px[a];
+        least = n ? MIN(least, px[a]) : px[a];
+        n++;
+    }
+    if (!n) {
+        return false;
+    }
+    ratio /= sum;
+    /* what the looks see, at both ends, on the shorter axis checked */
+    tol = POINTER_GAIN_AGREE + (p->meas_slack + 2) / least;
+    trace_pointer_gain_check((int)lround(ratio * 1000),
+                             (int)lround(tol * 1000), n);
+    if (n == 2 && fabs(r[0] - r[1]) > 2 * tol) {
+        return false;           /* not as speeding up does */
+    }
+    if (fabs(ratio - 1) <= tol) {
+        p->gain_sure = true;
+        p->meas_g = 0;
+        return false;
+    }
+    if (ratio < 1 / POINTER_GAIN_FIX_MAX || ratio > POINTER_GAIN_FIX_MAX) {
+        p->meas_g = 0;          /* more than a calibration gets wrong */
+        return false;
+    }
+    seen = ratio * p->gain_x;
+    if (!p->meas_g || fabs(seen / p->meas_g - 1) > tol) {
+        p->meas_g = seen;
+        return false;
+    }
+    /*
+     * what the last look saw: the guest may change as it gets less
+     * busy; a simple fraction if it is one
+     */
+    f = seen;
+    err = (p->meas_slack + 2) / least / 2;
+    for (a = 1; a <= 4; a++) {
+        double q = (double)lround(f * a) / a;
+
+        if (q > 0 && fabs(q / f - 1) <= POINTER_GAIN_SNAP) {
+            f = q;
+            err = 0;
+            break;
+        }
+    }
+    f /= p->gain_x;
+    res->gain_was = p->gain_x;
+    p->gain_x = MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, p->gain_x * f));
+    p->gain_y = MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, p->gain_y * f));
+    p->err_x = p->err_y = err;
+    p->meas_g = 0;
+    /* the looks found a gain off, not motion lost */
+    p->step_cap = p->cap_clean = 0;
+    p->tick_slow = false;
+    res->gain_x = p->gain_x;
+    res->gain_y = p->gain_y;
+    trace_pointer_gain_fix((int)lround(res->gain_was * 1000),
+                           (int)lround(p->gain_x * 1000),
+                           (int)lround(p->gain_y * 1000));
+    return true;
+}
+
+/*
  * Open loop, before a click at @x, @y: after long travel, find the
  * pointer on the screen and hop to @x, @y if it is off, or with !@hop
  * just learn where it is.  Some guests
@@ -4510,8 +5681,17 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off)
  * count moves there just now, for the next hop.  Checks that find the
  * pointer where it should be come further apart, so a guest that loses
  * nothing is seldom checked.  If the pointer cannot be found, the click
- * goes where it is thought to be and @res says why.
+ * goes where it is thought to be and @res says why.  On a guest that
+ * takes steps of one count only, a first look that finds it far from
+ * where the gain put it, more than POINTER_RECAL_MISS of the way since
+ * the last look found it, and a look after a failed calibration that
+ * finds it off at all, make the next move measure again: the gain is
+ * wrong.
  */
+#define POINTER_RECAL_MISS_PX   48
+#define POINTER_CAL_TRIES       3       /* failed calibrations in a row */
+#define POINTER_RECAL_MISS      0.4
+
 static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
                                           int x, int y, int w, int h,
                                           bool hop,
@@ -4522,18 +5702,32 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
     double gx = pointer_gain(p, w, h, false);
     double gy = pointer_gain(p, w, h, true);
     int step = MAX(1, o->step_px), px = 0, py = 0, pnx = 0, pny = 0, round;
-    int travel;
+    int travel, unseen;
+    bool unsure, gain_unsure;
 
     if (!o->check || !pointer_valid(p, w, h) ||
-        p->method != QEMU_POINTER_OPEN_LOOP || p->way ||
-        p->check_travel < p->check_every) {
+        p->method != QEMU_POINTER_OPEN_LOOP || p->way) {
+        return true;
+    }
+    /*
+     * a look now may tell whether the gain calibration measured is
+     * right; after a failed calibration, every move looks
+     */
+    gain_unsure = pointer_gain_unsure(p, w, h);
+    unsure = gain_unsure || (p->cal_failed && pointer_cal_valid(p, w, h));
+    if (o->check_unsure ? !unsure :
+        !unsure && p->check_travel < p->check_every) {
         return true;
     }
     if (o->step_auto && pointer_cal_valid(p, w, h) && p->cal_step) {
         step = pointer_auto_step(p);
     }
     travel = p->check_travel;
+    unseen = p->unseen;
     p->check_travel = 0;
+    if (gain_unsure) {
+        p->gain_looks++;
+    }
     for (round = 0; round < POINTER_CHECK_ROUNDS; round++) {
         Error *local_err = NULL;
         QemuInputBatch *b;
@@ -4551,12 +5745,39 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
                 error_propagate(errp, local_err);
                 return false;
             }
-            g_strlcpy(res->check_error, error_get_pretty(local_err),
-                      sizeof(res->check_error));
+            if (!o->check_unsure) {     /* a move did not ask to look */
+                g_strlcpy(res->check_error, error_get_pretty(local_err),
+                          sizeof(res->check_error));
+            }
             error_free(local_err);
+            if (gain_unsure) {
+                p->gain_looks = POINTER_GAIN_LOOKS;     /* no use */
+            }
+            if (o->check_unsure) {
+                p->check_travel = travel;   /* a click still looks */
+            }
             break;
         }
-        if (!round && o->step_auto && p->cal_step) {
+        p->fast_fails = 0;              /* looks work here */
+        if (!round && p->known && pointer_cal_valid(p, w, h)) {
+            double miss = hypot(fx - p->x, fy - p->y);
+
+            /*
+             * a guest that takes bigger steps may have lost them: smaller
+             * steps, below, are for that
+             */
+            if (p->cal_failed ? miss > POINTER_CHECK_CORNER &&
+                                p->cal_fails < POINTER_CAL_TRIES :
+                p->cal_step == 1 && miss > POINTER_RECAL_MISS_PX &&
+                miss > unseen * POINTER_RECAL_MISS) {
+                p->recal = true;
+                res->recal_miss = (int)lround(miss);
+            }
+        }
+        if (!round && sure && pointer_gain_check(p, fx, fy, w, h, res)) {
+            gx = p->gain_x;
+            gy = p->gain_y;
+        } else if (!round && o->step_auto && p->cal_step) {
             /* a guest that lost much: smaller steps, also to hop */
             pointer_cap_step(p, travel, abs(fx - x) + abs(fy - y));
             step = MIN(step, pointer_auto_step(p));
@@ -4564,6 +5785,9 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         if (!sure && abs(fx - x) <= POINTER_CHECK_CORNER &&
             abs(fy - y) <= POINTER_CHECK_CORNER) {
             res->checked = true;    /* close enough, as far as it can tell */
+            if (!p->meas) {         /* a hop moved it: count from here */
+                pointer_meas_start(p, p->x, p->y, POINTER_CHECK_CORNER);
+            }
             break;
         }
         if (!hop) {
@@ -4571,6 +5795,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             res->check_dx = fx - x;
             res->check_dy = fy - y;
             pointer_found(p, fx, fy, w, h);
+            p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
             break;
         }
         if (!round) {
@@ -4587,6 +5812,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             }
         }
         pointer_found(p, fx, fy, w, h);
+        p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
         if (abs(fx - x) <= POINTER_CHECK_SLACK &&
             abs(fy - y) <= POINTER_CHECK_SLACK) {
             break;
@@ -4598,18 +5824,10 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         pnx = nx;
         pny = ny;
         b = qemu_input_batch_new(p->con);
-        while (nx || ny) {
-            int sx = clamp_step(nx, step);
-            int sy = clamp_step(ny, step);
-
-            qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
-            nx -= sx;
-            ny -= sy;
-            pointer_add_note(b, fx + (pnx - nx) * gx, fy + (pny - ny) * gy,
-                             w, h);
-            qemu_input_batch_delay(b, o->step_delay_ms);
-            res->steps++;
-        }
+        res->steps += pointer_add_line(b, nx, ny, step,
+                                       pointer_split(p, w, h, step),
+                                       pointer_line_delay(p, w, h, step, o),
+                                       fx, fy, gx, gy, w, h);
         qemu_input_batch_delay(b, POINTER_SETTLE_MS);
         if (!qemu_input_co_run(ctx, b, errp)) {
             p->known = false;
@@ -4917,7 +6135,7 @@ static int coroutine_fn pointer_co_learn_hot(QemuPointer *p, QemuInputCtx *ctx,
             break;
         }
         b = qemu_input_batch_new(p->con);
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         if (!qemu_input_co_run(ctx, b, errp)) {
             return -1;
         }
@@ -5053,16 +6271,17 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
 {
     int capx = POINTER_LOOP_CAP, capy = POINTER_LOOP_CAP;
     int stuck = 0, homings = 0, glide_ms = 0, limit;
-    int overshot = 0;
+    int overshot = 0, crossed[2] = { 0, 0 };
     int64_t glide_start = 0;
     QemuCursorState cs;
     PointerHot hot;
-    bool hot_known, plan = o->natural;
+    bool hot_known, plan = o->natural, settled[2] = { false, false };
+    bool solo = false;
     PointerPath pp;
     int i;
 
     qemu_console_hw_cursor_state(p->con, &cs);
-    hot_known = pointer_hot_get(p, cs.shape, &hot);
+    hot_known = pointer_cursor_hot(p, &cs, &hot);
     if (!hot_known || o->home == QEMU_POINTER_HOME_ALWAYS) {
         if (!pointer_co_home_hot(p, ctx, w, h, o, &cs, &hot, errp)) {
             return false;
@@ -5097,8 +6316,14 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
                 glide_ms = 0;       /* the rest as without it */
             }
         }
-        dx = tx - (cs.x + hot.x);
-        dy = ty - (cs.y + hot.y);
+        dx = pointer_off(&cs, tx, cs.x + hot.x, cs.w);
+        dy = pointer_off(&cs, ty, cs.y + hot.y, cs.h);
+        if (settled[0]) {
+            dx = 0;
+        }
+        if (settled[1]) {
+            dy = 0;
+        }
         if (!dx && !dy && (tx != x || ty != y)) {
             /* on the path: wait for the path to move on */
             qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
@@ -5111,7 +6336,14 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             continue;
         }
         if (!dx && !dy) {
-            pointer_set(p, x, y, w, h, QEMU_POINTER_CLOSED_LOOP);
+            if (settled[0] || settled[1]) {
+                /* as near as a count goes: say where it is */
+                pointer_set(p, settled[0] ? cs.x + hot.x : x,
+                            settled[1] ? cs.y + hot.y : y, w, h,
+                            QEMU_POINTER_CLOSED_LOOP);
+            } else {
+                pointer_set(p, x, y, w, h, QEMU_POINTER_CLOSED_LOOP);
+            }
             res->method = QEMU_POINTER_CLOSED_LOOP;
             res->hot_guess = !hot_known;
             return true;
@@ -5140,11 +6372,14 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             }
         }
         if (!plan) {
-            sx = clamp_step(dx, capx);
-            sy = clamp_step(dy, capy);
+            sx = clamp_step(pointer_off_counts(&cs, dx, cs.w), capx);
+            sy = clamp_step(pointer_off_counts(&cs, dy, cs.h), capy);
+            if (solo && sx && abs(sx) <= 1 && abs(sy) <= 1) {
+                sy = 0;         /* one axis at a time, see below */
+            }
         }
         b = qemu_input_batch_new(p->con);
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         tick_end = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
                    POINTER_GLIDE_TICK_MS;
         if (!qemu_input_co_run(ctx, b, errp)) {
@@ -5180,7 +6415,7 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
 
         if (cs.shape != old.shape) {
             /* another cursor image: is its hotspot known? */
-            r = pointer_hot_get(p, cs.shape, &hot);
+            r = pointer_cursor_hot(p, &cs, &hot);
             if (!r && hot_known && old.visible && cs.visible) {
                 r = pointer_co_learn_hot(p, ctx, &old, &from, sx, sy, w, h,
                                          &cs, &hot, res, errp);
@@ -5209,8 +6444,27 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             }
         }
         /* overshot: the guest accelerated the move, so move less */
-        ndx = tx - (cs.x + hot.x);
-        ndy = ty - (cs.y + hot.y);
+        ndx = pointer_off(&cs, tx, cs.x + hot.x, cs.w);
+        ndy = pointer_off(&cs, ty, cs.y + hot.y, cs.h);
+        /*
+         * A count went past the target: the guest sped the step up, as
+         * across both axes, or a count moves the pointer further than
+         * that.  From here small steps go along one axis at a time, and
+         * once such a step has gone past twice, the pointer is as near
+         * on that axis as a count takes it.
+         */
+        if (!glide_ms && abs(sx) == 1 && ndx && (ndx > 0) != (dx > 0)) {
+            if (!sy && ++crossed[0] >= 2) {
+                settled[0] = true;
+            }
+            solo = true;
+        }
+        if (!glide_ms && abs(sy) == 1 && ndy && (ndy > 0) != (dy > 0)) {
+            if (!sx && ++crossed[1] >= 2) {
+                settled[1] = true;
+            }
+            solo = true;
+        }
         if ((ndx && (ndx > 0) != (dx > 0)) || (ndy && (ndy > 0) != (dy > 0))) {
             /* planned steps learn from it, but not for ever at the end */
             if (plan && !glide_ms && ++overshot >= 3) {
@@ -5234,6 +6488,36 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
         oo.home = QEMU_POINTER_HOME_NEVER;
         return pointer_co_open_loop(p, ctx, x, y, w, h, &oo, res, errp);
     }
+}
+
+/*
+ * The card's cursor, if it shows.  A guest hides it for a moment while
+ * it draws under it (GEM around each redraw), so if it showed at the
+ * last look, wait a little for it to come back before the caller falls
+ * back to the open loop.  A card whose cursor the guest never shows
+ * costs no wait.
+ */
+static bool coroutine_fn pointer_co_cursor_shown(QemuPointer *p,
+                                                 QemuInputCtx *ctx,
+                                                 QemuCursorState *cs)
+{
+    int waited = 0;
+
+    while (qemu_console_hw_cursor_state(p->con, cs)) {
+        if (cs->visible) {
+            p->cursor_shown = true;
+            return true;
+        }
+        if (!p->cursor_shown || waited >= POINTER_SHOW_WAIT_MS ||
+            ctx->cancelled) {
+            break;
+        }
+        qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
+                                  POINTER_POLL_MS * SCALE_MS);
+        waited += POINTER_POLL_MS;
+    }
+    p->cursor_shown = false;
+    return false;
 }
 
 bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
@@ -5270,7 +6554,7 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
     if (m == QEMU_POINTER_AUTO) {
         if (qemu_input_is_absolute(con)) {
             m = QEMU_POINTER_ABSOLUTE;
-        } else if (qemu_console_hw_cursor_state(con, &cs) && cs.visible) {
+        } else if (pointer_co_cursor_shown(p, ctx, &cs)) {
             m = QEMU_POINTER_CLOSED_LOOP;
         } else {
             m = QEMU_POINTER_OPEN_LOOP;
@@ -5286,15 +6570,30 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
         ok = pointer_co_absolute(p, ctx, x, y, w, h, o, res, errp);
         break;
     case QEMU_POINTER_CLOSED_LOOP:
-        if (!qemu_console_hw_cursor_state(con, &cs) || !cs.visible) {
+        if (!pointer_co_cursor_shown(p, ctx, &cs)) {
             error_setg(errp, "the display card shows no hardware cursor");
             return false;
         }
         ok = pointer_co_closed_loop(p, ctx, x, y, w, h, o, res, errp);
         break;
     default:
-        ok = pointer_co_open_loop(p, ctx, x, y, w, h, o, res, errp) &&
-             pointer_co_check(p, ctx, x, y, w, h, true, o, res, errp);
+        ok = pointer_co_open_loop(p, ctx, x, y, w, h, o, res, errp);
+        if (ok && (res->fast_recal || res->fast_lost)) {
+            /* the guest's mouse speed changed: measure it again */
+            QemuPointerResult first = *res;
+
+            memset(res, 0, sizeof(*res));
+            ok = pointer_co_open_loop(p, ctx, x, y, w, h, o, res, errp);
+            res->steps += first.steps;
+            res->fast_recal = first.fast_recal;
+            res->fast_lost = first.fast_lost;
+            /*
+             * a look that could not see the pointer there may not see it
+             * in calibration either: not again for that, till it can
+             */
+            p->recal_lost_failed = first.fast_lost && res->cal_error[0];
+        }
+        ok = ok && pointer_co_check(p, ctx, x, y, w, h, true, o, res, errp);
         break;
     }
     p->aimed = true;
@@ -5343,6 +6642,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
          * the pointer to the edge, where lemu thinks it is.
          */
         step = res->step_px ? res->step_px : step;
+        p->meas = false;
         nx = (int)lround(ox / (res->gain_x > 0 ? res->gain_x : 1.0));
         ny = (int)lround(oy / (res->gain_y > 0 ? res->gain_y : 1.0));
         b = qemu_input_batch_new(con);
@@ -5350,7 +6650,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
             int sx = clamp_step(nx, step);
             int sy = clamp_step(ny, step);
 
-            qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+            pointer_add_step(b, sx, sy);
             qemu_input_batch_delay(b, o->step_delay_ms);
             nx -= sx;
             ny -= sy;
@@ -5375,7 +6675,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
         int sx = clamp_step(nx, step);
         int sy = clamp_step(ny, step);
 
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         qemu_input_batch_delay(b, o->step_delay_ms);
         nx -= sx;
         ny -= sy;
@@ -5437,10 +6737,10 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
         *how = "absolute device, last position sent";
         goto found_model;
     }
-    if (qemu_console_hw_cursor_state(con, &cs) && cs.visible) {
+    if (pointer_co_cursor_shown(p, ctx, &cs)) {
         PointerHot hot;
 
-        if (pointer_hot_get(p, cs.shape, &hot)) {
+        if (pointer_cursor_hot(p, &cs, &hot)) {
             pointer_set(p, cs.x + hot.x, cs.y + hot.y, w, h,
                         QEMU_POINTER_CLOSED_LOOP);
             *how = "display card cursor";

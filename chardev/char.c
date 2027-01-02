@@ -432,6 +432,7 @@ QemuOpts *qemu_chr_parse_compat(const char *label, const char *filename,
     if (strcmp(filename, "null")    == 0 ||
         strcmp(filename, "pty")     == 0 ||
         strcmp(filename, "msmouse") == 0 ||
+        strcmp(filename, "luna-kbd") == 0 ||
         strcmp(filename, "wctablet") == 0 ||
         strcmp(filename, "braille") == 0 ||
         strcmp(filename, "testdev") == 0 ||
@@ -453,6 +454,13 @@ QemuOpts *qemu_chr_parse_compat(const char *label, const char *filename,
             } else {
                 goto fail;
             }
+        }
+        return opts;
+    }
+    if (strcmp(filename, "bbs") == 0 || strstart(filename, "bbs:", &p)) {
+        qemu_opt_set(opts, "backend", "bbs", &error_abort);
+        if (filename[3] == ':' && p[0]) {
+            qemu_opt_set(opts, "dir", p, &error_abort);
         }
         return opts;
     }
@@ -989,6 +997,30 @@ QemuOptsList qemu_chardev_opts = {
             .name = "websocket",
             .type = QEMU_OPT_BOOL,
         },{
+            .name = "modemctl",
+            .type = QEMU_OPT_BOOL,
+        },{
+            .name = "dir",
+            .type = QEMU_OPT_STRING,
+        },{
+            .name = "net",
+            .type = QEMU_OPT_BOOL,
+        },{
+            .name = "ssh-keys",
+            .type = QEMU_OPT_BOOL,
+        },{
+            .name = "rtscts",
+            .type = QEMU_OPT_BOOL,
+        },{
+            .name = "xonxoff",
+            .type = QEMU_OPT_BOOL,
+        },{
+            .name = "baud",
+            .type = QEMU_OPT_BOOL,
+        },{
+            .name = "hostfwd",
+            .type = QEMU_OPT_STRING,
+        },{
             .name = "width",
             .type = QEMU_OPT_NUMBER,
         },{
@@ -1003,6 +1035,9 @@ QemuOptsList qemu_chardev_opts = {
         },{
             .name = "encoding",
             .type = QEMU_OPT_STRING,
+        },{
+            .name = "ctrl-h",
+            .type = QEMU_OPT_BOOL,
         },{
             .name = "mux",
             .type = QEMU_OPT_BOOL,

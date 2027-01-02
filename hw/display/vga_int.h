@@ -76,6 +76,8 @@ typedef struct VGACommonState {
     uint32_t vbe_size;
     uint32_t vbe_size_mask;
     uint32_t plane_addr_mask; /* displayed planar and 256-colour data */
+    /* ET4000: chain 4 alone says how the host sees the memory, not CRTC 14h */
+    bool host_ignores_dw;
     uint32_t latch;
     bool has_chain4_alias;
     MemoryRegion chain4_alias;
@@ -187,6 +189,7 @@ static inline int c6_to_8(int v)
 }
 
 bool vga_common_init(VGACommonState *s, Object *obj, Error **errp);
+void vga_set_precise_retrace(VGACommonState *s);
 void vga_init(VGACommonState *s, Object *obj, MemoryRegion *address_space,
               MemoryRegion *address_space_io, bool init_vga_ports);
 MemoryRegion *vga_init_io(VGACommonState *s, Object *obj,

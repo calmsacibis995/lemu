@@ -1744,13 +1744,16 @@ if liblzfse.found() and not cc.links('''
   endif
 endif
 
-# libaaruformat: the system library if it is new enough (it has aaruf_flush), or
-# the bundled CMake subproject, built as a static library.
+# libaaruformat: the system library if it is new enough (it has aaruf_flush and
+# the Widget's sector tags, 1.0.0-beta4.3), or the bundled CMake subproject, built
+# as a static library.
 aaruformat = not_found
 if get_option('aaruformat').enabled() or (get_option('aaruformat').auto() and have_block)
   aaruformat = dependency('libaaruformat', required: false)
-  if aaruformat.found() and not cc.has_function('aaruf_flush', prefix: '#include <aaruformat.h>',
-                                                dependencies: aaruformat)
+  if aaruformat.found() and (not cc.has_function('aaruf_flush', prefix: '#include <aaruformat.h>',
+                                                 dependencies: aaruformat) or
+                             not cc.has_header_symbol('aaruformat.h', 'kSectorTagAppleWidget',
+                                                      dependencies: aaruformat))
     aaruformat = not_found
   endif
   if not aaruformat.found() and (get_option('wrap_mode') != 'nodownload' or
@@ -2470,11 +2473,10 @@ endif
 
 config_host_data.set('HOST_' + host_arch.to_upper(), 1)
 
-kvm_targets_c = '""'
 if get_option('kvm').allowed() and host_os == 'linux'
   kvm_targets_c = '"' + '" ,"'.join(kvm_targets) + '"'
+  config_host_data.set('CONFIG_KVM_TARGETS', kvm_targets_c)
 endif
-config_host_data.set('CONFIG_KVM_TARGETS', kvm_targets_c)
 
 if get_option('module_upgrades') and not enable_modules
   error('Cannot enable module-upgrades as modules are not enabled')
@@ -3313,6 +3315,7 @@ disassemblers = {
   'i386' : ['CONFIG_I386_DIS'],
   'x86_64' : ['CONFIG_I386_DIS'],
   'm68k' : ['CONFIG_M68K_DIS'],
+  'm88k' : ['CONFIG_M88K_DIS'],
   'microblaze' : ['CONFIG_MICROBLAZE_DIS'],
   'mips' : ['CONFIG_MIPS_DIS'],
   'or1k' : ['CONFIG_OPENRISC_DIS'],
@@ -3694,6 +3697,7 @@ if have_system
     'hw/block',
     'hw/char',
     'hw/display',
+    'hw/display/hostgl',
     'hw/dma',
     'hw/fsi',
     'hw/hexagon',
@@ -3707,6 +3711,8 @@ if have_system
     'hw/input',
     'hw/intc',
     'hw/isa',
+    'hw/m68k',
+    'hw/m88k',
     'hw/mem',
     'hw/mips',
     'hw/misc',
@@ -3723,6 +3729,7 @@ if have_system
     'hw/rtc',
     'hw/riscv',
     'hw/s390x',
+    'hw/sbus',
     'hw/scsi',
     'hw/sd',
     'hw/sensor',

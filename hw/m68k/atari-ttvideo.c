@@ -21,6 +21,9 @@
  *
  * GPIO out "vbl" pulses at the start of each frame.
  *
+ * For lemu's mouse tools it reports TOS's pointer as a hardware cursor
+ * (see video_cursor_state()), so they move it in a closed loop.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -86,6 +89,7 @@ struct AtariTTVideoState {
     int drawn_mode;
     uint32_t colours[256];
     int out_w, out_h;
+    AtariLineA linea;           /* TOS's pointer */
 };
 
 static int video_mode(AtariTTVideoState *s)
@@ -253,9 +257,20 @@ static bool video_update(void *opaque)
     return true;
 }
 
+/* TOS's pointer, for lemu's mouse tools */
+static bool video_cursor_state(void *opaque, QemuCursorState *cs)
+{
+    AtariTTVideoState *s = opaque;
+    const VideoMode *m = &modes[video_mode(s)];
+
+    return atari_linea_cursor(&s->linea, m->width, m->height, m->planes,
+                              m->xs, m->ys, cs);
+}
+
 static const GraphicHwOps video_gfx_ops = {
     .invalidate = video_invalidate,
     .gfx_update = video_update,
+    .cursor_state = video_cursor_state,
 };
 
 /* ---- VBL ---- */
@@ -492,6 +507,7 @@ static void video_reset(DeviceState *dev)
     s->tt_bank = 0;
     s->fine[0] = s->fine[1] = 0;
     s->invalidate = true;
+    atari_linea_reset(&s->linea);
     video_vbl(s);
 }
 

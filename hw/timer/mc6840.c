@@ -178,6 +178,17 @@ static void edge_t2(MC6840State *s)
     }
 }
 
+/* Nothing that the guest or another counter can see comes of a time-out */
+static bool is_quiet(MC6840State *s, int i)
+{
+    MC6840Timer *t = &s->t[i];
+
+    if (i == 2 && s->chain_o3_c2) {
+        return false;
+    }
+    return t->fired || ((s->status & (1 << i)) && !(t->cr & CR_IE));
+}
+
 static void timer_cb(void *opaque, int i)
 {
     MC6840State *s = opaque;
@@ -196,7 +207,42 @@ static void timer_cb(void *opaque, int i)
         /* far behind (the VM was stopped): don't replay every tick */
         t->start_ns = now;
     }
-    timer_mod(t->timer, t->start_ns + len);
+    if (!is_quiet(s, i)) {
+        timer_mod(t->timer, t->start_ns + len);
+    }
+}
+
+/* Skip the time-outs of a counter that went on without its host timer */
+static void catch_up(MC6840State *s, int i)
+{
+    MC6840Timer *t = &s->t[i];
+    int64_t now, len, n;
+
+    if (!t->running || timer_pending(t->timer)) {
+        return;
+    }
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    len = t->period * tick_ns(s, i);
+    if (now < t->start_ns + len) {
+        return;
+    }
+    t->start_ns += len;
+    t->period = period_of(s, i);
+    len = t->period * tick_ns(s, i);
+    n = (now - t->start_ns) / len;
+    t->start_ns += n * len;
+    if (!(t->cr & CR_8BIT) && !(n & 1)) {
+        t->output = !t->output;
+    }
+}
+
+static void arm(MC6840State *s, int i)
+{
+    MC6840Timer *t = &s->t[i];
+
+    if (t->running && !timer_pending(t->timer) && !is_quiet(s, i)) {
+        timer_mod(t->timer, t->start_ns + t->period * tick_ns(s, i));
+    }
 }
 
 static void timer0_cb(void *opaque)
@@ -332,17 +378,36 @@ static void mc6840_reg_write(MC6840State *s, int reg, uint8_t val)
 /* The registers are on the odd bytes (D0-D7 of the 16-bit bus) */
 static uint64_t mc6840_read(void *opaque, hwaddr addr, unsigned size)
 {
+    MC6840State *s = opaque;
+    uint8_t val;
+
     if (!(addr & 1)) {
         return 0xff;
     }
-    return mc6840_reg_read(opaque, (addr >> 1) & 7);
+    for (int i = 0; i < 3; i++) {
+        catch_up(s, i);
+    }
+    val = mc6840_reg_read(s, (addr >> 1) & 7);
+    for (int i = 0; i < 3; i++) {
+        arm(s, i);
+    }
+    return val;
 }
 
 static void mc6840_write(void *opaque, hwaddr addr, uint64_t val,
                          unsigned size)
 {
-    if (addr & 1) {
-        mc6840_reg_write(opaque, (addr >> 1) & 7, val);
+    MC6840State *s = opaque;
+
+    if (!(addr & 1)) {
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        catch_up(s, i);
+    }
+    mc6840_reg_write(s, (addr >> 1) & 7, val);
+    for (int i = 0; i < 3; i++) {
+        arm(s, i);
     }
 }
 

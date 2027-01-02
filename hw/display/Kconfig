@@ -18,6 +18,9 @@ config VGA_CIRRUS
 config G364FB
     bool
 
+config G300FB
+    bool
+
 config JAZZ_LED
     bool
 
@@ -69,6 +72,11 @@ config ET3000
     depends on ISA_BUS
     select VGA
 
+config IBM8514
+    bool
+    depends on ISA_BUS
+    select VGA
+
 config LASERVIEW
     bool
     depends on ISA_BUS
@@ -103,18 +111,28 @@ config SM501
 config TCX
     bool
 
+config SUN386I_FB
+    bool
+
 config CG3
     bool
 
 config P9100
     bool
+
+config P9100_PCI
+    bool
     default y if PCI_DEVICES
     depends on PCI
+    select P9100
 
 config CG14
     bool
 
 config CG6
+    bool
+
+config SUN_FFB
     bool
 
 config ARTIST
@@ -225,3 +243,22 @@ config MAC_PVG_PCI
     bool
     depends on MAC_PVG && PCI
     default y if PCI_DEVICES
+
+config HOSTGL
+    bool
+
+config SGI_NEWPORT
+    bool
+
+config NEWS_LCD
+    bool
+
+config NEWS_POPC
+    bool
+
+config NEWS_DSC32
+    bool
+
+config NEWS_P9100
+    bool
+    select P9100

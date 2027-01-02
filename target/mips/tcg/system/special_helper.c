@@ -68,7 +68,7 @@ static void debug_post_eret(CPUMIPSState *env)
         if (env->hflags & MIPS_HFLAG_DM) {
             qemu_log(" DEPC " TARGET_FMT_lx, env->CP0_DEPC);
         }
-        switch (mips_env_mmu_index(env)) {
+        switch (mips_mmu_index_mode(mips_env_mmu_index(env))) {
         case 3:
             qemu_log(", ERL\n");
             break;
@@ -122,6 +122,14 @@ void HELPER(eret)(CPUMIPSState *env)
     env->lladdr = 1;
 }
 
+/* R2000/R3000: pop the KU/IE stack in Status bits 5:0 */
+void HELPER(rfe)(CPUMIPSState *env)
+{
+    env->CP0_Status = (env->CP0_Status & ~0xf) |
+                      ((env->CP0_Status >> 2) & 0xf);
+    compute_hflags(env);
+}
+
 void HELPER(eretnc)(CPUMIPSState *env)
 {
     exception_return(env);
@@ -139,6 +147,13 @@ void HELPER(deret)(CPUMIPSState *env)
     debug_post_eret(env);
 }
 
+void mips_cpu_set_scache(MIPSCPU *cpu, uint32_t size, uint32_t line)
+{
+    cpu->scache_size = size;
+    cpu->scache_line = line;
+    cpu->scache_tag = g_new0(uint32_t, size / line);
+}
+
 void HELPER(cache)(CPUMIPSState *env, target_ulong addr, uint32_t op)
 {
     static const char *const type_name[] = {
@@ -150,6 +165,19 @@ void HELPER(cache)(CPUMIPSState *env, target_ulong addr, uint32_t op)
     uint32_t cache_type = extract32(op, 0, 2);
     uint32_t cache_operation = extract32(op, 2, 3);
     target_ulong index = addr & 0x1fffffff;
+    MIPSCPU *cpu = env_archcpu(env);
+
+    if (cpu->scache_tag && cache_type == 3) {
+        uint32_t *tag = &cpu->scache_tag[(index & (cpu->scache_size - 1)) /
+                                         cpu->scache_line];
+
+        if (cache_operation == 0b010) {
+            *tag = env->CP0_TagLo;
+        } else if (cache_operation == 0b001) {
+            env->CP0_TagLo = *tag;
+        }
+        return;
+    }
 
     switch (cache_operation) {
     case 0b010: /* Index Store Tag */
@@ -169,5 +197,13 @@ void HELPER(cache)(CPUMIPSState *env, target_ulong addr, uint32_t op)
         qemu_log_mask(LOG_UNIMP, "cache operation:%u (type: %s cache)\n",
                       cache_operation, type_name[cache_type]);
         break;
+    }
+}
+
+/* A system call of a user program on a board that has calls of its own */
+void HELPER(hostcall)(CPUMIPSState *env)
+{
+    if (!env_archcpu(env)->hostcall(env)) {
+        do_raise_exception(env, EXCP_SYSCALL, 0);
     }
 }

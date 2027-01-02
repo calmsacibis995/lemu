@@ -51,6 +51,11 @@ pcnet_init(void *s, uint64_t init_addr) "s=%p init_addr=0x%"PRIx64
 pcnet_rlen_tlen(void *s, uint32_t rlen, uint32_t tlen) "s=%p rlen=%d tlen=%d"
 pcnet_ss32_rdra_tdra(void *s, uint32_t ss32, uint32_t rdra, uint32_t rcvrl, uint32_t tdra, uint32_t xmtrl) "s=%p ss32=%d rdra=0x%08x[%d] tdra=0x%08x[%d]"
 
+# pcnet-vl.c
+pcnet_vl_read(uint64_t addr, uint64_t val, unsigned size) "addr=0x%"PRIx64" val=0x%"PRIx64" size=%u"
+pcnet_vl_write(uint64_t addr, uint64_t val, unsigned size) "addr=0x%"PRIx64" val=0x%"PRIx64" size=%u"
+pcnet_vl_irq(int irq, int level) "irq=%d level=%d"
+
 # pcnet-pci.c
 pcnet_aprom_writeb(void *opaque, uint32_t addr, uint32_t val) "opaque=%p addr=0x%08x val=0x%02x"
 pcnet_aprom_readb(void *opaque, uint32_t addr, uint32_t val) "opaque=%p addr=0x%08x val=0x%02x"
@@ -592,3 +597,37 @@ bcm57xx_config_read(uint32_t addr, uint32_t value, unsigned size) "addr=0x%02" P
 bcm57xx_config_write(uint32_t addr, uint32_t value, unsigned size) "addr=0x%02" PRIx32 " value=0x%08" PRIx32 " size=%u"
 bcm57xx_tx_descriptor(unsigned ring, uint32_t flags, uint32_t vlan_mss, uint64_t addr) "ring=%u flags=0x%08" PRIx32 " vlan_mss=0x%08" PRIx32 " dma=0x%016" PRIx64
 bcm57xx_tso(unsigned len, unsigned mss, unsigned header) "len=%u mss=%u header=%u"
+
+# i82586.c
+i82586_init(uint16_t sysbus, uint32_t iscp, uint32_t base, uint16_t scb) "SCP sysbus 0x%04x ISCP 0x%06x SCB base 0x%06x offset 0x%04x"
+i82586_ca(uint16_t cmd, uint16_t status) "channel attention, command 0x%04x status 0x%04x"
+i82586_command(int cmd, uint32_t blk) "command %d at 0x%06x"
+i82586_transmit(int len) "transmit %d bytes"
+i82586_receive(size_t len, uint16_t rfd) "receive %zu bytes into RFD 0x%04x"
+
+# seeq8005.c
+seeq8005_read(unsigned reg, uint16_t val) "reg %u -> 0x%04x"
+seeq8005_write(unsigned reg, uint16_t val) "reg %u <- 0x%04x"
+seeq8005_rx(size_t len, uint16_t next, uint8_t status, uint32_t crc, uint32_t fcs) "frame of %zu bytes in, next at 0x%04x, status 0x%02x, crc 0x%08x fcs 0x%08x"
+seeq8005_tx(size_t len, uint16_t next, uint8_t cmd) "frame of %zu bytes out, next header 0x%04x, command 0x%02x"
+
+# omninet.c
+omninet_run(bool run, uint8_t node) "run %d, node %u"
+omninet_command(uint32_t addr, uint8_t code) "at 0x%03x: 0x%02x"
+omninet_result(uint16_t addr, uint8_t code) "at 0x%03x: 0x%02x"
+omninet_send(uint8_t node, uint16_t size) "to node %u, %u bytes"
+omninet_receive(uint8_t node, uint16_t size) "from node %u, %u bytes"
+omninet_arp(int op, uint32_t ip) "operation %d, address 0x%08x"
+omninet_ip(uint32_t ip) "the guest is 0x%08x"
+
+# eagle.c
+eagle_command(unsigned cqe, uint8_t cmd, uint8_t workq, uint16_t option) "queue entry 0x%03x: command 0x%02x, work queue %u, options 0x%04x"
+eagle_answer(uint16_t crsw, uint8_t cmd, uint8_t workq, uint8_t level, uint8_t vector) "status 0x%04x for command 0x%02x, work queue %u, interrupt %u vector 0x%02x"
+eagle_list(uint32_t at, uint32_t entries, uint32_t addr, uint16_t option, uint16_t count) "list at 0x%05x, %u entries, the first: address 0x%08x, options 0x%04x, %u bytes"
+eagle_transmit(uint32_t len, bool ok) "%u bytes, ok %d"
+eagle_receive(uint32_t len, bool ok) "%u bytes, ok %d"
+
+# news_sonic3.c
+news_sonic3_read(uint64_t addr, uint32_t val) "0x%"PRIx64" = 0x%x"
+news_sonic3_write(uint64_t addr, uint32_t val) "0x%"PRIx64" = 0x%x"
+news_sonic3_copy(const char *what, uint32_t ram, uint32_t main, uint32_t len) "%s: RAM 0x%x, memory 0x%x, %u bytes"

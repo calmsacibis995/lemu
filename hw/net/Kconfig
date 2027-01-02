@@ -28,6 +28,23 @@ config PCNET_PCI
     depends on PCI
     select PCNET_COMMON
 
+config PCNET_VL
+    bool
+    default y
+    depends on ISA_BUS
+    select PCNET_COMMON
+
+config ILACC
+    bool
+    select PCNET_COMMON
+
+config NEWS_LANCE
+    bool
+    select PCNET_COMMON
+
+config NEWS_SONIC3
+    bool
+
 config PCNET_COMMON
     bool
     select NMC93XX_EEPROM
@@ -91,6 +108,15 @@ config LAN9118
     select LAN9118_PHY
     select PTIMER
 
+config NUBUS_AE6
+    bool
+    depends on NUBUS
+    select NE2000_COMMON
+
+config ATARI_ETHERNEC
+    bool
+    select NE2000_COMMON
+
 config NE2000_ISA
     bool
     default y
@@ -120,6 +146,15 @@ config LANCE
     bool
     select PCNET_COMMON
 
+config SUN_QE
+    bool
+    select SBUS_CARD
+
+config LANCE_SBUS
+    bool
+    select PCNET_COMMON
+    select SBUS_CARD
+
 config LASI_82596
     bool
     select I82596_COMMON
@@ -131,16 +166,30 @@ config SUNHME
     bool
     select SUNHME_CORE
 
-config SUNHME_SBUS
+config SUNHME_ONBOARD
     bool
     select SUNHME_CORE
 
+config SUNHME_SBUS
+    bool
+    select SUNHME_CORE
+    select SBUS_CARD
+
 config FTGMAC100
+    bool
+
+config SUNGEM_CORE
     bool
 
 config SUNGEM
     bool
     depends on PCI
+    select SUNGEM_CORE
+
+config SUNGEM_SBUS
+    bool
+    select SUNGEM_CORE
+    select SBUS_CARD
 
 config COLDFIRE
     bool
@@ -196,3 +245,15 @@ config WD8003
     bool
     default y
     depends on ISA_BUS
+
+config I82586
+    bool
+
+config SEEQ8005
+    bool
+
+config OMNINET
+    bool
+
+config INTERPHASE_EAGLE
+    bool

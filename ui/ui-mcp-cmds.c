@@ -287,6 +287,69 @@ McpResult *coroutine_fn qmp_screenshot(QObject *console, bool has_head,
     return res;
 }
 
+/* The window on the host */
+
+#define MCP_RAISE_MS    1000
+
+McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
+                                            QObject *console, Error **errp)
+{
+    QemuConsole *con = mcp_console(console, 0, errp);
+    g_auto(QemuInputCtx) local = { 0 };
+    QemuInputCtx *ctx = mcp_ctx(&local);
+    int64_t start = mcp_now_ms();
+    QemuConsoleWindow win = { 0 };
+    McpWindowResult *res;
+    const char *state;
+
+    if (!con) {
+        return NULL;
+    }
+    raise = !has_raise || raise;
+    if (!qemu_console_window(con, raise, &win)) {
+        error_setg(errp, "console %d has no window on this host that lemu can "
+                   "find: the VM may run offscreen, with no display, or over "
+                   "VNC; screenshot shows its screen",
+                   qemu_console_get_index(con));
+        return NULL;
+    }
+    /* the host moves it to the front in its own time */
+    while (raise && !win.focused && mcp_now_ms() - start < MCP_RAISE_MS &&
+           mcp_co_sleep(ctx, 50)) {
+        if (!qemu_console_window(con, false, &win)) {
+            error_setg(errp, "the window of console %d has closed",
+                       qemu_console_get_index(con));
+            return NULL;
+        }
+    }
+
+    res = g_new0(McpWindowResult, 1);
+    res->title = g_strdup(win.title);
+    res->x = win.x;
+    res->y = win.y;
+    res->w = win.w;
+    res->h = win.h;
+    res->hidden = win.hidden;
+    res->minimized = win.minimized;
+    res->focused = win.focused;
+    if (win.focused) {
+        state = "in front, with the keyboard";
+    } else if (win.hidden) {
+        state = "hidden";
+    } else if (win.minimized) {
+        state = "minimized";
+    } else if (raise) {
+        state = "raised, but the host gave it no keyboard focus: another "
+                "window may still cover it";
+    } else {
+        state = "open; another window has the keyboard";
+    }
+    res->summary = g_strdup_printf("window \"%s\", %dx%d at %d,%d: %s",
+                                   win.title, win.w, win.h, win.x, win.y,
+                                   state);
+    return res;
+}
+
 /* Waits */
 
 static ScreenRegion *mcp_region_new(const QemuFramesRect *r)
@@ -323,12 +386,31 @@ static McpWaitInfo *mcp_wait_info(const QemuFramesResult *r)
         w->last_box = mcp_region_new(&r->last_box);
     }
     w->frame = r->frame;
+    if (!r->changes && r->changed_before_ms >= 0) {
+        w->has_changed_before_ms = true;
+        w->changed_before_ms = r->changed_before_ms;
+    }
     for (i = r->n_animations - 1; i >= 0; i--) {
         QAPI_LIST_PREPEND(w->animations,
                           mcp_region_new(&r->animations[i]));
         w->has_animations = true;
     }
     return w;
+}
+
+/*
+ * A wait for a change saw none: say when the screen last changed before
+ * the wait began.  That change may be the one the agent waited for.
+ */
+static void mcp_wait_before(GString *s, const QemuFramesResult *r)
+{
+    if (r->changed_before_ms < 0) {
+        return;
+    }
+    g_string_append_printf(s, "; the screen last changed %" PRId64 " ms"
+                           " before the wait began, so what you waited for"
+                           " may have come before it: look with screenshot",
+                           r->changed_before_ms);
 }
 
 /* What kept a wait from settling */
@@ -378,6 +460,7 @@ static void mcp_wait_summary(GString *s, QemuFramesUntil until,
     case QEMU_FRAMES_CHANGE:
         g_string_append_printf(s, "no change within %" PRId64 " ms",
                                r->elapsed_ms);
+        mcp_wait_before(s, r);
         break;
     case QEMU_FRAMES_STABLE:
         if (!r->changes) {
@@ -396,6 +479,7 @@ static void mcp_wait_summary(GString *s, QemuFramesUntil until,
                                    " (it waits for a change first: on a"
                                    " still screen, use until stable)",
                                    r->elapsed_ms);
+            mcp_wait_before(s, r);
         } else {
             g_string_append_printf(s, "screen changed after %" PRId64
                                    " ms but was still changing after %"
@@ -465,6 +549,8 @@ static const uint16_t mcp_cp437[256] = {
  */
 #define MCP_TEXT_POLL_MS        25
 #define MCP_TEXT_POLL_GFX_MS    250
+/* a screen in a graphics mode all this time may never show text */
+#define MCP_TEXT_GFX_GRACE_MS   30000
 
 /* Background colour of a console_ch_t cell: see ATTR2CHTYPE() */
 static int mcp_cell_bg(uint32_t ch)
@@ -732,12 +818,14 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
     int64_t start = mcp_now_ms(), left;
     McpTextMatch *m = NULL;
     McpWaitInfo *w;
+    bool seen_text = false, gave_up = false, slept;
 
     for (;;) {
         bool is_text;
 
         g_clear_pointer(&why, g_free);
         is_text = mcp_text_read(con, &t, &why);
+        seen_text |= is_text;
         if (is_text && mcp_text_find(&t, want, &m)) {
             break;
         }
@@ -745,8 +833,16 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
         if (left <= 0) {
             break;
         }
-        if (!mcp_co_sleep(ctx, MIN(left, is_text ? MCP_TEXT_POLL_MS
-                                                 : MCP_TEXT_POLL_GFX_MS))) {
+        if (!seen_text && mcp_now_ms() - start >= MCP_TEXT_GFX_GRACE_MS) {
+            /* a TOS or X desktop on a VGA-like card never shows text */
+            gave_up = true;
+            break;
+        }
+        mcp_call_waits(true);
+        slept = mcp_co_sleep(ctx, MIN(left, is_text ? MCP_TEXT_POLL_MS
+                                                    : MCP_TEXT_POLL_GFX_MS));
+        mcp_call_waits(false);
+        if (!slept) {
             error_setg(errp, "cancelled");
             return NULL;
         }
@@ -767,6 +863,12 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
                                " ms", what, want->text, w->elapsed_ms);
         if (why) {
             g_string_append_printf(summary, ": %s", why);
+        }
+        if (gave_up) {
+            g_string_append_printf(summary, "; no text mode for %d s, so"
+                                   " the wait ended early: use until"
+                                   " change-then-stable and screenshot",
+                                   MCP_TEXT_GFX_GRACE_MS / 1000);
         }
     }
     return w;
@@ -919,7 +1021,9 @@ McpWaitResult *coroutine_fn qmp_wait_screen(McpWaitUntil until,
         c.pixel_tolerance = pixel->has_tolerance ? pixel->tolerance : 16;
     }
 
+    mcp_call_waits(true);
     qemu_frames_co_wait(qemu_console_frames(con), &c, &r);
+    mcp_call_waits(false);
     if (r.cancelled) {
         error_setg(errp, "cancelled");
         return NULL;
@@ -965,6 +1069,8 @@ typedef struct McpInput {
 static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
                             QemuInputCtx *ctx, Error **errp)
 {
+    ERRP_GUARD();
+
     memset(in, 0, sizeof(*in));
     in->con = con;
     in->ctx = ctx;
@@ -982,21 +1088,33 @@ static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
 
     if (then && (!then->has_wait || then->wait != MCP_WAIT_UNTIL_TEXT) &&
         (then->text || then->has_regex || then->has_highlighted)) {
-        error_setg(errp, "then.text, regex and highlighted go with wait"
-                   " \"text\"");
+        error_setg(errp, "nothing was sent: then.text, regex and"
+                   " highlighted go with wait \"text\"");
         return false;
     }
     if (then && then->has_wait && then->wait == MCP_WAIT_UNTIL_TEXT) {
+        /* not wait-screen's advice: an agent must know nothing was sent */
+        if (!con->hw_ops->text_update) {
+            error_setg(errp, "nothing was sent: console %d has no text mode"
+                       " for then.wait \"text\"; use then.wait"
+                       " \"change-then-stable\" or \"stable\" with"
+                       " then.screenshot", qemu_console_get_index(con));
+            return false;
+        }
         /* looked for after the input: it may be on the screen already */
-        return mcp_text_want_init(&in->text, con, then->text,
-                                  then->has_regex && then->regex,
-                                  then->has_highlighted &&
-                                  then->highlighted, errp);
+        if (!mcp_text_want_init(&in->text, con, then->text,
+                                then->has_regex && then->regex,
+                                then->has_highlighted && then->highlighted,
+                                errp)) {
+            error_prepend(errp, "nothing was sent: ");
+            return false;
+        }
+        return true;
     }
     if (then && then->has_wait && then->wait != MCP_WAIT_UNTIL_NONE) {
         if (then->wait == MCP_WAIT_UNTIL_PIXEL) {
-            error_setg(errp, "then.wait cannot be \"pixel\"; use "
-                       "wait-screen");
+            error_setg(errp, "nothing was sent: then.wait cannot be"
+                       " \"pixel\"; use wait-screen");
             return false;
         }
         mcp_until(then->wait, &in->cond.until, &error_abort);
@@ -1055,7 +1173,9 @@ static bool coroutine_fn mcp_co_input_finish(McpInput *in,
     if (in->wt) {
         QemuFramesResult r;
 
+        mcp_call_waits(true);
         qemu_frames_co_wait_finish(in->frames, in->wt, &r);
+        mcp_call_waits(false);
         in->wt = NULL;
         if (r.cancelled) {
             error_setg(errp, "cancelled");
@@ -1118,10 +1238,15 @@ static int mcp_key_code(const char *name)
     return qapi_enum_parse(&QKeyCode_lookup, lower, -1, NULL);
 }
 
-/* Parse "ctrl-alt-delete" or "down*5" into Linux key codes */
-static int mcp_parse_combo(const char *spec, unsigned int *codes, int max,
-                           int *repeat, Error **errp)
+/*
+ * Parse "ctrl-alt-delete" or "down*5" into Linux key codes, keys the
+ * keyboard of @con has
+ */
+static int mcp_parse_combo(QemuConsole *con, const char *spec,
+                           unsigned int *codes, int max, int *repeat,
+                           Error **errp)
 {
+    const char *kbd;
     g_autofree char *s = g_strdup(spec);
     char *star = strrchr(s, '*');
     char **parts;
@@ -1156,6 +1281,13 @@ static int mcp_parse_combo(const char *spec, unsigned int *codes, int max,
             g_strfreev(parts);
             return -1;
         }
+        if (!qemu_input_has_key(con, qemu_input_map_qcode_to_linux[q],
+                                &kbd)) {
+            error_setg(errp, "the guest's keyboard (%s) has no '%s' key; "
+                       "nothing was pressed", kbd, parts[i]);
+            g_strfreev(parts);
+            return -1;
+        }
         codes[n++] = qemu_input_map_qcode_to_linux[q];
     }
     g_strfreev(parts);
@@ -1181,6 +1313,40 @@ static void mcp_add_combo(QemuInputBatch *b, const unsigned int *codes, int n,
         qemu_input_batch_key(b, codes[i], false);
     }
     qemu_input_batch_delay(b, delay_ms);
+}
+
+/* Parse keys held during a click or a drag, such as "shift-alt" */
+static int mcp_parse_modifiers(QemuConsole *con, const char *spec,
+                               unsigned int *codes, int max, Error **errp)
+{
+    int repeat, n;
+
+    if (!spec) {
+        return 0;
+    }
+    n = mcp_parse_combo(con, spec, codes, max, &repeat, errp);
+    if (n > 0 && repeat != 1) {
+        error_setg(errp, "modifiers take no '*' repeat count");
+        return -1;
+    }
+    return n;
+}
+
+/* Press @codes in order, or release them in reverse order */
+static void mcp_batch_modifiers(QemuInputBatch *b, const unsigned int *codes,
+                                int n, bool down)
+{
+    int i;
+
+    if (n && !down) {
+        qemu_input_batch_delay(b, 20);  /* the button goes up first */
+    }
+    for (i = 0; i < n; i++) {
+        qemu_input_batch_key(b, codes[down ? i : n - 1 - i], down);
+        if (down) {
+            qemu_input_batch_delay(b, 20);
+        }
+    }
 }
 
 /* What a key tool's caller should know about where the keys may go */
@@ -1235,8 +1401,8 @@ McpInputResult *coroutine_fn qmp_key(strList *keys, bool has_delay_ms,
         unsigned int codes[8];
         int repeat, n, i;
 
-        n = mcp_parse_combo(k->value, codes, ARRAY_SIZE(codes), &repeat,
-                            errp);
+        n = mcp_parse_combo(con, k->value, codes, ARRAY_SIZE(codes),
+                            &repeat, errp);
         if (n < 0) {
             qemu_input_batch_free(b);
             return NULL;
@@ -1486,7 +1652,15 @@ McpInputResult *coroutine_fn qmp_type_text(const char *text,
         gunichar c = g_utf8_get_char(p);
         McpChar mc;
         bool ok = k ? mcp_char_layout(k, c, &mc) : mcp_char_us(c, &mc);
+        const char *kbd;
 
+        if (ok && !qemu_input_has_key(con, mc.lnx, &kbd)) {
+            error_setg(errp, "character %ld needs a key the guest's "
+                       "keyboard (%s) does not have; nothing was typed",
+                       count + 1, kbd);
+            qemu_input_batch_free(b);
+            return NULL;
+        }
         if (!ok) {
             char buf[8] = { 0 };
 
@@ -1651,14 +1825,22 @@ static void mcp_check_summary(const QemuPointerResult *pr, GString *summary)
     } else if (pr->checked &&
                (abs(pr->check_dx) > 1 || abs(pr->check_dy) > 1)) {
         g_string_append_printf(summary, " (looked where the pointer was:"
-                               " %+d,%+d px off, as the guest %s;"
-                               " corrected)", pr->check_dx, pr->check_dy,
-                               pr->check_over ? "moved it further than"
-                               " meant, as fast moves are sped up"
-                               : "lost motion");
+                               " %+d,%+d px off, as %s; corrected)",
+                               pr->check_dx, pr->check_dy,
+                               pr->gain_was ? "a count moves another"
+                               " distance than calibration measured" :
+                               pr->check_over ? "the guest moved it"
+                               " further than meant, as fast moves are"
+                               " sped up" : "the guest lost motion");
     } else if (pr->check_error[0]) {
         g_string_append_printf(summary, " (could not look where the pointer"
                                " is: %s; it may be off)", pr->check_error);
+    }
+    if (pr->recal_miss) {
+        g_string_append_printf(summary, " (the pointer was %d px from where"
+                               " lemu had it: a count moves another distance"
+                               " than lemu took, so it measures that again"
+                               " at the next move)", pr->recal_miss);
     }
 }
 
@@ -1674,22 +1856,44 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
         res->has_step_px = true;
         res->step_px = pr->step_px;
     }
-    if (pr->calibrated && pr->cal_error[0]) {
+    if (pr->calibrated && pr->cal_error[0] && pr->cal_kept) {
+        g_autofree char *g = g_strdup_printf("%.2f", pr->gain_x);
+
+        res->has_calibrated = true;
+        res->calibrated = true;
+        g_string_append_printf(summary, " (could not measure again how the"
+                               " guest moves the pointer: %s; so it goes by"
+                               " what lemu measured before, %s px a count)",
+                               pr->cal_error, g);
+    } else if (pr->calibrated && pr->cal_error[0]) {
         res->has_calibrated = true;
         res->calibrated = true;
         g_string_append_printf(summary, " (could not measure how the guest"
                                " moves the pointer: %s; so a count is taken"
-                               " as a pixel)", pr->cal_error);
+                               " as a pixel, moves look where the pointer"
+                               " went, and lemu measures again when a look"
+                               " finds it off)", pr->cal_error);
     } else if (pr->calibrated) {
         g_autofree char *gx = g_strdup_printf("%.2f", pr->gain_x);
         g_autofree char *gy = g_strdup_printf("%.2f", pr->gain_y);
 
         res->has_calibrated = true;
         res->calibrated = true;
-        g_string_append_printf(summary, " (calibrated first: the guest does"
-                               " not speed up steps of %d count%s, and a"
-                               " count moves ", pr->step_px,
-                               pr->step_px == 1 ? "" : "s");
+        if (pr->fast_recal) {
+            g_string_append_printf(summary, " (the guest moved the pointer"
+                                   " %.1f times as far as lemu had"
+                                   " measured: its mouse speed changed, so"
+                                   " lemu measured again)", pr->fast_recal);
+        } else if (pr->fast_lost) {
+            g_string_append(summary, " (lost the pointer after big steps:"
+                            " the guest's mouse speed may have changed,"
+                            " so lemu measured again)");
+        }
+        g_string_append_printf(summary, " (calibrated first: the guest %s"
+                               " steps of %d count%s, and a count moves ",
+                               pr->fast_step ? "speeds up bigger steps, not"
+                                             : "does not speed up",
+                               pr->step_px, pr->step_px == 1 ? "" : "s");
         if (!strcmp(gx, gy)) {
             g_string_append_printf(summary, "%s px)", gx);
         } else {
@@ -1698,6 +1902,42 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
         }
     } else if (pr->homed) {
         g_string_append(summary, " (homed first)");
+    } else if (pr->stale_looked &&
+               (abs(pr->stale_dx) > 8 || abs(pr->stale_dy) > 8)) {
+        g_string_append_printf(summary, " (looked first, as lemu placed the"
+                               " pointer over 10 s ago: the guest had moved"
+                               " it %+d,%+d px)", pr->stale_dx,
+                               pr->stale_dy);
+    } else if (pr->stale_looked) {
+        g_string_append(summary, " (looked first, as lemu placed the pointer"
+                        " over 10 s ago)");
+    }
+    if (pr->cal_guess && !pr->calibrated) {
+        g_string_append(summary, " (lemu could not measure how the guest"
+                        " moves the pointer, so a count is taken as a pixel;"
+                        " the pointer may land off)");
+    }
+    if (pr->fast_looks) {
+        g_string_append_printf(summary, " (went most of the way in steps of"
+                               " %d counts, which the guest speeds up, and"
+                               " looked %d time%s where they got to)",
+                               pr->fast_step, pr->fast_looks,
+                               pr->fast_looks == 1 ? "" : "s");
+    }
+    if (pr->fast_unsure) {
+        g_string_append(summary, " (lost the pointer after big steps, so"
+                        " went on in small steps from where they should"
+                        " have taken it)");
+    }
+    if (pr->fast_blind) {
+        g_string_append(summary, " (could not see where big steps took the"
+                        " pointer, so homed again and went in small steps)");
+    }
+    if (pr->gain_was) {
+        g_string_append_printf(summary, " (looks found that a count moves"
+                               " %.2f px, not %.2f as calibration measured;"
+                               " lemu goes by that now)", pr->gain_x,
+                               pr->gain_was);
     }
     if (pr->hot_guess) {
         g_string_append(summary, " (the guest changed the cursor image and"
@@ -1760,6 +2000,13 @@ McpInputResult *coroutine_fn qmp_mouse_move(bool has_x, int64_t x,
     /* with a button held, as in a menu, stay on the row */
     o.dragging = qemu_input_button_held(con);
     o.scatter_px = o.dragging ? 1 : 3;  /* natural: a hover lands off */
+    /*
+     * look, after calibration, until a look agrees with the gain; not
+     * in a video, where the look's nudge would show
+     */
+    o.check = o.method == QEMU_POINTER_AUTO && !o.dragging &&
+              !qemu_record_active();
+    o.check_unsure = true;
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }
@@ -1810,6 +2057,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
                                              McpPointerMotion motion,
                                              bool has_duration_ms,
                                              int64_t duration_ms,
+                                             const char *modifiers,
                                              QObject *console, McpThen *then,
                                              Error **errp)
 {
@@ -1823,7 +2071,8 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
     QemuInputBatch *b;
     McpInputResult *res;
     McpInput in;
-    int i;
+    unsigned int mods[8];
+    int i, nmods;
 
     if (!con) {
         return NULL;
@@ -1837,6 +2086,11 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
     }
     if (count < 1 || count > 3) {
         error_setg(errp, "count must be 1, 2 or 3");
+        return NULL;
+    }
+    nmods = mcp_parse_modifiers(con, modifiers, mods, ARRAY_SIZE(mods),
+                                errp);
+    if (nmods < 0) {
         return NULL;
     }
     qemu_pointer_opts_init(&o);
@@ -1866,6 +2120,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         qemu_input_batch_delay(b, has_x ? mcp_human_ms(100, 300)
                                         : mcp_human_ms(40, 140));
     }
+    mcp_batch_modifiers(b, mods, nmods, true);
     for (i = 0; i < count; i++) {
         qemu_input_batch_btn(b, btn, true);
         qemu_input_batch_delay(b, has_hold_ms ? hold_ms :
@@ -1876,6 +2131,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
                                    o.natural ? mcp_human_ms(80, 140) : 100);
         }
     }
+    mcp_batch_modifiers(b, mods, nmods, false);
     if (!qemu_input_co_run(ctx, b, errp)) {
         mcp_input_abort(&in);
         return NULL;
@@ -1883,6 +2139,9 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
     res = g_new0(McpInputResult, 1);
     g_string_printf(summary, "%s %s-click", count == 1 ? "single" :
                     count == 2 ? "double" : "triple", InputButton_str(btn));
+    if (nmods) {
+        g_string_append_printf(summary, " with %s", modifiers);
+    }
     if (has_x) {
         g_string_append_printf(summary, " at %" PRId64 ",%" PRId64, x, y);
         mcp_pointer_result(res, con, &pr, summary);
@@ -1909,6 +2168,33 @@ static bool coroutine_fn mcp_co_button(QemuConsole *con, QemuInputCtx *ctx,
     return qemu_input_co_run(ctx, b, errp);
 }
 
+static bool coroutine_fn mcp_co_modifiers(QemuConsole *con,
+                                          QemuInputCtx *ctx,
+                                          const unsigned int *codes, int n,
+                                          bool down, Error **errp)
+{
+    QemuInputBatch *b;
+
+    if (!n) {
+        return true;
+    }
+    b = qemu_input_batch_new(con);
+    mcp_batch_modifiers(b, codes, n, down);
+    return qemu_input_co_run(ctx, b, errp);
+}
+
+/* Never leave keys down after a drag that failed */
+static void coroutine_fn mcp_co_release_modifiers(QemuConsole *con,
+                                                  const unsigned int *codes,
+                                                  int n)
+{
+    Error *local_err = NULL;
+    QemuInputCtx release = { 0 };
+
+    mcp_co_modifiers(con, &release, codes, n, false, &local_err);
+    error_free(local_err);
+}
+
 McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
                                             bool has_button,
                                             InputButton button,
@@ -1923,6 +2209,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
                                             McpPointerMotion motion,
                                             bool has_duration_ms,
                                             int64_t duration_ms,
+                                            const char *modifiers,
                                             QObject *console, McpThen *then,
                                             Error **errp)
 {
@@ -1931,14 +2218,20 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     QemuInputCtx *ctx = mcp_ctx(&local);
     g_autoptr(GString) summary = g_string_new(NULL);
     InputButton btn = has_button ? button : INPUT_BUTTON_LEFT;
-    int wait = has_press_wait_ms ? press_wait_ms : 150, release_wait;
+    int wait = has_press_wait_ms ? press_wait_ms : 500, release_wait;
     QemuPointerResult pr, pr2;
     QemuPointerOpts o;
     McpInputResult *res;
     McpInput in;
-    int drag_ms;
+    unsigned int mods[8];
+    int drag_ms, nmods;
 
     if (!con) {
+        return NULL;
+    }
+    nmods = mcp_parse_modifiers(con, modifiers, mods, ARRAY_SIZE(mods),
+                                errp);
+    if (nmods < 0) {
         return NULL;
     }
     qemu_pointer_opts_init(&o);
@@ -1950,9 +2243,14 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     /* duration-ms is for the drag; the move to its start takes its own */
     drag_ms = o.duration_ms;
     o.duration_ms = 0;
-    release_wait = wait;
+    /*
+     * GEM waits out the double-click time after a press (up to 450 ms),
+     * then takes the pointer's position for it: a drag that moved
+     * sooner would start where the pointer has gone
+     */
+    release_wait = has_press_wait_ms ? press_wait_ms : 150;
     if (o.natural && !has_press_wait_ms) {
-        wait = mcp_human_ms(110, 260);
+        wait = mcp_human_ms(500, 650);
         release_wait = mcp_human_ms(90, 220);
     }
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
@@ -1961,7 +2259,9 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     o.check = o.method == QEMU_POINTER_AUTO;   /* look before pressing */
     if (!mcp_co_human_react(con, ctx, &o, from->x, from->y, errp) ||
         !qemu_pointer_co_move(con, ctx, from->x, from->y, &o, &pr, errp) ||
+        !mcp_co_modifiers(con, ctx, mods, nmods, true, errp) ||
         !mcp_co_button(con, ctx, btn, true, 0, errp)) {
+        mcp_co_release_modifiers(con, mods, nmods);
         mcp_input_abort(&in);
         return NULL;
     }
@@ -1980,13 +2280,15 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     o.look = false;             /* what is dragged moves with the pointer */
     if (!mcp_co_sleep(ctx, wait) ||
         !qemu_pointer_co_move(con, ctx, to->x, to->y, &o, &pr2, errp) ||
-        !mcp_co_button(con, ctx, btn, false, release_wait, errp)) {
+        !mcp_co_button(con, ctx, btn, false, release_wait, errp) ||
+        !mcp_co_modifiers(con, ctx, mods, nmods, false, errp)) {
         /* never leave the button down, even for a QMP caller */
         Error *local_err = NULL;
         QemuInputCtx release = { 0 };
 
         mcp_co_button(con, &release, btn, false, 0, &local_err);
         error_free(local_err);
+        mcp_co_release_modifiers(con, mods, nmods);
         mcp_input_abort(&in);
         if (errp && !*errp) {
             error_setg(errp, "cancelled");
@@ -1994,9 +2296,10 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
         return NULL;
     }
     res = g_new0(McpInputResult, 1);
-    g_string_printf(summary, "dragged %s button from %" PRId64 ",%" PRId64
-                    " to %" PRId64 ",%" PRId64, InputButton_str(btn),
-                    from->x, from->y, to->x, to->y);
+    g_string_printf(summary, "dragged %s button%s%s from %" PRId64
+                    ",%" PRId64 " to %" PRId64 ",%" PRId64,
+                    InputButton_str(btn), nmods ? " with " : "",
+                    nmods ? modifiers : "", from->x, from->y, to->x, to->y);
     pr.steps += pr2.steps;
     mcp_pointer_result(res, con, &pr, summary);
     qemu_pointer_stir(con);   /* the guest may be busy now */

@@ -6,10 +6,13 @@
  * After the MC68901 data sheet, with Hatari's mfp.c (GPLv2+) as the
  * reference for what the Atari machines need. 8 GPIP lines with edge
  * interrupts, 16 interrupt channels with vectors, 4 timers on a
- * 2.4576 MHz clock and a USART on a chardev.
+ * 2.4576 MHz clock and a USART on a chardev. The USART's line passes
+ * RTS and DTR (the modem-out GPIOs) to the chardev, and its CTS, DCD and
+ * RI to GPIP pins, for RTS/CTS flow control and modems.
  *
  * The registers are at the odd bytes: register n at 2n + 1. The even
- * bytes give a bus error.
+ * bytes give a bus error. With the property "every-byte" register n is at
+ * byte n, as on the graphics board of the OMRON LUNA-68K.
  *
  * Timers run on the virtual clock. A timer only has a QEMU timer while
  * its interrupt is enabled; otherwise its counter is worked out when it
@@ -28,11 +31,10 @@
 #include "hw/core/qdev-properties-system.h"
 #include "hw/m68k/atari.h"
 #include "chardev/char-fe.h"
+#include "chardev/char-serial.h"
 #include "migration/vmstate.h"
 
 OBJECT_DECLARE_SIMPLE_TYPE(AtariMFPState, ATARI_MFP)
-
-#define MFP_XTAL        2457600
 
 enum {
     R_GPIP, R_AER, R_DDR, R_IERA, R_IERB, R_IPRA, R_IPRB, R_ISRA, R_ISRB,
@@ -78,6 +80,8 @@ struct AtariMFPState {
     SysBusDevice parent_obj;
 
     MemoryRegion mr;
+    uint32_t xtal;          /* the timers' clock (property) */
+    bool every_byte;        /* register n is at n, not at 2n + 1 (property) */
     qemu_irq irq;
     CharFrontend chr;
     QEMUTimer *tx_timer;
@@ -91,6 +95,20 @@ struct AtariMFPState {
     MFPTimer t[4];
     uint8_t scr, ucr, rsr, tsr, udr_rx, udr_tx;
     bool tx_busy;
+    int64_t tx_line;        /* virtual ns: the line has sent all by then */
+    uint8_t rx_shift;       /* a byte in the receive shift register */
+    bool rx_shift_full;
+
+    /*
+     * Modem lines of the USART's port: RTS and DTR come in on the
+     * modem-out GPIOs (the ST wires them to the sound chip); CTS, DCD
+     * and RI go to GPIP pins, active low (properties, -1 for none).
+     */
+    int32_t cts_pin, dcd_pin, ri_pin;
+    int modem_out;          /* CHR_TIOCM_RTS | CHR_TIOCM_DTR */
+    int modem_in;           /* the last CHR_TIOCM_* read, or -1 */
+    QEMUTimer *modem_timer;
+    QEMUSerialSetParams line_params;    /* the last sent to the chardev */
 };
 
 /* ---- interrupts ---- */
@@ -130,6 +148,9 @@ bool atari_mfp_irq_pending(DeviceState *dev)
     return mfp_request(ATARI_MFP(dev)) >= 0;
 }
 
+static void timers_sync(AtariMFPState *s);
+static void timers_schedule(AtariMFPState *s);
+
 int atari_mfp_iack(DeviceState *dev)
 {
     AtariMFPState *s = ATARI_MFP(dev);
@@ -138,10 +159,12 @@ int atari_mfp_iack(DeviceState *dev)
     if (ch < 0) {
         return -1;
     }
+    timers_sync(s);
     s->ipr &= ~(1 << ch);
     if (s->vr & VR_S) {
         s->isr |= 1 << ch;
     }
+    timers_schedule(s);
     mfp_update(s);
     return (s->vr & 0xf0) | ch;
 }
@@ -180,9 +203,9 @@ static void mfp_gpio_in(void *opaque, int n, int level)
 
 /* ---- timers ---- */
 
-static int64_t xtal_now(void)
+static int64_t xtal_now(AtariMFPState *s)
 {
-    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), MFP_XTAL,
+    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->xtal,
                     NANOSECONDS_PER_SECOND);
 }
 
@@ -240,21 +263,30 @@ static bool timer_sync(AtariMFPState *s, int n, int64_t now)
 static void timer_schedule(AtariMFPState *s, int n)
 {
     MFPTimer *t = &s->t[n];
+    uint16_t bit = 1 << timer_channel[n];
     unsigned c;
     int64_t when;
 
-    if (!timer_delay_mode(t) || !(s->ier & (1 << timer_channel[n]))) {
+    /*
+     * No event while the channel is off, or while its pending bit is
+     * still set: an underflow then changes nothing the guest sees, and
+     * timer_sync works out the counter when it is read. Timer D, the
+     * USART's baud clock, runs out 300000 times a second at 19200 baud,
+     * pending and masked in Atari System V: with -icount each event
+     * took the vCPU out of its translated code.
+     */
+    if (!timer_delay_mode(t) || !(s->ier & bit) || (s->ipr & bit)) {
         timer_del(t->timer);
         return;
     }
     c = t->counter ? t->counter : 256;
     when = t->ref + (int64_t)c * timer_prescale(t);
-    timer_mod(t->timer, muldiv64(when, NANOSECONDS_PER_SECOND, MFP_XTAL) + 1);
+    timer_mod(t->timer, muldiv64(when, NANOSECONDS_PER_SECOND, s->xtal) + 1);
 }
 
 static void timer_expire(AtariMFPState *s, int n)
 {
-    timer_sync(s, n, xtal_now());
+    timer_sync(s, n, xtal_now(s));
     timer_schedule(s, n);
 }
 
@@ -263,10 +295,31 @@ static void timer_b_cb(void *opaque) { timer_expire(opaque, 1); }
 static void timer_c_cb(void *opaque) { timer_expire(opaque, 2); }
 static void timer_d_cb(void *opaque) { timer_expire(opaque, 3); }
 
+/*
+ * Around a change that clears pending bits: bring the timers up to now
+ * first, so that an underflow from before the change sets the old bit,
+ * then give each timer whose bit went its next event.
+ */
+static void timers_sync(AtariMFPState *s)
+{
+    int64_t now = xtal_now(s);
+
+    for (int n = 0; n < 4; n++) {
+        timer_sync(s, n, now);
+    }
+}
+
+static void timers_schedule(AtariMFPState *s)
+{
+    for (int n = 0; n < 4; n++) {
+        timer_schedule(s, n);
+    }
+}
+
 static void timer_set_mode(AtariMFPState *s, int n, uint8_t mode)
 {
     MFPTimer *t = &s->t[n];
-    int64_t now = xtal_now();
+    int64_t now = xtal_now(s);
 
     timer_sync(s, n, now);
     if (mode != t->mode) {
@@ -278,14 +331,14 @@ static void timer_set_mode(AtariMFPState *s, int n, uint8_t mode)
 
 static uint8_t timer_read(AtariMFPState *s, int n)
 {
-    timer_sync(s, n, xtal_now());
+    timer_sync(s, n, xtal_now(s));
     return s->t[n].counter;
 }
 
 static void timer_write(AtariMFPState *s, int n, uint8_t val)
 {
     MFPTimer *t = &s->t[n];
-    int64_t now = xtal_now();
+    int64_t now = xtal_now(s);
 
     timer_sync(s, n, now);
     t->data = val;
@@ -326,33 +379,120 @@ static int64_t usart_char_ns(AtariMFPState *s)
         uint64_t div = (uint64_t)timer_prescale(t) * timer_reload(t) * 2 *
                        ((s->ucr & 0x80) ? 16 : 1);
 
-        ns = muldiv64(10 * div, NANOSECONDS_PER_SECOND, MFP_XTAL);
+        ns = muldiv64(10 * div, NANOSECONDS_PER_SECOND, s->xtal);
     }
-    return MIN(MAX(ns, 20000), 200000);
+    /* at most 40 us (25 KB/s): a real 19200 line would make transfers slow */
+    return MIN(MAX(ns, 20000), 40000);
+}
+
+/*
+ * Tell the chardev the line speed and format that Timer D and the UCR
+ * give, as a UART does (serial.c), when they change. A stopped Timer D
+ * (such as while Rsconf sets it) gives no speed: nothing is sent.
+ */
+static void usart_update_params(AtariMFPState *s)
+{
+    MFPTimer *t = &s->t[3];
+    QEMUSerialSetParams p;
+    uint64_t div;
+
+    if (!timer_delay_mode(t) || !(s->ucr & 0x18)) {
+        return;
+    }
+    div = (uint64_t)timer_prescale(t) * timer_reload(t) * 2 *
+          ((s->ucr & 0x80) ? 16 : 1);
+    p.speed = s->xtal / div;
+    p.parity = !(s->ucr & 0x04) ? 'N' : (s->ucr & 0x02) ? 'E' : 'O';
+    p.data_bits = 8 - ((s->ucr >> 5) & 3);
+    p.stop_bits = (s->ucr & 0x18) == 0x08 ? 1 : 2;
+    if (!memcmp(&p, &s->line_params, sizeof(p))) {
+        return;
+    }
+    s->line_params = p;
+    qemu_chr_fe_ioctl(&s->chr, CHR_IOCTL_SERIAL_SET_PARAMS, &p);
 }
 
 static int usart_can_receive(void *opaque)
 {
     AtariMFPState *s = opaque;
 
-    return (s->rsr & RSR_RE) && !(s->rsr & RSR_BF);
+    if (!(s->rsr & RSR_RE)) {
+        return 0;
+    }
+    /* the receive buffer, and behind it the shift register */
+    return !(s->rsr & RSR_BF) + !s->rx_shift_full;
 }
 
 static void usart_receive(void *opaque, const uint8_t *buf, int size)
 {
     AtariMFPState *s = opaque;
 
-    if (size < 1) {
-        return;
+    for (int i = 0; i < size; i++) {
+        if (!(s->rsr & RSR_BF)) {
+            s->udr_rx = buf[i];
+            s->rsr |= RSR_BF;
+            mfp_raise(s, CH_RX_FULL);
+        } else if (!s->rx_shift_full) {
+            s->rx_shift = buf[i];
+            s->rx_shift_full = true;
+        } else {
+            s->rsr |= RSR_OE;
+            mfp_raise(s, CH_RX_ERR);
+        }
     }
-    if (s->rsr & RSR_BF) {
-        s->rsr |= RSR_OE;
-        mfp_raise(s, CH_RX_ERR);
-        return;
+}
+
+/* ---- modem lines ---- */
+
+#define MFP_MODEM_POLL_NS   (NANOSECONDS_PER_SECOND / 100)
+
+/* RTS (0) and DTR (1) from the machine, 1 = on */
+static void mfp_modem_out(void *opaque, int n, int level)
+{
+    AtariMFPState *s = opaque;
+    int bit = n ? CHR_TIOCM_DTR : CHR_TIOCM_RTS;
+    int v = level ? s->modem_out | bit : s->modem_out & ~bit;
+
+    if (v != s->modem_out) {
+        s->modem_out = v;
+        qemu_chr_fe_ioctl(&s->chr, CHR_IOCTL_SERIAL_SET_TIOCM, &v);
     }
-    s->udr_rx = buf[0];
-    s->rsr |= RSR_BF;
-    mfp_raise(s, CH_RX_FULL);
+}
+
+static void mfp_modem_pin(AtariMFPState *s, int pin, bool on)
+{
+    if (pin >= 0 && pin < 8) {
+        mfp_gpio_in(s, pin, !on);
+    }
+}
+
+/* CTS, DCD and RI from the line, while it has them */
+static void mfp_modem_poll(void *opaque)
+{
+    AtariMFPState *s = opaque;
+    int v;
+
+    if (qemu_chr_fe_ioctl(&s->chr, CHR_IOCTL_SERIAL_GET_TIOCM, &v) < 0) {
+        return;     /* no modem lines: the pins keep gpip-init */
+    }
+    v &= CHR_TIOCM_CTS | CHR_TIOCM_CAR | CHR_TIOCM_RI;
+    if (v != s->modem_in) {
+        s->modem_in = v;
+        mfp_modem_pin(s, s->cts_pin, v & CHR_TIOCM_CTS);
+        mfp_modem_pin(s, s->dcd_pin, v & CHR_TIOCM_CAR);
+        mfp_modem_pin(s, s->ri_pin, v & CHR_TIOCM_RI);
+    }
+    timer_mod(s->modem_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              MFP_MODEM_POLL_NS);
+}
+
+static void mfp_modem_start(AtariMFPState *s)
+{
+    s->modem_in = -1;
+    if (qemu_chr_fe_backend_connected(&s->chr) &&
+        (s->cts_pin >= 0 || s->dcd_pin >= 0 || s->ri_pin >= 0)) {
+        timer_mod(s->modem_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
 }
 
 static void usart_tx_done(void *opaque)
@@ -366,8 +506,12 @@ static void usart_tx_done(void *opaque)
     }
 }
 
+#define USART_TX_AHEAD_NS   (2 * SCALE_MS)
+
 static void usart_send(AtariMFPState *s, uint8_t val)
 {
+    int64_t now;
+
     s->udr_tx = val;
     if (!(s->tsr & TSR_TE)) {
         return;
@@ -375,8 +519,20 @@ static void usart_send(AtariMFPState *s, uint8_t val)
     qemu_chr_fe_write_all(&s->chr, &val, 1);
     s->tsr &= ~TSR_BE;
     s->tx_busy = true;
-    timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              usart_char_ns(s));
+    /*
+     * The line sends a character time per byte. Some hosts fire timers
+     * no sooner than about 1 ms, so one timer per byte would send far
+     * fewer: let the line run up to USART_TX_AHEAD_NS behind the guest,
+     * and give the buffer back at once while it does.
+     */
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->tx_line = MAX(s->tx_line, now) + usart_char_ns(s);
+    if (s->tx_line - now <= USART_TX_AHEAD_NS) {
+        timer_del(s->tx_timer);
+        usart_tx_done(s);
+    } else {
+        timer_mod(s->tx_timer, s->tx_line - USART_TX_AHEAD_NS);
+    }
 }
 
 /* ---- registers ---- */
@@ -435,6 +591,14 @@ static uint8_t mfp_reg_read(AtariMFPState *s, int r)
         v = s->udr_rx;
         if (s->rsr & RSR_BF) {
             s->rsr &= ~RSR_BF;
+            if (s->rx_shift_full) {
+                /* the next byte is already in: a new interrupt for it */
+                s->udr_rx = s->rx_shift;
+                s->rx_shift_full = false;
+                s->rsr |= RSR_BF;
+                mfp_raise(s, CH_RX_FULL);
+            }
+            /* the chardev refills later, from its own bottom half */
             qemu_chr_fe_accept_input(&s->chr);
         }
         return v;
@@ -460,6 +624,7 @@ static void mfp_reg_write(AtariMFPState *s, int r, uint8_t val)
         break;
     case R_IERA:
     case R_IERB:
+        timers_sync(s);
         if (r == R_IERA) {
             s->ier = (s->ier & 0x00ff) | (val << 8);
         } else {
@@ -467,18 +632,19 @@ static void mfp_reg_write(AtariMFPState *s, int r, uint8_t val)
         }
         /* disabling a channel clears its pending bit */
         s->ipr &= s->ier;
-        for (int n = 0; n < 4; n++) {
-            timer_sync(s, n, xtal_now());
-            timer_schedule(s, n);
-        }
+        timers_schedule(s);
         mfp_update(s);
         break;
     case R_IPRA:
+        timers_sync(s);
         s->ipr &= (val << 8) | 0x00ff;
+        timers_schedule(s);
         mfp_update(s);
         break;
     case R_IPRB:
+        timers_sync(s);
         s->ipr &= val | 0xff00;
+        timers_schedule(s);
         mfp_update(s);
         break;
     case R_ISRA:
@@ -511,23 +677,29 @@ static void mfp_reg_write(AtariMFPState *s, int r, uint8_t val)
     case R_TCDCR:
         timer_set_mode(s, 2, (val >> 4) & 7);
         timer_set_mode(s, 3, val & 7);
+        usart_update_params(s);
         break;
     case R_TADR:
     case R_TBDR:
     case R_TCDR:
     case R_TDDR:
         timer_write(s, r - R_TADR, val);
+        if (r == R_TDDR) {
+            usart_update_params(s);
+        }
         break;
     case R_SCR:
         s->scr = val;
         break;
     case R_UCR:
         s->ucr = val;
+        usart_update_params(s);
         break;
     case R_RSR:
         s->rsr = (s->rsr & (RSR_BF | RSR_OE)) | (val & 0x3f);
         if (!(val & RSR_RE)) {
             s->rsr &= ~(RSR_BF | RSR_OE);
+            s->rx_shift_full = false;
         }
         qemu_chr_fe_accept_input(&s->chr);
         break;
@@ -540,22 +712,27 @@ static void mfp_reg_write(AtariMFPState *s, int r, uint8_t val)
     }
 }
 
+/* The register at an address, or -1 */
+static int mfp_reg(AtariMFPState *s, hwaddr addr)
+{
+    hwaddr r = s->every_byte ? addr : addr >> 1;
+
+    return (s->every_byte || (addr & 1)) && r < R_MAX ? r : -1;
+}
+
 static MemTxResult mfp_read(void *opaque, hwaddr addr, uint64_t *data,
                             unsigned size, MemTxAttrs attrs)
 {
     AtariMFPState *s = opaque;
     uint64_t v = 0;
 
-    if (size == 1 && !(addr & 1)) {
+    if (size == 1 && !s->every_byte && !(addr & 1)) {
         return MEMTX_DECODE_ERROR;
     }
     for (unsigned i = 0; i < size; i++) {
-        hwaddr a = addr + i;
-        uint8_t b = 0xff;
+        int r = mfp_reg(s, addr + i);
+        uint8_t b = r < 0 ? 0xff : mfp_reg_read(s, r);
 
-        if ((a & 1) && (a >> 1) < R_MAX) {
-            b = mfp_reg_read(s, a >> 1);
-        }
         v = (v << 8) | b;
     }
     *data = v;
@@ -567,15 +744,14 @@ static MemTxResult mfp_write(void *opaque, hwaddr addr, uint64_t data,
 {
     AtariMFPState *s = opaque;
 
-    if (size == 1 && !(addr & 1)) {
+    if (size == 1 && !s->every_byte && !(addr & 1)) {
         return MEMTX_DECODE_ERROR;
     }
     for (unsigned i = 0; i < size; i++) {
-        hwaddr a = addr + i;
-        uint8_t b = data >> (8 * (size - 1 - i));
+        int r = mfp_reg(s, addr + i);
 
-        if ((a & 1) && (a >> 1) < R_MAX) {
-            mfp_reg_write(s, a >> 1, b);
+        if (r >= 0) {
+            mfp_reg_write(s, r, data >> (8 * (size - 1 - i)));
         }
     }
     return MEMTX_OK;
@@ -604,14 +780,18 @@ static void mfp_reset(DeviceState *dev)
         s->t[n].mode = 0;
         s->t[n].data = 0;
         s->t[n].counter = 0;
-        s->t[n].ref = xtal_now();
+        s->t[n].ref = xtal_now(s);
         timer_del(s->t[n].timer);
     }
     s->scr = s->ucr = 0;
     s->rsr = 0;
     s->tsr = TSR_BE;
     s->tx_busy = false;
+    s->tx_line = 0;
+    s->rx_shift_full = false;
     timer_del(s->tx_timer);
+    memset(&s->line_params, 0, sizeof(s->line_params));
+    mfp_modem_start(s);
     mfp_update(s);
 }
 
@@ -626,6 +806,7 @@ static void mfp_realize(DeviceState *dev, Error **errp)
         s->t[n].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cbs[n], s);
     }
     s->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_tx_done, s);
+    s->modem_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mfp_modem_poll, s);
     s->gpip_in = s->gpip_init;
     qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive,
                              NULL, NULL, s, NULL, true);
@@ -640,6 +821,7 @@ static void mfp_init(Object *obj)
     sysbus_init_mmio(sbd, &s->mr);
     qdev_init_gpio_in(DEVICE(obj), mfp_gpio_in, 8);
     qdev_init_gpio_in_named(DEVICE(obj), mfp_timer_input, "timer-in", 2);
+    qdev_init_gpio_in_named(DEVICE(obj), mfp_modem_out, "modem-out", 2);
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "irq", 1);
 }
 
@@ -650,6 +832,9 @@ static int mfp_post_load(void *opaque, int version_id)
     for (int n = 0; n < 4; n++) {
         timer_schedule(s, n);
     }
+    memset(&s->line_params, 0, sizeof(s->line_params));
+    usart_update_params(s);
+    mfp_modem_start(s);
     return 0;
 }
 
@@ -662,6 +847,23 @@ static const VMStateDescription vmstate_mfp_timer = {
         VMSTATE_UINT8(data, MFPTimer),
         VMSTATE_UINT8(counter, MFPTimer),
         VMSTATE_INT64(ref, MFPTimer),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool mfp_rx_shift_needed(void *opaque)
+{
+    return ((AtariMFPState *)opaque)->rx_shift_full;
+}
+
+static const VMStateDescription vmstate_mfp_rx_shift = {
+    .name = "atari-mfp/rx-shift",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mfp_rx_shift_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(rx_shift, AtariMFPState),
+        VMSTATE_BOOL(rx_shift_full, AtariMFPState),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -692,12 +894,21 @@ static const VMStateDescription vmstate_mfp = {
         VMSTATE_BOOL(tx_busy, AtariMFPState),
         VMSTATE_TIMER_PTR(tx_timer, AtariMFPState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_mfp_rx_shift,
+        NULL
     }
 };
 
 static const Property mfp_properties[] = {
     DEFINE_PROP_CHR("chardev", AtariMFPState, chr),
+    DEFINE_PROP_UINT32("xtal", AtariMFPState, xtal, 2457600),
+    DEFINE_PROP_BOOL("every-byte", AtariMFPState, every_byte, false),
     DEFINE_PROP_UINT8("gpip-init", AtariMFPState, gpip_init, 0xff),
+    DEFINE_PROP_INT32("cts-pin", AtariMFPState, cts_pin, -1),
+    DEFINE_PROP_INT32("dcd-pin", AtariMFPState, dcd_pin, -1),
+    DEFINE_PROP_INT32("ri-pin", AtariMFPState, ri_pin, -1),
 };
 
 static void mfp_class_init(ObjectClass *oc, const void *data)

@@ -23,6 +23,58 @@ config NEXTCUBE
     select ADB
     select OR_IRQ
 
+config STRIDE
+    bool
+    default y
+    depends on M68K
+    select MM58167
+    select OMNINET
+    select SCN2681
+
+config NCR_TOWER
+    bool
+    default y
+    depends on M68K
+    select AM9513
+    select MM58167
+    select UPD7201
+
+config NCR_TOWER32
+    bool
+    default y
+    depends on M68K
+    select ESCC
+    select MSM6242
+    select SCSI
+    select WD33C93
+
+config OB68K1A
+    bool
+    default y
+    depends on M68K
+    select MC6840
+    select MC6850
+    select MC68230
+    select SMS5001
+
+config PD68
+    bool
+    default y
+    depends on M68K
+    select MC68230
+    select SCN2661
+    select WD1002SHD
+    select WD1772
+
+config LISA
+    bool
+    default y
+    depends on M68K
+    select VIA6522
+    select M6502
+    select ESCC
+    select FRAMEBUFFER
+
 config Q800
     bool
     default y
@@ -38,6 +90,54 @@ config Q800
     select DJMEMC
     select IOSB
     select ASC
+
+config MACII
+    bool
+    default y
+    depends on M68K
+    select MAC_VIA
+    select NUBUS
+    select MACFB
+    select ESCC
+    select SCSI
+    select OR_IRQ
+    select ASC
+    select NUBUS_AE6
+
+config ATARI_MFP
+    bool
+
+config LUNA68K
+    bool
+    default y
+    depends on M68K
+    select AM9513
+    select ATARI_MFP
+    select CPU_CLUSTER
+    select ESCC
+    select HD63450
+    select ISA_BUS
+    select MB89352
+    select MC146818RTC
+    select NEWS_LANCE
+    select SCN2681
+    select UPD7201
+
+config NEWS_68K
+    bool
+    default y
+    depends on M68K
+    select CXD1185
+    select ESCC
+    select FDC_SYSBUS
+    select M48T59
+    select NEWS_DMAC_0266
+    select NEWS_HID
+    select NEWS_LANCE
+    select NEWS_LCD
+    select NEWS_POPC
+    select NCR5380
+    select OR_IRQ
 
 config M68K_VIRT
     bool
@@ -64,7 +164,11 @@ config ATARI_TT
     bool
     default y
     depends on M68K
+    select ATARI_MFP
     select FRAMEBUFFER
     select ESCC
     select SCSI
     select PCNET_COMMON
+    select ATARI_ETHERNEC
+    select ISA_BUS
+    select ET3000

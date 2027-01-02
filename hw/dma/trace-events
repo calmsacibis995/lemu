@@ -17,6 +17,9 @@ sparc32_dma_mem_readl(uint64_t addr, uint32_t ret) "read dmareg 0x%"PRIx64": 0x%
 sparc32_dma_mem_writel(uint64_t addr, uint32_t old, uint32_t val) "write dmareg 0x%"PRIx64": 0x%08x -> 0x%08x"
 sparc32_dma_enable_raise(void) "Raise DMA enable"
 sparc32_dma_enable_lower(void) "Lower DMA enable"
+sparc32_dma_esc_esp_size_error(uint64_t addr, unsigned size) "ESC slave size error at ESP register 0x%"PRIx64" size %u"
+sparc32_dma_esc_size_error(uint64_t addr, unsigned size) "ESC slave size error at 0x%"PRIx64" size %u"
+sparc32_dma_esc_transfer(uint32_t addr, int len, uint32_t count) "ESC DMA at 0x%08x len %d, byte count left %u"
 
 # i8257.c
 i8257_unregistered_dma(int nchan, int dma_pos, int dma_len) "unregistered DMA channel used nchan=%d dma_pos=%d dma_len=%d"
@@ -53,3 +56,41 @@ k230_gsdma_read(uint64_t addr, unsigned int size, uint64_t data) "K230 GSDMA rea
 k230_gsdma_write(uint64_t addr, unsigned int size, uint64_t data) "K230 GSDMA write: [0x%"PRIx64"] size %u <- 0x%"PRIx64
 k230_gsdma_read_sdma_llt(uint64_t addr, uint32_t cfg, uint32_t src_addr, uint32_t line_size, uint32_t line_cfg, uint32_t dst_addr, uint32_t next_llt_addr) "K230 GSDMA read SDMA LLT: addr=0x%"PRIx64" cfg=0x%"PRIx32" src=0x%"PRIx32" line_size=0x%"PRIx32" line_cfg=0x%"PRIx32" dst=0x%"PRIx32" next=0x%"PRIx32
 k230_gsdma_read_sdma_llt_failed(uint64_t addr) "K230 GSDMA read SDMA LLT failed: addr=0x%"PRIx64
+
+# news_dmac.c, news_dmac_0266.c
+news_dmac_read(int channel, uint64_t addr, unsigned val) "channel %d reg 0x%"PRIx64" -> 0x%02x"
+news_dmac_write(int channel, uint64_t addr, unsigned val) "channel %d reg 0x%"PRIx64" <- 0x%02x"
+news_dmac_transfer(int channel, bool to_mem, uint64_t addr, unsigned len) "channel %d to memory %d at 0x%"PRIx64", %u bytes"
+
+# i82380.c
+i82380_read(unsigned int addr, unsigned int val) "0x%02x -> 0x%02x"
+i82380_write(unsigned int addr, unsigned int val) "0x%02x <- 0x%02x"
+i82380_irq(int n) "IRQ %d"
+i82380_intack(int n, int vector) "IRQ %d, vector 0x%02x"
+i82380_timer(int n, int mode, unsigned int count) "timer %d: mode %d, count %u"
+i82380_dma_load(int n, uint32_t addr, uint32_t count, bool chain) "channel %d: address 0x%08x, count 0x%06x, chain %d"
+i82380_dma_end(int n, bool active, bool chain, bool tc) "channel %d: next buffer %d, chain %d, terminal count %d"
+i82380_isa_dma(int n, uint32_t total, int moved) "channel %d: %u bytes, device moved %d"
+
+# news_fifo.c
+news_fifo_read(int channel, unsigned reg, unsigned val) "channel %d reg 0x%02x -> 0x%08x"
+news_fifo_write(int channel, unsigned reg, uint64_t val) "channel %d reg 0x%02x <- 0x%08"PRIx64
+news_fifo_dma(int channel, bool to_dev, int n, unsigned count) "channel %d to device %d: %d bytes, %u in the ring"
+
+# news_lr4710.c
+news_lr4710_read(uint64_t reg, unsigned val) "reg 0x%04"PRIx64" -> 0x%08x"
+news_lr4710_write(uint64_t reg, uint64_t val) "reg 0x%04"PRIx64" <- 0x%08"PRIx64
+news_lr4710_channel_read(int channel, uint64_t reg, unsigned val) "channel %d reg 0x%02"PRIx64" -> 0x%08x"
+news_lr4710_channel_write(int channel, uint64_t reg, uint64_t val) "channel %d reg 0x%02"PRIx64" <- 0x%08"PRIx64
+news_lr4710_dma(int channel, bool to_mem, unsigned addr, int len) "channel %d to memory %d at 0x%08x, %d bytes"
+
+# news_dmac3.c
+news_dmac3_read(int reg, unsigned val) "reg %d -> 0x%08x"
+news_dmac3_write(int reg, uint64_t val) "reg %d <- 0x%08"PRIx64
+news_dmac3_transfer(bool to_mem, unsigned addr, unsigned len) "to memory %d at 0x%08x, %u bytes"
+
+# hd63450.c
+hd63450_start(int channel, uint8_t ocr, uint32_t mar, uint16_t mtc) "channel %d operation 0x%02x memory 0x%08x count %u"
+hd63450_complete(int channel) "channel %d"
+hd63450_read(int channel, int reg, uint8_t val) "channel %d reg 0x%02x = 0x%02x"
+hd63450_write(int channel, int reg, uint8_t val) "channel %d reg 0x%02x = 0x%02x"

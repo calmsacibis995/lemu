@@ -67,6 +67,12 @@ config MAX78000_TRNG
 config MOS6522
     bool
 
+config VIA6522
+    bool
+
+config M6502
+    bool
+
 config MACIO
     bool
     select CUDA
@@ -259,6 +265,7 @@ config VIRT_CTRL
 
 config LASI
     bool
+    select HARMONY
     select LASI_82596
     select LASIPS2
     select NCR710_SCSI
@@ -299,7 +306,31 @@ config K230_DECOMP_GZIP
 config SOPHGO_CV1800B_CLK
     bool
 
+config VME2PCI
+    bool
+    depends on PCI
+
+config Z8536
+    bool
+    depends on ISA_BUS
+
 source macio/Kconfig
 
 config QCOM_QDSP6SS_CLK
+    bool
+
+config NEWS_APBUS
+    bool
+
+config NEWS_PASTEL
+    bool
+
+config SEQUENT_SLIC
+    bool
+
+config SEQUENT_SSM
+    bool
+    depends on SCSI
+
+config MC68230
     bool

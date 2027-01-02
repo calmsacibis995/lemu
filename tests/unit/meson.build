@@ -36,6 +36,7 @@ tests = {
   'test-rcu-tailq': [],
   'test-rcu-slist': [],
   'test-qdist': [],
+  'test-serial-ip': [meson.project_source_root() / 'chardev/serial-ip.c'],
   'test-qht': [],
   'test-qtree': [],
   'test-bitops': [],
@@ -88,6 +89,11 @@ tests = {
     meson.project_source_root() / 'hw/scsi/isp12160_iocb.c',
   ],
 }
+
+# compares the interpreter with the host's processor where that is an x86
+if host_machine.endian() == 'little'
+  tests += {'test-whpx-io-burst': []}
+endif
 
 if have_system or have_tools
   tests += {
@@ -200,6 +206,9 @@ if have_system
   if config_host_data.get('CONFIG_INOTIFY1')
     tests += {'test-util-filemonitor': []}
   endif
+  if sdl.found()
+    tests += {'test-sdl2-mouse': [sdl]}
+  endif
 
   # Some tests: test-char, test-qdev-global-props, and test-qga,
   # are not runnable under TSan due to a known issue.
@@ -274,6 +283,24 @@ if multi_target_objects != []
                   objects: multi_target_objects,
                   link_depends: [block_syms, qemu_syms],
                   link_args: multi_target_link_args),
+       suite: ['unit'])
+endif
+
+if 'm68k-softmmu' in target_dirs
+  i860_test = executable(
+    'test-i860',
+    [
+      'test-i860.c',
+      meson.project_source_root() / 'hw/display/i860/i860.c',
+      meson.project_source_root() / 'fpu/softfloat.c',
+    ],
+    dependencies: [qemuutil],
+    include_directories: include_directories('../..'))
+
+  test('test-i860', i860_test,
+       args: ['--tap', '-k'],
+       protocol: 'tap',
+       timeout: 30,
        suite: ['unit'])
 endif
 

@@ -70,6 +70,7 @@
 #define PREP_NIC_IO_BASE  0x20001000
 #define PREP_NIC_MEM_BASE 0x08000000
 #define PREP_PCI_IRQ      15
+#define PREP_SCSI_IRQ     13
 
 /* Two ports physically on the machine */
 #define PREP_SERIAL_PORTS 2
@@ -244,16 +245,52 @@ static int prep_set_cmos_checksum(DeviceState *dev, void *opaque)
     return 0;
 }
 
-static PCIDevice *prep_vga;
 static PCIBus *prep_pci_bus;
+static PCIDevice *prep_vga;
+static PCIDevice *prep_onboard_scsi;
 
-static void prep_vga_bar_reset(void *opaque)
+/* -M 40p,vga-bar=on also assigns the BARs of command-line display devices */
+static bool prep_vga_bar;
+
+static bool ibm_40p_get_vga_bar(Object *obj, Error **errp)
 {
-    PCIDevice *vga = opaque;
+    return prep_vga_bar;
+}
 
-    pci_default_write_config(vga, PCI_BASE_ADDRESS_0, PREP_VGA_FB_BASE, 4);
-    pci_default_write_config(vga, PCI_COMMAND,
-                             pci_get_word(vga->config + PCI_COMMAND) |
+static void ibm_40p_set_vga_bar(Object *obj, bool value, Error **errp)
+{
+    prep_vga_bar = value;
+}
+
+static void prep_vga_bar_assign(PCIBus *bus, PCIDevice *d, void *opaque)
+{
+    if (pci_get_byte(d->config + PCI_CLASS_DEVICE + 1) != PCI_BASE_CLASS_DISPLAY ||
+        !d->io_regions[0].size) {
+        return;
+    }
+
+    /*
+     * The video framebuffer lives at the fixed PCI memory address
+     * PREP_VGA_FB_BASE (CPU 0xC2800000), where the S3 PMI drivers of OS/2
+     * for PowerPC look for it; the constant is driver expectation, not
+     * something the planar documents (no 0x02800000 appears in the P12
+     * ROM). The P12 ROM never programs video memory BARs itself, so a
+     * guest that expects a pre-assigned framebuffer finds none when the
+     * VGA comes from the command line instead of the machine's own
+     * pci_vga_init(): the OS/2 PPC Beta 1 video layer computed a bogus
+     * VRAM address and its conmgr gave up with "Memory range does not
+     * start on page alignment".
+     *
+     * The machine's own VGA always gets the BAR, as it has since the
+     * NT-port days. Command-line display devices only get it behind the
+     * vga-bar machine property: the other 40p kits all pass their own
+     * card (-device s3-trio64 with a 64 MB BAR on AIX and NT, p9100 on
+     * NT 3.51 and Solaris, s3-trio on the OS/2 GA) and never got an
+     * assigned BAR before, so they must stay untouched by default.
+     */
+    pci_default_write_config(d, PCI_BASE_ADDRESS_0, PREP_VGA_FB_BASE, 4);
+    pci_default_write_config(d, PCI_COMMAND,
+                             pci_get_word(d->config + PCI_COMMAND) |
                              PCI_COMMAND_MEMORY, 2);
 }
 
@@ -283,26 +320,40 @@ static void prep_nic_bar_assign(PCIBus *bus, PCIDevice *d, void *opaque)
         pci_default_write_config(d, pci_bar(d, r), *next, 4);
         *next += region->size;
     }
-    pci_default_write_config(d, PCI_INTERRUPT_LINE, PREP_PCI_IRQ, 1);
     pci_default_write_config(d, PCI_COMMAND, PCI_COMMAND_IO |
                              PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
 }
 
-static void prep_nic_bar_reset(void *opaque)
+/*
+ * All PCI cards use the shared IRQ 15, as the PReP specification says.
+ * The onboard 40p SCSI controller keeps its fixed IRQ 13 route.
+ */
+static void prep_pci_irq_assign(PCIBus *bus, PCIDevice *d, void *opaque)
 {
+    pci_default_write_config(d, PCI_INTERRUPT_LINE,
+                             d == prep_onboard_scsi ? PREP_SCSI_IRQ
+                                                    : PREP_PCI_IRQ, 1);
+}
+
+static void prep_pci_bar_reset(void *opaque)
+{
+    PCIBus *bus = opaque;
     PrepNicWindows w = { PREP_NIC_IO_BASE, PREP_NIC_MEM_BASE };
 
-    pci_for_each_device(opaque, 0, prep_nic_bar_assign, &w);
+    if (prep_vga) {
+        prep_vga_bar_assign(bus, prep_vga, NULL);
+    }
+    if (prep_vga_bar) {
+        pci_for_each_device(bus, 0, prep_vga_bar_assign, NULL);
+    }
+    pci_for_each_device(bus, 0, prep_nic_bar_assign, &w);
+    pci_for_each_device(bus, 0, prep_pci_irq_assign, NULL);
 }
 
 static void prep_machine_done(Notifier *notifier, void *data)
 {
-    if (prep_vga) {
-        qemu_register_reset(prep_vga_bar_reset, prep_vga);
-        prep_vga_bar_reset(prep_vga);
-    }
-    qemu_register_reset(prep_nic_bar_reset, prep_pci_bus);
-    prep_nic_bar_reset(prep_pci_bus);
+    qemu_register_reset(prep_pci_bar_reset, prep_pci_bus);
+    prep_pci_bar_reset(prep_pci_bus);
 }
 
 static Notifier prep_machine_done_notifier = {
@@ -433,7 +484,13 @@ static void ibm_40p_init(MachineState *machine)
     isa_dev = isa_new("prep-systemio");
     dev = DEVICE(isa_dev);
     qdev_prop_set_uint32(dev, "ibm-planar-id", 0xfc);
-    qdev_prop_set_uint32(dev, "equipment", 0xc0);
+    /*
+     * No L2 cache card is emulated. The L2 present, L2 256 KB and L2
+     * copy-back bits are active low, so set all three to report absent.
+     *
+     * This also makes the L2 cache test not appear on SMS.
+     */
+    qdev_prop_set_uint32(dev, "equipment", 0xc0 | 0x01 | 0x04 | 0x08);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
     qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(DEVICE(pcihost), 0));
@@ -458,6 +515,7 @@ static void ibm_40p_init(MachineState *machine)
     /* RTC */
     isa_dev = isa_new(TYPE_MC146818_RTC);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
+    isa_connect_gpio_out(isa_dev, 0, RTC_ISA_IRQ);
 
     /* initialize CMOS checksums */
     cmos_checksum = 0x6aa9;
@@ -468,18 +526,25 @@ static void ibm_40p_init(MachineState *machine)
     if (defaults_enabled()) {
         m48t59 = NVRAM(isa_create_simple(isa_bus, "isa-m48t59"));
 
+        /*
+         * The 40p base system wires the CS4231A to DMA 6 (playback) and
+         * DMA 7 (capture), leaving DMA 0, 1, 3 and 5 free.
+         */
         isa_dev = isa_new("cs4231a");
         dev = DEVICE(isa_dev);
         qdev_prop_set_uint32(dev, "iobase", 0x830);
         qdev_prop_set_uint32(dev, "irq", 10);
+        qdev_prop_set_uint32(dev, "dma", 6);
+        qdev_prop_set_uint32(dev, "dma-capture", 7);
         if (machine->audiodev) {
             qdev_prop_set_string(dev, "audiodev", machine->audiodev);
         }
         isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
+        /* Parallel port at 0x3bc on IRQ 7 leaves IRQ 5 free. */
         isa_dev = isa_new("pc87312");
         dev = DEVICE(isa_dev);
-        qdev_prop_set_uint32(dev, "config", 12);
+        qdev_prop_set_uint32(dev, "config", 13);
         qdev_prop_set_bit(dev, "uarts", false);
         isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
@@ -514,8 +579,10 @@ static void ibm_40p_init(MachineState *machine)
         }
 
         dev = DEVICE(pci_create_simple(pci_bus, PCI_DEVFN(1, 0), "lsi53c810"));
+        prep_onboard_scsi = PCI_DEVICE(dev);
         lsi53c8xx_handle_legacy_cmdline(dev);
-        qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(i82378_dev, 13));
+        qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(i82378_dev,
+                                                       PREP_SCSI_IRQ));
 
         prep_vga = pci_vga_init(pci_bus);
 
@@ -621,6 +688,8 @@ static void ibm_40p_machine_init(MachineClass *mc)
         { "scsi-cd", "quirk_mode_sense_rom_use_dbd", "on" },
         { "pcnet", "dword-decode", "on" },
         { "i8042", "ctrl-reply-first", "on" },
+        /* The PReP PIC starts with IRQ 15 level-sensitive for PCI. */
+        { "isa-i8259-pic", "level-irqs", "0x8000" },
         { "lsi53c810", "wait-phase-idle", "on" },
         { "lsi53c810", "stack-sist", "on" },
         { "lsi53c810", "sip-until-read", "on" },
@@ -654,6 +723,12 @@ static void ibm_40p_machine_init(MachineClass *mc)
     object_class_property_set_description(OBJECT_CLASS(mc), "idle",
         "Halt the CPU while AIX, Windows NT, Solaris or OS/2 is idle, "
         "instead of spinning (default: on)");
+    object_class_property_add_bool(OBJECT_CLASS(mc), "vga-bar",
+                                   ibm_40p_get_vga_bar, ibm_40p_set_vga_bar);
+    object_class_property_set_description(OBJECT_CLASS(mc), "vga-bar",
+        "Assign the fixed framebuffer BAR to command-line display devices "
+        "too, as the OS/2 for PowerPC Beta 1 video layer expects "
+        "(default: off)");
 }
 
 DEFINE_MACHINE("40p", ibm_40p_machine_init)

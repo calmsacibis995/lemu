@@ -121,8 +121,16 @@ static inline void recv_fifo_put(SerialState *s, uint8_t chr)
     }
 }
 
+/*
+ * irq-pulse: with more than one interrupt pending, the first INS8250 drops
+ * its interrupt line for a moment after each one that the guest serves. The
+ * 16450 and later parts hold the line up until all are served. Co-Idris
+ * (1985) serves one interrupt a call and counts on the next edge at the PC's
+ * edge-triggered 8259: with a line that stays up, the port stops for good.
+ */
 static void serial_update_irq(SerialState *s)
 {
+    uint8_t old_iir = s->iir & 0x0f;
     uint8_t tmp_iir = UART_IIR_NO_INT;
 
     if ((s->ier & UART_IER_RLSI) && (s->lsr & UART_LSR_INT_ANY)) {
@@ -145,6 +153,10 @@ static void serial_update_irq(SerialState *s)
     s->iir = tmp_iir | (s->iir & 0xF0);
 
     if (tmp_iir != UART_IIR_NO_INT) {
+        /* the causes have higher numbers the more urgent they are */
+        if (s->irq_pulse && old_iir != UART_IIR_NO_INT && tmp_iir < old_iir) {
+            qemu_irq_lower(s->irq);
+        }
         qemu_irq_raise(s->irq);
     } else {
         qemu_irq_lower(s->irq);
@@ -264,6 +276,37 @@ static void serial_thre_bh(void *opaque)
     if ((s->lsr & UART_LSR_THRE) && !s->thr_ipending) {
         s->thr_ipending = 1;
         serial_update_irq(s);
+    }
+}
+
+/*
+ * pace: a real UART sends and receives one character in a character time
+ * (10 bits at 9600 baud: about 1 ms). QEMU sends a byte at once and takes
+ * the next received byte as soon as the guest reads the last one, so a
+ * guest gets transmit and receive interrupts as fast as it can take them.
+ * The SCO XENIX 286 serial driver counts them: at that rate it says
+ * "Garbage or loose cable on dev 0, port shut down" and turns the port
+ * off. With pace=on a byte written to THR goes out, and THRE comes back,
+ * one character time later; and a received byte comes at most once a
+ * character time. The character time follows the divisor the guest sets.
+ */
+static void serial_xmit(SerialState *s);
+
+static void serial_tx_pace_cb(void *opaque)
+{
+    SerialState *s = opaque;
+
+    if (!(s->lsr & UART_LSR_TEMT) && s->tsr_retry == 0) {
+        serial_xmit(s);
+    }
+}
+
+static void serial_rx_pace_cb(void *opaque)
+{
+    SerialState *s = opaque;
+
+    if (!(s->mcr & UART_MCR_LOOP)) {
+        qemu_chr_fe_accept_input(&s->chr);
     }
 }
 
@@ -394,7 +437,13 @@ static void serial_ioport_write(void *opaque, hwaddr addr, uint64_t val,
             s->lsr &= ~UART_LSR_THRE;
             s->lsr &= ~UART_LSR_TEMT;
             serial_update_irq(s);
-            if (s->tsr_retry == 0) {
+            if (s->pace) {
+                if (!timer_pending(s->tx_pace_timer)) {
+                    timer_mod(s->tx_pace_timer,
+                              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                              s->char_transmit_time);
+                }
+            } else if (s->tsr_retry == 0) {
                 serial_xmit(s);
             }
         }
@@ -427,11 +476,16 @@ static void serial_ioport_write(void *opaque, hwaddr addr, uint64_t val,
              * always toggles IER to all zeroes and back to all ones, so do the
              * same.
              *
+             * The INS8250 of the IBM PC's asynchronous adapter does not do
+             * this: there the interrupt comes only when THR gets empty.
+             * QNX 1.2 relies on that, so thre-kick can be turned off.
+             *
              * If IER.THRI is zero, thr_ipending is not used.  Set it to zero
              * so that the thr_ipending subsection is not migrated.
              */
             if (changed & UART_IER_THRI) {
-                if ((s->ier & UART_IER_THRI) && (s->lsr & UART_LSR_THRE)) {
+                if ((s->ier & UART_IER_THRI) && (s->lsr & UART_LSR_THRE) &&
+                    s->thre_kick) {
                     s->thr_ipending = 1;
                 } else {
                     s->thr_ipending = 0;
@@ -608,6 +662,15 @@ static uint64_t serial_ioport_read(void *opaque, hwaddr addr, unsigned size)
 
 static int serial_can_receive(SerialState *s)
 {
+    if (s->pace) {
+        if (timer_pending(s->rx_pace_timer)) {
+            return 0;
+        }
+        if (s->fcr & UART_FCR_FE) {
+            return !fifo8_is_full(&s->recv_fifo);
+        }
+        return !(s->lsr & UART_LSR_DR);
+    }
     if(s->fcr & UART_FCR_FE) {
         if (!fifo8_is_full(&s->recv_fifo)) {
             /*
@@ -657,6 +720,10 @@ static void serial_receive1(void *opaque, const uint8_t *buf, int size)
 
     if (s->wakeup) {
         qemu_system_wakeup_request(QEMU_WAKEUP_REASON_OTHER, NULL);
+    }
+    if (s->pace) {
+        timer_mod(s->rx_pace_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + s->char_transmit_time);
     }
     if(s->fcr & UART_FCR_FE) {
         int i;
@@ -927,6 +994,8 @@ void serial_reset(void *opaque)
     s->timeout_ipending = 0;
     timer_del(s->fifo_timeout_timer);
     timer_del(s->modem_status_poll);
+    timer_del(s->tx_pace_timer);
+    timer_del(s->rx_pace_timer);
 
     fifo8_reset(&s->recv_fifo);
     fifo8_reset(&s->xmit_fifo);
@@ -977,6 +1046,8 @@ static void serial_realize(DeviceState *dev, Error **errp)
 
     s->fifo_timeout_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) fifo_timeout_int, s);
     s->thre_bh = qemu_bh_new(serial_thre_bh, s);
+    s->tx_pace_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, serial_tx_pace_cb, s);
+    s->rx_pace_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, serial_rx_pace_cb, s);
     qemu_register_reset(serial_reset, s);
 
     qemu_chr_fe_set_handlers(&s->chr, serial_can_receive1, serial_receive1,
@@ -996,6 +1067,8 @@ static void serial_unrealize(DeviceState *dev)
 
     timer_free(s->fifo_timeout_timer);
     qemu_bh_delete(s->thre_bh);
+    timer_free(s->tx_pace_timer);
+    timer_free(s->rx_pace_timer);
 
     fifo8_destroy(&s->recv_fifo);
     fifo8_destroy(&s->xmit_fifo);
@@ -1024,6 +1097,9 @@ static const Property serial_properties[] = {
                       UART_MSR_DCD | UART_MSR_DSR | UART_MSR_CTS),
     DEFINE_PROP_BOOL("loopback-msr", SerialState, loopback_msr, false),
     DEFINE_PROP_BOOL("thre-defer", SerialState, thre_defer, false),
+    DEFINE_PROP_BOOL("thre-kick", SerialState, thre_kick, true),
+    DEFINE_PROP_BOOL("irq-pulse", SerialState, irq_pulse, false),
+    DEFINE_PROP_BOOL("pace", SerialState, pace, false),
     DEFINE_PROP_BOOL("fifo", SerialState, fifo, true),
 };
 

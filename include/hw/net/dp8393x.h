@@ -39,6 +39,9 @@ struct dp8393xState {
     qemu_irq irq;
     int irq_level;
     QEMUTimer *watchdog;
+    QEMUTimer *tx_timer;
+    uint32_t tx_delay;
+    uint8_t tx_first;       /* packets left that get more time */
     int64_t wt_last_update;
     NICConf conf;
     NICState *nic;

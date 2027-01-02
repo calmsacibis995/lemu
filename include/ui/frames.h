@@ -50,12 +50,17 @@ typedef struct QemuFramesResult {
     int64_t elapsed_ms;
     int64_t changed_after_ms;   /* first counted change; -1 if none */
     int64_t stable_after_ms;    /* last counted change; -1 if none */
-    int changed_pixels;
+    int64_t changed_pixels;
     bool has_box;
     QemuFramesRect box;         /* union of the counted changes */
     int changes;                /* how many changes were counted */
     QemuFramesRect last_box;    /* the last of them, if any */
     uint64_t frame;
+    /*
+     * The last change before the wait began that it would have counted,
+     * in ms before the begin; -1 if the history has none
+     */
+    int64_t changed_before_ms;
     /* areas that kept changing on their own during the wait */
     int n_animations;
     QemuFramesRect animations[QEMU_FRAMES_ANIM_MAX];

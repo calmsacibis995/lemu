@@ -19,10 +19,16 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/range.h"
 #include "qemu/main-loop.h"
+#include "hw/core/irq.h"
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+#include "hw/sparc/sparc64.h"
+#endif
 #include "cpu.h"
 #include "tcg/tcg.h"
+#include "accel/tcg/cpu-loop.h"
 #include "exec/helper-proto.h"
 #include "exec/cputlb.h"
 #include "exec/page-protection.h"
@@ -424,6 +430,9 @@ static void dump_asi(const char *txt, target_ulong addr, int asi, int size,
 
 #ifndef CONFIG_USER_ONLY
 #ifndef TARGET_SPARC64
+/* SFSR: the access ended in a bus error (an error acknowledge) */
+#define SFSR_BE (1 << 10)
+
 /*
  * A failed physical access (a bus error: nothing at the address, or an error
  * acknowledge). is_asi is set for an access through an ASI the CPU doesn't
@@ -436,7 +445,41 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
                                   uintptr_t retaddr)
 {
     CPUSPARCState *env = cpu_env(cs);
+    SPARCCPU *cpu = SPARC_CPU(cs);
     int fault_type;
+    /*
+     * buserr-trap (set by the SPARCserver 600MP machine): a load that
+     * nothing answers comes back to the SuperSPARC as an error acknowledge.
+     * It traps as a data access exception whether the MMU is on or off,
+     * also through the MMU bypass ASIs, with the bus error bit (BE, bit 10
+     * in SunOS's mmu.h) in the SFSR. The board's boot PROM checks this on
+     * the offsets of a device's page that the device doesn't decode.
+     */
+    bool buserr_trap = env->def.features & CPU_FEATURE_BUSERR_TRAP;
+    bool load_trap = buserr_trap && !is_write && !is_exec && !is_asi;
+
+    if (buserr_trap && is_write && !is_asi && cpu->store_error) {
+        /*
+         * A store goes through the store buffer and its error is
+         * asynchronous: the board reports it where it can (on the SS-600MP
+         * a store to the SBus is an M-to-S write error with a level 15
+         * interrupt), and nothing is recorded here.
+         */
+        BQL_LOCK_GUARD();
+
+        if (cpu->store_error(cpu->store_error_opaque, addr, size,
+                             (env->mxccregs[7] >> 24) & 0xf, env->psrs)) {
+            return;
+        }
+    }
+    if (buserr_trap && !load_trap && !(env->mmuregs[0] & MMU_E)) {
+        /*
+         * It doesn't trap (a store or a fetch with the MMU off): leave the
+         * SFSR and SFAR alone. Status left there would set the overwrite
+         * bit of the next fault, which the boot PROM checks.
+         */
+        return;
+    }
 
 #ifdef DEBUG_UNASSIGNED
     if (is_asi) {
@@ -468,6 +511,9 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
             env->mmuregs[3] |= 1 << 7;
         }
         env->mmuregs[3] |= (5 << 2) | 2;
+        if (load_trap) {
+            env->mmuregs[3] |= SFSR_BE;
+        }
         /* SuperSPARC will never place instruction fault addresses in the FAR */
         if (!is_exec) {
             env->mmuregs[4] = addr; /* Fault address register */
@@ -478,7 +524,8 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
         env->mmuregs[3] |= 1;
     }
 
-    if ((env->mmuregs[0] & MMU_E) && !(env->mmuregs[0] & MMU_NF)) {
+    if ((env->mmuregs[0] & MMU_E || load_trap) &&
+        !(env->mmuregs[0] & MMU_NF)) {
         int tt = is_exec ? TT_CODE_ACCESS : TT_DATA_ACCESS;
 
         /*
@@ -495,6 +542,10 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
             !is_write && !is_asi && !is_bypass) {
             tt = is_exec ? TT_TFAULT : TT_DFAULT;
             trace_sparc_bus_error_access_exc(addr, tt);
+        }
+        if (load_trap) {
+            tt = TT_DFAULT;
+            trace_sparc_bus_error_load_trap(addr, size, env->mmuregs[3]);
         }
         cpu_raise_exception_ra(env, tt, retaddr);
     }
@@ -842,9 +893,11 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
                 /*
                  * Stream operations complete as soon as the register is
                  * written, so report completion (bit 63) for guests that
-                 * poll it.
+                 * poll it. The source is mxccregs[0], the destination
+                 * mxccregs[1].
                  */
-                ret = env->mxccregs[(addr >> 8) & 1] | (1ULL << 63);
+                ret = env->mxccregs[addr == 0x01c00100 ? 0 : 1] |
+                      (1ULL << 63);
             } else {
                 qemu_log_mask(LOG_UNIMP,
                               "%08x: unimplemented access size: %d\n", addr,
@@ -1696,8 +1749,11 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         g_assert_not_reached();
 
     case ASI_UPA_CONFIG: /* UPA config */
-        /* reads back as written: OpenBoot sets ELIM and checks it */
-        ret = env->upa_config;
+        /*
+         * Reads back as written: OpenBoot sets ELIM and checks it. But the
+         * CPU's UPA port is fixed.
+         */
+        ret = deposit64(env->upa_config, 17, 5, env_cpu(env)->cpu_index);
         break;
     case ASI_LSU_CONTROL: /* LSU */
         ret = env->lsu;
@@ -1821,6 +1877,7 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
             break;
         }
     case ASI_INTR_DISPATCH_STAT: /* Interrupt dispatch, RO */
+        ret = env->ivec_out_status;
         break;
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
         ret = env->ivec_status;
@@ -2211,7 +2268,18 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         demap_tlb(env->dtlb, addr, "dmmu", env);
         return;
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
-        env->ivec_status = val & 0x20;
+        {
+            BQL_LOCK_GUARD();
+            bool taken = (env->ivec_status & 0x20) && !(val & 0x20);
+
+            env->ivec_status = val & 0x20;
+            if (taken) {
+                sparc64_cpu_next_ivec(env_archcpu(env));
+            }
+            if (taken && env->ivec_taken) {
+                qemu_irq_pulse(env->ivec_taken);
+            }
+        }
         return;
     case ASI_INTR_W: /* SDB registers, interrupt vector dispatch */
         switch (addr & 0x7f) {
@@ -2221,11 +2289,63 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         case 0x38: /* SDBL control */
             env->sdb_control[1] = val;
             break;
+        case 0x40:
+        case 0x50:
+        case 0x60:
+            env->ivec_out[((addr & 0x7f) - 0x40) >> 4] = val;
+            break;
+        case 0x70: /* send them, to the CPU at the UPA port in the address */
+            {
+                CPUState *to = qemu_get_cpu(extract64(addr, 14, 5));
+                uint64_t *data = env->ivec_out;
+                int64_t now = g_get_monotonic_time();
+                bool sent = false;
+
+                if (!env->ivec_out_since) {
+                    env->ivec_out_since = now;
+                }
+                bql_lock();
+                /*
+                 * Give the other CPU a moment to take the vector it holds,
+                 * so that the guest does not get far ahead of the vectors
+                 * it sent. Then the vector waits in the other CPU's queue.
+                 * With that full, wait on. If something wants this CPU to
+                 * stop meanwhile, do so, and run this instruction again.
+                 *
+                 * It is never busy. NACK, for the guest to try again, is
+                 * only for a CPU that isn't there or that has taken nothing
+                 * for a second, such as one that waits for this one here.
+                 */
+                while (to && !(sent = sparc64_cpu_send_ivec(SPARC_CPU(to),
+                                                            data[0], data[1],
+                                                            data[2]))) {
+                    int64_t waited = now - env->ivec_out_since;
+                    bool stop = qatomic_read(&cs->exit_request);
+
+                    if (to == cs || stop || waited >= 1000) {
+                        sent = sparc64_cpu_queue_ivec(SPARC_CPU(to), data[0],
+                                                      data[1], data[2]);
+                    }
+                    if (sent || to == cs || waited >= G_USEC_PER_SEC) {
+                        break;
+                    }
+                    bql_unlock();
+                    if (stop) {
+                        cpu_loop_exit_restore(cs, GETPC());
+                    }
+                    g_usleep(10);
+                    now = g_get_monotonic_time();
+                    bql_lock();
+                }
+                bql_unlock();
+                env->ivec_out_since = 0;
+                env->ivec_out_status = sent ? 0 : 2;
+            }
+            break;
         default:
             /*
              * The SDB error registers (0x00, 0x18), cleared by writing
-             * their bits, never have an error here; the dispatch data and
-             * command (0x40-0x70) have no other CPU to go to.
+             * their bits, never have an error here.
              */
             break;
         }

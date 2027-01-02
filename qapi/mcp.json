@@ -4,9 +4,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 ##
-# ===
+# ***
 # MCP
-# ===
+# ***
 #
 # Commands with the feature ``mcp`` are offered as tools to MCP
 # clients (AI agents) on the MCP monitor.  They are ordinary QMP
@@ -113,7 +113,8 @@
 #     What an input tool does after its input was delivered, so that
 #     one call can act, wait and look.
 #
-# @wait: what to wait for; "pixel" is not allowed here (default: none)
+# @wait: what to wait for; "pixel" is not allowed here, and "text"
+#     needs a console with a text mode (default: none)
 #
 # @delay-ms: sleep this long after the input, before waiting
 #     (default: 0)
@@ -184,6 +185,10 @@
 #
 # @frame: frame number at the end
 #
+# @changed-before-ms: on a wait that counted no change: how long
+#     before it began the screen last changed (a change the wait does
+#     not count, which may be the one waited for)
+#
 # @animations: areas that kept changing on their own during the wait,
 #     such as a clock or a graph
 #
@@ -196,7 +201,8 @@
             '*changed-after-ms': 'int', '*stable-after-ms': 'int',
             'changed-pixels': 'int', '*box': 'ScreenRegion',
             '*changes': 'int', '*last-box': 'ScreenRegion',
-            'frame': 'int', '*animations': [ 'ScreenRegion' ],
+            'frame': 'int', '*changed-before-ms': 'int',
+            '*animations': [ 'ScreenRegion' ],
             '*found': 'McpTextMatch' } }
 
 ##
@@ -572,7 +578,10 @@
 #     Wait until the screen changes, becomes stable, a pixel has a
 #     colour, or a text-mode screen shows some text.  Use it instead
 #     of sleeping.  change-then-stable waits for something to happen,
-#     then for it to settle.  Changes smaller than @min-pixels and
+#     then for it to settle; a change before the call does not count
+#     (if none comes, the answer says when the screen last changed:
+#     it may already show what you waited for, so give an input its
+#     own "then").  Changes smaller than @min-pixels and
 #     blinking text cursors are not counted.  One call can wait up to
 #     25 minutes; for a longer install, call it again.  If a clock or
 #     a graph keeps the screen from settling, use @ignore-animation.
@@ -609,8 +618,12 @@
 #
 # @text: for "text": the text to wait for, as screen-text reads it.
 #     On a text screen it looks about 40 times a second, so a prompt
-#     that shows for a second is caught.  While the screen is in a
-#     graphics mode it waits on, and looks 4 times a second.
+#     that shows for a second is caught.  While a VGA screen is in a
+#     graphics mode it waits on, and looks 4 times a second; if it
+#     shows no text mode at all for the first 30 s, the wait ends
+#     then and says so.  A console with no text mode at all, as the
+#     framebuffers of most workstations and Macs, is refused: use
+#     change or stable, and screenshot.
 #
 # @regex: @text is a regular expression; ^ and $ match at the start
 #     and end of each row (default: false)
@@ -650,7 +663,9 @@
 #     ("ctrl-alt-delete", "alt-f"); "down*5" presses Down five times.
 #     Aliases: enter, space, escape, del, backspace, pageup, pagedown,
 #     win.  Modifiers go down one by one, then the key, then all come
-#     up in reverse order.
+#     up in reverse order.  A key the guest's keyboard does not have
+#     (the Atari's has no End; it has "undo" and "help") is refused
+#     before anything is pressed.
 #
 # @keys: keys or combinations to press, in order
 #
@@ -682,10 +697,12 @@
 
 ##
 # @type-text:
-#     Type a string on the guest keyboard.  "\n" presses Enter, "\t"
-#     Tab.  Every character is checked first; if one cannot be typed,
-#     nothing is typed.  Check that the right field has the focus
-#     first.
+#     Type a string on the guest keyboard.  A line break in @text
+#     presses Enter, a tab character Tab.  There are no escapes,
+#     unlike serial-write: a backslash followed by n types those two
+#     characters.  Every character is checked first; if one cannot
+#     be typed, nothing is typed.  Check that the right field has the
+#     focus first.
 #
 # @text: the text to type
 #
@@ -735,7 +752,11 @@
 #     travel lemu looks where the pointer is (it nudges the mouse and
 #     finds what moved) and hops to the target if it is off: some
 #     guests lose motion while they are busy, such as X over a window.
-#     The hop learns how far a count goes there.  A natural move looks
+#     The hop learns how far a count goes there.  After calibration a
+#     move with no click looks too, until a look finds that a count
+#     goes as far as calibration measured: a busy guest may speed the
+#     pointer up just then (X merges packets).  Two looks in a row
+#     that agree with each other set it.  A natural move looks
 #     on the way instead, with no nudge to see: at the stop after its
 #     first fast part; when that saw the pointer near, and the guest
 #     lost little of what that look saw, the rest goes in one quick
@@ -755,7 +776,17 @@
 #     lost before, and else once in a while.  With a button held it
 #     stops 10 px to the side of the target and looks as it goes
 #     sideways onto it, so a menu row that lights up is not taken for
-#     the pointer.
+#     the pointer.  A plain long move on a guest that speeds up
+#     steps of 4 counts (Mac OS, A/UX, X) goes in parts of bigger
+#     steps, each along the line from where a look found the pointer,
+#     then in small steps (see step-px of @mouse-move); so does a
+#     mouse-move with a button held, as down a menu (not a
+#     mouse-drag), never homing or measuring there.  On such a guest
+#     a look nudges the mouse in steps the guest does not speed up,
+#     so the pointer ends where it was; with a button held it nudges
+#     sideways only, so the pointer stays on its menu row.  Where a
+#     nudge changes the pointer's shape, as from an I-beam onto a
+#     window's frame, a look nudges another way, half as far.
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -778,7 +809,10 @@
 # @McpPointerHome:
 #     When to push the pointer into a corner to learn where it is.
 #
-# @auto: when its position is unknown or older than 10 seconds
+# @auto: when its position is unknown; or when it is older than 10
+#     seconds and, with method auto, a look does not find the
+#     pointer.  Natural motion and a move with a button held trust
+#     an old position
 #
 # @always: every time
 #
@@ -822,7 +856,9 @@
 # @mouse-move:
 #     Move the mouse pointer to @x, @y, or by @dx, @dy.  Works with
 #     relative mice: see @method.  Give either @x and @y, or @dx and
-#     @dy.
+#     @dy.  With an absolute mouse and a button held, the pointer goes
+#     in a straight line, 16 px each 16 ms, and rests 100 ms there, as
+#     guests that follow a drag or a menu need.
 #
 # @x: target x in framebuffer pixels
 #
@@ -840,7 +876,19 @@
 #     guest acceleration (default: the largest of 1, 2, 4 and 16 that
 #     the guest does not speed up or lose; lemu measures that, and how
 #     far a count moves the pointer, on the first open loop move, and
-#     makes it smaller while looks before clicks find motion lost)
+#     makes it smaller while looks before clicks find motion lost.  On
+#     a guest that speeds up steps of 4 counts, such as Mac OS, a long
+#     move with method auto goes most of the way in bigger steps and
+#     looks where they got to; when the first look finds the pointer
+#     far off, or not at all, the guest's mouse speed changed, and
+#     lemu measures again.  If it cannot measure (a look cannot
+#     follow the pointer there, as an I-beam over a text field), it
+#     keeps what it measured before; with nothing measured before, a
+#     count is taken as a pixel and moves look where they went.  On
+#     a guest that takes steps of 1 count only, a look that finds the
+#     pointer far from where lemu put it makes the next move measure
+#     again.  A guest that also speeds up a step of one count across
+#     both axes (Mac OS) gets small steps along one axis at a time)
 #
 # @step-delay-ms: open loop: pause between steps (default: 20; a
 #     natural move sends a step each 8.3 ms, 4 in each frame of a
@@ -907,6 +955,11 @@
 #     (default: from the distance).  Giving it asks for natural
 #     motion.
 #
+# @modifiers: keys held down during the click, named as in the key
+#     tool and joined with "-": "shift" for a shift-click, "ctrl",
+#     "alt" (Option on a Mac), "meta_l" (Command on a Mac),
+#     "shift-alt" (default: none)
+#
 # @console: console index (a number) or device id (a string) to
 #     send to (default: the default console)
 #
@@ -923,7 +976,7 @@
             '*count': 'int', '*interval-ms': 'int', '*hold-ms': 'int',
             '*method': 'McpPointerMethod', '*home': 'McpPointerHome',
             '*motion': 'McpPointerMotion', '*duration-ms': 'int',
-            '*console': 'any', '*then': 'McpThen' },
+            '*modifiers': 'str', '*console': 'any', '*then': 'McpThen' },
   'returns': 'McpInputResult',
   'features': [ 'mcp' ],
   'coroutine': true,
@@ -944,6 +997,8 @@
 ##
 # @mouse-drag:
 #     Press a button at @from, move to @to in paced steps, release.
+#     With an absolute mouse the steps are 16 px each 16 ms, then a
+#     rest of 100 ms: a guest may take one jump for no drag at all.
 #
 # @from: start point
 #
@@ -951,8 +1006,10 @@
 #
 # @button: which button (default: left)
 #
-# @press-wait-ms: pause after pressing and before releasing
-#     (default: 150)
+# @press-wait-ms: pause after pressing, and before releasing
+#     (default: 500 after pressing, as GEM on the Atari waits out the
+#     double-click time and then takes the pointer's position for the
+#     press; 150 before releasing)
 #
 # @step-px: largest step while dragging (default: as for mouse-move)
 #
@@ -966,6 +1023,11 @@
 # @duration-ms: natural motion: how long the drag from @from to @to
 #     takes, 1 to 60000 (default: from the distance).  Giving it asks
 #     for natural motion.
+#
+# @modifiers: keys held down from the press to the release, named as
+#     in the key tool and joined with "-": "alt" for an Option-drag
+#     that copies in the Mac Finder, "shift", "ctrl", "meta_l"
+#     (default: none)
 #
 # @console: console index (a number) or device id (a string) to
 #     send to (default: the default console)
@@ -983,7 +1045,7 @@
             '*press-wait-ms': 'int', '*step-px': 'int',
             '*step-delay-ms': 'int', '*method': 'McpPointerMethod',
             '*motion': 'McpPointerMotion', '*duration-ms': 'int',
-            '*console': 'any', '*then': 'McpThen' },
+            '*modifiers': 'str', '*console': 'any', '*then': 'McpThen' },
   'returns': 'McpInputResult',
   'features': [ 'mcp' ],
   'coroutine': true,
@@ -1034,7 +1096,9 @@
 # @McpMediaAction:
 #     What to do with removable media.
 #
-# @list: list removable drives and what is in them
+# @list: list removable drives and what is in them; a drive no
+#     device uses (the default floppy0 of a machine with no floppy
+#     controller) is left out, and insert refuses it
 #
 # @insert: insert @file, or a new medium made from @files (closes the
 #     tray)
@@ -1072,7 +1136,9 @@
 #
 # @device: the drive, as listed (needed for all but list)
 #
-# @file: the image file to insert
+# @file: the image file to insert.  Classic Mac OS mounts a CD image
+#     with ISO 9660 or an Apple partition map, not a bare HFS volume
+#     (that works on a floppy only)
 #
 # @files: host files and folders to insert instead of @file, on a new
 #     medium: a CD-ROM drive gets a disc (ISO 9660: 8.3 names, and the
@@ -1101,6 +1167,63 @@
             '*read-only': 'bool', '*force': 'bool' },
   'returns': 'McpMediaResult',
   'features': [ 'mcp' ] }
+
+##
+# @McpWindowResult:
+#     The window on the host that shows a console.
+#
+# @title: its title
+#
+# @x: its left edge on the host's desktop, without the frame
+#
+# @y: its top edge
+#
+# @w: its width
+#
+# @h: its height
+#
+# @hidden: it is not shown
+#
+# @minimized: it is in the Dock or the taskbar
+#
+# @focused: it is in front and has the host's keyboard
+#
+# Since: 11.2
+##
+{ 'struct': 'McpWindowResult',
+  'base': 'McpResult',
+  'data': { 'title': 'str', 'x': 'int', 'y': 'int', 'w': 'int', 'h': 'int',
+            'hidden': 'bool', 'minimized': 'bool', 'focused': 'bool' },
+  'if': 'CONFIG_PIXMAN' }
+
+##
+# @vm-window:
+#     Bring the VM's window to the front on the host, for the person
+#     at the computer: when they look for it or want to take a picture
+#     of it.  It shows a hidden window and restores a minimized one,
+#     and takes the keyboard from the program they are in, so do it
+#     only when they want the window.  Your own tools don't need it:
+#     they work in the guest, whatever covers the window.  A VM that
+#     runs offscreen or with no display has no window.
+#
+# @raise: bring it to the front; false only says where it is and
+#     whether it is hidden or minimized (default: true)
+#
+# @console: console index (a number) or device id (a string)
+#     (default: the default console)
+#
+# Features:
+#
+# @mcp: offered as an MCP tool
+#
+# Since: 11.2
+##
+{ 'command': 'vm-window',
+  'data': { '*raise': 'bool', '*console': 'any' },
+  'returns': 'McpWindowResult',
+  'features': [ 'mcp' ],
+  'coroutine': true,
+  'if': 'CONFIG_PIXMAN' }
 
 ##
 # @McpPowerAction:
@@ -1155,7 +1278,11 @@
 # @lost: bytes that were too old to keep, between the cursor that was
 #     asked for and @start
 #
-# @matched: serial-expect: the pattern matched
+# @matched: serial-expect: the pattern matched, or the output went
+#     quiet
+#
+# @quiet: serial-expect with quiet-ms: true if the output went quiet
+#     before the pattern matched
 #
 # @match: serial-expect: the text that matched
 #
@@ -1164,7 +1291,8 @@
 { 'struct': 'McpSerialResult',
   'base': 'McpResult',
   'data': { 'port': 'str', 'cursor': 'int', 'start': 'int',
-            '*lost': 'int', '*matched': 'bool', '*match': 'str' } }
+            '*lost': 'int', '*matched': 'bool', '*quiet': 'bool',
+            '*match': 'str' } }
 
 ##
 # @serial-read:
@@ -1183,6 +1311,10 @@
 #
 # @strip-ansi: remove terminal escape sequences (default: true)
 #
+# @tail: read the last max-bytes the port printed, such as the end of
+#     a log a command is still writing, instead of reading on from
+#     the cursor (default: false)
+#
 # Features:
 #
 # @mcp: offered as an MCP tool
@@ -1193,7 +1325,7 @@
 ##
 { 'command': 'serial-read',
   'data': { '*port': 'str', '*cursor': 'int', '*max-bytes': 'int',
-            '*strip-ansi': 'bool' },
+            '*strip-ansi': 'bool', '*tail': 'bool' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp', 'mcp-read-only' ] }
 
@@ -1202,7 +1334,8 @@
 #     Send text to a serial port, as if typed on a terminal.  Old
 #     Unix consoles want "\r" to end a line.  The next serial-expect
 #     and serial-read look only at what the guest writes from now on;
-#     give them a cursor to look further back.
+#     give them a cursor to look further back.  serial-run no longer
+#     waits for the end of a command typed before this.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
@@ -1230,14 +1363,18 @@
 
 ##
 # @serial-expect:
-#     Wait until serial output matches a regular expression.  Returns
-#     the text up to the end of the match and the cursor after it.
+#     Wait until serial output matches a regular expression, or goes
+#     quiet.  Returns the text up to there and the cursor after it.
 #     Use "(?i)" for case-insensitive matching.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
 #
-# @pattern: a regular expression (PCRE)
+# @pattern: a regular expression (PCRE); may be left out with quiet-ms
+#
+# @quiet-ms: return when output came and then none for this long, for
+#     a full-screen program that redraws and ends anywhere, such as
+#     500.  With a pattern, whichever comes first
 #
 # @cursor: offset to search from (default: where the last
 #     serial-read or serial-expect stopped, or where the last
@@ -1255,8 +1392,8 @@
 # Since: 11.2
 ##
 { 'command': 'serial-expect',
-  'data': { '*port': 'str', 'pattern': 'str', '*cursor': 'int',
-            '*timeout-ms': 'int' },
+  'data': { '*port': 'str', '*pattern': 'str', '*quiet-ms': 'int',
+            '*cursor': 'int', '*timeout-ms': 'int' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp', 'mcp-read-only' ],
   'coroutine': true }
@@ -1316,7 +1453,17 @@
 #     (Ctrl-C) with serial-write.  Calls on one port take turns, and
 #     wait for the end of a command that an earlier call left running
 #     (after its timeout or a cancel), unless serial-write was used
-#     since.
+#     after that command was typed.  Such a serial-write gives you the
+#     terminal: the next serial-run types at once, also while the
+#     earlier call still waits (that call then stops waiting).  A
+#     cancelled call gives up its turn.  A line that a progress meter
+#     rewrites with carriage returns (pkg, wget, curl) shows once, as
+#     the terminal shows it at the end.  Old Unix ttys take # as the
+#     erase key and @ as the kill key until stty changes them, so for
+#     a command with # or @ in a Unix shell lemu first types a test
+#     line, then puts a \ before each # or @ that the tty would eat
+#     (the summary says so).  If a \ does not help there, it types
+#     nothing and says so: run stty erase '^h' kill '^u' first.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
@@ -1366,12 +1513,20 @@
 #     one, use hmp "hostfwd_add tcp:127.0.0.1:2323-:23".  lemu answers
 #     the telnet options itself (terminal type VT100).  When the guest
 #     ends the session, the serial tools say so; connect again for a
-#     new one.  The summary shows what the guest sent first, such as
-#     its login prompt.
+#     new one.  Connecting again to a session that is open checks it
+#     first: after a guest reset, or when a host that restarted resets
+#     the connection, it replaces the dead session with a new one.
+#     The summary shows what the guest sent first, such as its login
+#     prompt.
 #
 # @address: host:port, a host (port 23), or just a port on 127.0.0.1
 #
-# @close: end the session instead (default: false)
+# @close: end the session instead, the first one when several are
+#     open; to end another one, type exit in it (default: false)
+#
+# @new: open one more session even when one to @address is open, for
+#     a second shell while a command runs in the first; it gets the
+#     next port name, such as telnet1 (default: false)
 #
 # Features:
 #
@@ -1380,7 +1535,7 @@
 # Since: 11.2
 ##
 { 'command': 'serial-connect',
-  'data': { 'address': 'str', '*close': 'bool' },
+  'data': { 'address': 'str', '*close': 'bool', '*new': 'bool' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp' ],
   'coroutine': true }
@@ -1460,8 +1615,12 @@
 #     screen's edge for a pointer it cuts off, else its top-left
 #     corner, the tip of an arrow, or its top-right corner for X's own
 #     arrow, which points up and to the right, as in X's menus.
+#     What changes in place as the mouse moves, as the size mwm shows
+#     while it resizes a window, is not taken for the pointer.
 #     When it sees only a part of the pointer, it fits the image it
-#     last saw whole to the screen.  A busy guest may draw the
+#     last saw whole to the screen.  Where the nudge changes the
+#     pointer's shape (an I-beam that goes onto a window's frame), it
+#     nudges another way, half as far.  A busy guest may draw the
 #     pointer late; it waits up to a second
 #     for that.  Use it when clicks land in the wrong place.  When it
 #     cannot find the pointer (a shape it does not know), find the
@@ -1933,7 +2092,8 @@
 # @skip-still-ms: with start: when the screen stands still and the
 #     sound is quiet for longer than this, leave the rest of that time
 #     out of the video; a blinking text cursor does not count as a
-#     change.  0 records everything (default: 0)
+#     change, and a tool that only waits does not count as an action.
+#     0 records everything (default: 0)
 #
 # @kind: with mark: chapter, caption, zoom or note (default: chapter)
 #
@@ -1977,9 +2137,16 @@
 #     offset in a space or a segment; and symbols: jiffies,
 #     proc_table+0x40.  The register names are GDB's (an unknown one
 #     gets the list), and a name that is a register is not taken for a
-#     symbol; pc is where the CPU is.  CPUs whose registers have no
-#     names there (alpha, hppa, mips) take rN, GDB's register N, which
-#     on most CPUs is the general register N.
+#     symbol; pc is where the CPU is, and sp is its stack pointer on
+#     every CPU (esp on x86, rsp on x86-64, r1 on PowerPC).  CPUs
+#     whose registers have no names there (alpha, hppa, mips) take
+#     rN, GDB's register N, which on most CPUs is the general
+#     register N.  To follow a pointer, write it as in a condition:
+#     u32[sp+4] is the address that the word at sp+4 holds (with
+#     string: the C string a char * argument points to),
+#     u32[fp+8]+0x10 a field of what it points to; u8[...] to
+#     u64[...], u32(...), * / % & | ^ ~ << >> work too.  The reads go
+#     through the MMU of the CPU that stopped.
 #
 # @words: how many 32-bit words, up to 256 (default: 8)
 #
@@ -2090,14 +2257,16 @@
 #     memory, as through an I/O window, the CPU stops right after the
 #     instruction that did it; elsewhere, as for x86's in and out, at
 #     the end of its block of code.  The CPU's own memory space is the
-#     same as @physical.
+#     same as @physical.  A device mapped at @address during the call,
+#     as when the guest sets a PCI BAR, is watched from then on.
 #
 # @devices: also stop when no CPU does it: when a device writes to it
 #     itself (DMA), or QEMU writes to it for a CPU, as some CPUs do
 #     for their page tables; and for a device's registers, when a
 #     device or QEMU reads or writes them.  Devices' reads of RAM are
 #     not seen.  The memory is watched where its pages were mapped as
-#     the call began (default: true)
+#     the call began, and a device mapped there later is watched too
+#     (default: true)
 #
 # Since: 11.2
 ##

@@ -21,6 +21,7 @@
 #include "qemu/main-loop.h"
 #include "cpu.h"
 #include "exec/helper-proto.h"
+#include "exec/icount.h"
 #include "trace.h"
 
 void cpu_set_cwp(CPUSPARCState *env, int new_cwp)
@@ -120,6 +121,19 @@ int cpu_cwp_dec(CPUSPARCState *env, int cwp)
     return cwp;
 }
 
+/*
+ * The translator stores pc and npc before it calls the save, restore and
+ * flushw helpers, so a window trap they raise needs no unwind of the TB to
+ * find the instruction. Looking the TB up by its host address and decoding
+ * its unwind data cost more than the trap itself in programs that recurse
+ * deeper than the register windows. Under icount the unwind also gives back
+ * the TB's instructions that didn't run, so it stays there.
+ */
+static inline uintptr_t win_trap_ra(uintptr_t ra)
+{
+    return icount_enabled() ? ra : 0;
+}
+
 #ifndef TARGET_SPARC64
 void HELPER(rett)(CPUSPARCState *env)
 {
@@ -146,7 +160,7 @@ void HELPER(save)(CPUSPARCState *env)
 
     cwp = cpu_cwp_dec(env, env->cwp - 1);
     if (env->wim & (1 << cwp)) {
-        cpu_raise_exception_ra(env, TT_WIN_OVF, GETPC());
+        cpu_raise_exception_ra(env, TT_WIN_OVF, win_trap_ra(GETPC()));
     }
     cpu_set_cwp(env, cwp);
 }
@@ -157,7 +171,7 @@ void HELPER(restore)(CPUSPARCState *env)
 
     cwp = cpu_cwp_inc(env, env->cwp + 1);
     if (env->wim & (1 << cwp)) {
-        cpu_raise_exception_ra(env, TT_WIN_UNF, GETPC());
+        cpu_raise_exception_ra(env, TT_WIN_UNF, win_trap_ra(GETPC()));
     }
     cpu_set_cwp(env, cwp);
 }
@@ -196,11 +210,11 @@ void HELPER(save)(CPUSPARCState *env)
         int tt = TT_SPILL | (env->otherwin != 0
                              ? (TT_WOTHER | ((env->wstate & 0x38) >> 1))
                              : ((env->wstate & 0x7) << 2));
-        cpu_raise_exception_ra(env, tt, GETPC());
+        cpu_raise_exception_ra(env, tt, win_trap_ra(GETPC()));
     } else {
         if (env->cleanwin - env->canrestore == 0) {
             /* XXX Clean windows without trap */
-            cpu_raise_exception_ra(env, TT_CLRWIN, GETPC());
+            cpu_raise_exception_ra(env, TT_CLRWIN, win_trap_ra(GETPC()));
         } else {
             env->cansave--;
             env->canrestore++;
@@ -218,7 +232,7 @@ void HELPER(restore)(CPUSPARCState *env)
         int tt = TT_FILL | (env->otherwin != 0
                             ? (TT_WOTHER | ((env->wstate & 0x38) >> 1))
                             : ((env->wstate & 0x7) << 2));
-        cpu_raise_exception_ra(env, tt, GETPC());
+        cpu_raise_exception_ra(env, tt, win_trap_ra(GETPC()));
     } else {
         env->cansave++;
         env->canrestore--;
@@ -232,7 +246,7 @@ void HELPER(flushw)(CPUSPARCState *env)
         int tt = TT_SPILL | (env->otherwin != 0
                              ? (TT_WOTHER | ((env->wstate & 0x38) >> 1))
                              : ((env->wstate & 0x7) << 2));
-        cpu_raise_exception_ra(env, tt, GETPC());
+        cpu_raise_exception_ra(env, tt, win_trap_ra(GETPC()));
     }
 }
 
@@ -411,14 +425,22 @@ void HELPER(wrpstate)(CPUSPARCState *env, target_ulong new_state)
 void HELPER(wrpil)(CPUSPARCState *env, target_ulong new_pil)
 {
 #if !defined(CONFIG_USER_ONLY)
+    bool lowered;
+
     trace_win_helper_wrpil(env->psrpil, (uint32_t)new_pil);
 
+    /* PIL is 4 bits: Solaris' boot loader writes 0x100 and means 0 */
+    new_pil &= 0xf;
+    lowered = new_pil < env->psrpil;
     env->psrpil = new_pil;
 
     if (cpu_interrupts_enabled(env)) {
         bql_lock();
         cpu_check_irqs(env);
         bql_unlock();
+    }
+    if (env->solaris_idle_mp && lowered) {
+        sparc_solaris_idle_mp_poke(env);
     }
 #endif
 }

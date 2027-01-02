@@ -139,17 +139,7 @@ static void rtc_coalesced_timer(void *opaque)
 
 static uint32_t rtc_periodic_clock_ticks(MC146818RtcState *s)
 {
-    int period_code;
-
-    /*
-     * The real chip sets PF at the periodic rate even with PIE clear.
-     * By default the timer only runs while PIE is set.
-     */
-    if (!s->pf_without_pie && !(s->cmos_data[RTC_REG_B] & REG_B_PIE)) {
-        return 0;
-     }
-
-    period_code = s->cmos_data[RTC_REG_A] & 0x0f;
+    int period_code = s->cmos_data[RTC_REG_A] & 0x0f;
 
     return periodic_period_to_clock(period_code);
 }
@@ -163,6 +153,18 @@ static void periodic_timer_update(MC146818RtcState *s, int64_t current_time,
 {
     uint32_t period;
     int64_t cur_clock, next_irq_clock, lost_clock = 0;
+
+    /*
+     * When the periodic interrupt is disabled the periodic timer only
+     * serves to set the PF flag in register C. Once it has been set
+     * there is nothing to do until the flag is cleared by reading
+     * register C, so keep the timer stopped to avoid useless wakeups.
+     */
+    if (!(s->cmos_data[RTC_REG_B] & REG_B_PIE) &&
+        (s->cmos_data[RTC_REG_C] & REG_C_PF)) {
+        timer_del(s->periodic_timer);
+        return;
+    }
 
     period = rtc_periodic_clock_ticks(s);
     s->period = period;
@@ -205,7 +207,8 @@ static void periodic_timer_update(MC146818RtcState *s, int64_t current_time,
      *    to a shorter period, scale up the missing ticks since the
      *    OS handler will treat past delayed ticks as shorter.
      */
-    if (s->lost_tick_policy == LOST_TICK_POLICY_SLEW) {
+    if (s->lost_tick_policy == LOST_TICK_POLICY_SLEW &&
+        (s->cmos_data[RTC_REG_B] & REG_B_PIE)) {
         uint32_t old_irq_coalesced = s->irq_coalesced;
 
         lost_clock += old_irq_coalesced * old_period;
@@ -237,8 +240,8 @@ static void rtc_periodic_timer(void *opaque)
 {
     MC146818RtcState *s = opaque;
 
-    periodic_timer_update(s, s->next_periodic_time, s->period, false);
     s->cmos_data[RTC_REG_C] |= REG_C_PF;
+    periodic_timer_update(s, s->next_periodic_time, s->period, false);
     if (s->cmos_data[RTC_REG_B] & REG_B_PIE) {
         s->cmos_data[RTC_REG_C] |= REG_C_IRQF;
         if (s->lost_tick_policy == LOST_TICK_POLICY_SLEW) {
@@ -255,9 +258,13 @@ static void rtc_periodic_timer(void *opaque)
     }
 }
 
+/*
+ * The time between two edges, half a cycle: at a rate of 1024 Hz the pin
+ * goes up 1024 times a second.
+ */
 static uint32_t rtc_square_wave_clock_ticks(MC146818RtcState *s)
 {
-    return periodic_period_to_clock(s->cmos_data[RTC_REG_A] & 0x0f);
+    return periodic_period_to_clock(s->cmos_data[RTC_REG_A] & 0x0f) / 2;
 }
 
 /*
@@ -303,7 +310,12 @@ static void square_wave_timer_update(MC146818RtcState *s, int64_t current_time,
 static void rtc_square_wave_timer(void *opaque)
 {
     MC146818RtcState *s = opaque;
+    int64_t now = qemu_clock_get_ns(rtc_clock);
 
+    /* Keep every edge when the host is late, but not after it slept. */
+    if (now - s->next_square_wave_time > NANOSECONDS_PER_SECOND) {
+        s->next_square_wave_time = now;
+    }
     square_wave_timer_update(s, s->next_square_wave_time,
                              rtc_square_wave_clock_ticks(s), false);
     if (s->cmos_data[RTC_REG_B] & REG_B_SQWE) {
@@ -844,8 +856,15 @@ static uint64_t cmos_ioport_read(void *opaque, hwaddr addr,
             ret = s->cmos_data[s->cmos_index];
             qemu_irq_lower(s->irq);
             s->cmos_data[RTC_REG_C] = 0x00;
+
+            /* Rearm the timers for bits that have been cleared.  */
             if (ret & (REG_C_UF | REG_C_AF)) {
                 check_update_timer(s);
+            }
+
+            if ((ret & REG_C_PF) && !(s->cmos_data[RTC_REG_B] & REG_B_PIE)) {
+                periodic_timer_update(s, qemu_clock_get_ns(rtc_clock),
+                                      s->period, false);
             }
 
             if(s->irq_coalesced &&
@@ -1093,6 +1112,10 @@ static void rtc_realizefn(DeviceState *dev, Error **errp)
     s->square_wave_timer = timer_new_ns(rtc_clock, rtc_square_wave_timer, s);
     s->periodic_timer = timer_new_ns(rtc_clock, rtc_periodic_timer, s);
     s->update_timer = timer_new_ns(rtc_clock, rtc_update_timer, s);
+    /*
+     * pf-without-pie: PF runs from power-on, as on the real chip, even if
+     * the guest never writes register A or B.
+     */
     if (s->pf_without_pie) {
         periodic_timer_update(s, qemu_clock_get_ns(rtc_clock), 0, true);
     }
@@ -1163,6 +1186,11 @@ static void rtc_reset_enter(Object *obj, ResetType type)
     s->cmos_data[RTC_REG_B] &= ~(REG_B_PIE | REG_B_AIE | REG_B_SQWE);
     s->cmos_data[RTC_REG_C] &= ~(REG_C_UF | REG_C_IRQF | REG_C_PF | REG_C_AF);
     check_update_timer(s);
+    /* PF is clear again: start the timer that the set PF stopped. */
+    if (s->pf_without_pie) {
+        periodic_timer_update(s, qemu_clock_get_ns(rtc_clock), s->period,
+                              false);
+    }
 
     s->square_wave_edge = false;
 

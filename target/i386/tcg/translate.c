@@ -236,6 +236,8 @@ typedef struct DisasContext {
 #ifndef CONFIG_USER_ONLY
     uint8_t cpl;   /* code priv level */
     uint8_t iopl;  /* i/o priv level */
+    bool sunos_idle;
+    bool slow_code;
 #endif
     uint8_t vex_l;  /* vex vector length */
     uint8_t vex_v;  /* vex vvvv register, without 1's complement.  */
@@ -845,13 +847,44 @@ static void gen_lea_v_seg(DisasContext *s, TCGv a0,
     gen_lea_v_seg_dest(s, s->aflag, s->A0, a0, def_seg, ovr_seg);
 }
 
-static inline void gen_string_movl_A0_ESI(DisasContext *s)
+/*
+ * Check a string instruction's operand against the segment limit, as the
+ * CPU does in protected mode.  TCG checks no other limits.  Segments with
+ * base 0 (flat guests) are not checked, so they pay nothing.
+ */
+static void gen_seg_limit_check(DisasContext *s, TCGv a0, int seg, MemOp ot)
 {
+    TCGv end, limit;
+    TCGLabel *ok;
+
+    if (!PE(s) || VM86(s) || CODE64(s)) {
+        return;
+    }
+    if ((seg == R_DS || seg == R_ES || seg == R_SS) && !ADDSEG(s)) {
+        return;
+    }
+    end = tcg_temp_new();
+    limit = tcg_temp_new();
+    ok = gen_new_label();
+    tcg_gen_ext_tl(end, a0, s->aflag);
+    tcg_gen_addi_tl(end, end, (1 << ot) - 1);
+    tcg_gen_ld32u_tl(limit, tcg_env, offsetof(CPUX86State, segs[seg].limit));
+    tcg_gen_brcond_tl(TCG_COND_LEU, end, limit, ok);
+    gen_helper_seg_limit_fault(tcg_env, tcg_constant_i32(seg), end,
+                               tcg_constant_i32(1 << ot));
+    gen_set_label(ok);
+}
+
+static inline void gen_string_movl_A0_ESI(DisasContext *s, MemOp ot)
+{
+    gen_seg_limit_check(s, cpu_regs[R_ESI],
+                        s->override < 0 ? R_DS : s->override, ot);
     gen_lea_v_seg(s, cpu_regs[R_ESI], R_DS, s->override);
 }
 
-static inline void gen_string_movl_A0_EDI(DisasContext *s)
+static inline void gen_string_movl_A0_EDI(DisasContext *s, MemOp ot)
 {
+    gen_seg_limit_check(s, cpu_regs[R_EDI], R_ES, ot);
     gen_lea_v_seg(s, cpu_regs[R_EDI], R_ES, -1);
 }
 
@@ -987,9 +1020,9 @@ static bool gen_check_io(DisasContext *s, MemOp ot, TCGv_i32 port,
 
 static void gen_movs(DisasContext *s, MemOp ot, TCGv dshift)
 {
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_st_v(s, ot, s->T0, s->A0);
 
     gen_op_add_reg(s, s->aflag, R_ESI, dshift);
@@ -1493,14 +1526,14 @@ static inline void gen_jcc(DisasContext *s, int b, TCGLabel *l1)
 
 static void gen_stos(DisasContext *s, MemOp ot, TCGv dshift)
 {
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_st_v(s, ot, s->T0, s->A0);
     gen_op_add_reg(s, s->aflag, R_EDI, dshift);
 }
 
 static void gen_lods(DisasContext *s, MemOp ot, TCGv dshift)
 {
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
     gen_op_mov_reg_v(s, ot, R_EAX, s->T0);
     gen_op_add_reg(s, s->aflag, R_ESI, dshift);
@@ -1509,7 +1542,7 @@ static void gen_lods(DisasContext *s, MemOp ot, TCGv dshift)
 static void gen_scas(DisasContext *s, MemOp ot, TCGv dshift)
 {
     s->cc_srcT = tcg_temp_new();
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_ld_v(s, ot, s->T1, s->A0);
     tcg_gen_mov_tl(cpu_cc_src, s->T1);
     tcg_gen_mov_tl(s->cc_srcT, s->T0);
@@ -1522,9 +1555,9 @@ static void gen_scas(DisasContext *s, MemOp ot, TCGv dshift)
 static void gen_cmps(DisasContext *s, MemOp ot, TCGv dshift)
 {
     s->cc_srcT = tcg_temp_new();
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_ld_v(s, ot, s->T1, s->A0);
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
     tcg_gen_mov_tl(cpu_cc_src, s->T1);
     tcg_gen_mov_tl(s->cc_srcT, s->T0);
@@ -1553,7 +1586,7 @@ static void gen_ins(DisasContext *s, MemOp ot, TCGv dshift)
 {
     TCGv_i32 port = tcg_temp_new_i32();
 
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     /* Note: we must do this dummy write first to be restartable in
        case of page fault. */
     tcg_gen_movi_tl(s->T0, 0);
@@ -1571,7 +1604,7 @@ static void gen_outs(DisasContext *s, MemOp ot, TCGv dshift)
     TCGv_i32 port = tcg_temp_new_i32();
     TCGv_i32 value = tcg_temp_new_i32();
 
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
 
     tcg_gen_trunc_tl_i32(port, cpu_regs[R_EDX]);
@@ -2110,6 +2143,8 @@ static void gen_far_call(DisasContext *s)
     TCGv_i32 new_cs = tcg_temp_new_i32();
     tcg_gen_trunc_tl_i32(new_cs, s->T1);
     if (PE(s) && !VM86(s)) {
+        /* A task switch saves and replaces the flags. */
+        gen_update_cc_op(s);
         gen_helper_lcall_protected(tcg_env, new_cs, s->T0,
                                    tcg_constant_i32(s->dflag - 1),
                                    eip_next_tl(s));
@@ -2129,6 +2164,8 @@ static void gen_far_jmp(DisasContext *s)
     if (PE(s) && !VM86(s)) {
         TCGv_i32 new_cs = tcg_temp_new_i32();
         tcg_gen_trunc_tl_i32(new_cs, s->T1);
+        /* A task switch saves and replaces the flags. */
+        gen_update_cc_op(s);
         gen_helper_ljmp_protected(tcg_env, new_cs, s->T0,
                                   eip_next_tl(s));
     } else {
@@ -4010,6 +4047,10 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
 #ifndef CONFIG_USER_ONLY
     dc->cpl = cpl;
     dc->iopl = iopl;
+    dc->sunos_idle = env->sunos_idle && cpl == 0 && CODE32(dc) &&
+                     !(cflags & CF_SINGLE_STEP);
+    dc->slow_code = tb_page_addr0(dc->base.tb) - env->slow_code_addr <
+                    env->slow_code_size;
 #endif
 
     /* We make some simplifying assumptions; validate they're correct. */
@@ -4070,6 +4111,28 @@ static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
     tcg_gen_insn_start(pc_arg, dc->cc_op, 0);
 }
 
+#if defined(CONFIG_SYSTEM_ONLY) && !defined(TARGET_IA64)
+/* A nop with a "movb $x, mem" behind it may be the end of SunOS's idle loop */
+static void gen_sunos_idle(DisasContext *s, CPUX86State *env)
+{
+    target_ulong nop = s->base.pc_next;
+
+    if (s->pc != nop + 1 || tb_page_addr0(s->base.tb) == -1 ||
+        !translator_is_same_page(&s->base, nop) ||
+        translator_ldub(env, &s->base, nop) != 0x90) {
+        return;
+    }
+    if (translator_is_same_page(&s->base, nop + 2) &&
+        translator_lduw(env, &s->base, nop + 1) != 0x05c6) {
+        return;
+    }
+    gen_update_cc_op(s);
+    gen_update_eip_next(s);
+    translator_io_start(&s->base);
+    gen_helper_sunos_idle(tcg_env);
+}
+#endif
+
 static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
@@ -4108,9 +4171,20 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
     }
 #endif
 
+#if defined(CONFIG_SYSTEM_ONLY) && !defined(TARGET_IA64)
+    if (dc->slow_code) {
+        gen_helper_slow_code(tcg_env);
+    }
+#endif
+
     switch (sigsetjmp(dc->jmpbuf, 0)) {
     case 0:
         disas_insn(dc, cpu);
+#if defined(CONFIG_SYSTEM_ONLY) && !defined(TARGET_IA64)
+        if (dc->sunos_idle && dc->base.is_jmp == DISAS_NEXT) {
+            gen_sunos_idle(dc, cpu_env(cpu));
+        }
+#endif
         break;
     case 1:
         gen_exception_gpf(dc);

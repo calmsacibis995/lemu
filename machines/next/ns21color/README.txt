@@ -3,14 +3,14 @@ NeXTSTEP 2.1 on a NeXTstation Color (68040 at 25 MHz, 32 MB, 1120x832 screen wit
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The machine starts from NeXT's ROM 2.5 v66 (Rev_2.5_v66.bin), which boots the disk; within two minutes the Workspace comes up, logged in as me.
 The disk is an installation made with the Previous emulator.
-Shells: Terminal in /NextApps, or telnet localhost 32213; root logins over telnet are refused.
+Shells: Terminal in /NextApps, or telnet localhost 32213; log in as me (no password): root logins over telnet are refused, use su.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go. The NeXT pointer speeds up a lot with fast moves.
 Keys: the Command keys are the host's Windows keys (Command on a Mac); Alt (Option) is NeXT's Alternate.
 Sound plays on the host's default sound output.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once: shut the guest down first, or its disk may need a check at the next boot.
-Network is QEMU user mode NAT: the guest gets 10.0.2.15 and the name next, and QEMU answers its bootparam, NetInfo and time requests. -M next-station-color,nfs-share=/some/folder shares a host folder, which the guest mounts on /Net/nfs.
-Shut down: Log Out in the main menu, then Power at the login window; or as root, halt. Then quit in the monitor if QEMU is still running.
+Network is QEMU user mode NAT: the guest gets 10.0.2.15 and the name next, and QEMU answers its bootparam, NetInfo and time requests. -M next-station-color,nfs-share=/some/folder shares a host folder, which the guest mounts on /Net/nfs. The disk is set up for the Internet: the router 10.0.2.2 in /etc/hostconfig, the name server 10.0.2.3 in /etc/resolv.conf.
+Shut down: press F10 (fn-F10 on most Mac keyboards), the NeXT's Power key, and click Power Off. The machine turns itself off and QEMU exits. Or as root, halt, then quit in the monitor.
 nvram.bin holds the NVRAM: the boot command, the Ethernet address, volume and brightness.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 

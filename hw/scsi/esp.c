@@ -61,8 +61,9 @@ static void esp_assert_irq(ESPState *s)
  * end of a command while the thread that started it still holds its locks.
  * The interrupt register and the bus phase are set at once, so a driver
  * that polls the interrupt register sees no change. Off (0) by default:
- * NeXTSTEP 3.3 and OPENSTEP 4.2 on sun4m need 500 us, and every interrupt
- * coming later slows the disk for everything else.
+ * only NeXTSTEP 3.3 and OPENSTEP 4.2 on sun4m need it, and it slows the disk.
+ * 250 us is a good value for them; with 125 us they can still hang when the
+ * host is busy.
  */
 static void esp_raise_irq(ESPState *s)
 {
@@ -228,6 +229,17 @@ static void esp_fifo_push_buf(ESPState *s, uint8_t *buf, int len)
     esp_update_drq(s);
 }
 
+/*
+ * The FAS366's FIFO holds 16-bit words. The CPU writes each byte with a pad
+ * byte after it, which does not go into s->fifo; what comes from the bus is
+ * packed, and a last odd byte waits in the "shuttle". A word that the CPU
+ * has read half of still counts.
+ */
+static uint32_t fas366_fifo_bytes(ESPState *s)
+{
+    return fifo8_num_used(&s->fifo) + s->fifo_rd_half;
+}
+
 static uint8_t esp_fifo_pop(ESPState *s)
 {
     uint8_t val;
@@ -306,7 +318,7 @@ static int esp_select(ESPState *s)
 {
     int target;
 
-    target = s->wregs[ESP_WBUSID] & BUSID_DID;
+    target = s->wregs[ESP_WBUSID] & (s->fas366 ? BUSID_DID_WIDE : BUSID_DID);
 
     s->ti_size = 0;
     s->rregs[ESP_RSEQ] = SEQ_0;
@@ -350,6 +362,18 @@ static void do_command_phase(ESPState *s)
         return;
     }
     fifo8_pop_buf(&s->cmdfifo, buf, cmdlen);
+
+    if (s->lun_from_cdb && cmdlen > 1) {
+        /*
+         * Selected without ATN, so without an IDENTIFY message: the
+         * target takes the LUN from bits 7-5 of the CDB's second byte, as
+         * SCSI-1 and CCS devices do. The LUN of the last IDENTIFY used to
+         * stay, so every LUN reached LUN 0.
+         */
+        s->lun = buf[1] >> 5;
+        trace_esp_cdb_lun(s->lun);
+    }
+    s->lun_from_cdb = false;
 
     current_lun = scsi_device_find(&s->bus, 0, s->current_dev->id, s->lun);
     if (!current_lun) {
@@ -441,6 +465,7 @@ static void handle_s_without_atn(ESPState *s)
 
     esp_set_phase(s, STAT_CD);
     s->cmdfifo_cdb_offset = 0;
+    s->lun_from_cdb = s->cdb_lun;
 
     if (s->dma) {
         esp_do_dma(s);
@@ -1175,6 +1200,8 @@ void esp_hard_reset(ESPState *s)
     s->ti_size = 0;
     s->async_len = 0;
     fifo8_reset(&s->fifo);
+    s->fifo_wr_half = false;
+    s->fifo_rd_half = false;
     fifo8_reset(&s->cmdfifo);
     s->dma = 0;
     s->dma_cb = NULL;
@@ -1234,6 +1261,53 @@ static bool esp_cmd_is_valid(ESPState *s, uint8_t cmd)
 
     trace_esp_invalid_cmd(cmd, s->asc_mode);
     return false;
+}
+
+/*
+ * Chip test mode (configuration register 1 bit 3) with target mode forced
+ * in the test register (bit 0), as the SS-600MP boot PROM uses it to test
+ * the ESP's DMA without a SCSI bus: the target command Send Data with DMA
+ * moves data from DMA into the FIFO, and no initiator answers. Nothing
+ * else of target mode is modelled.
+ */
+static bool esp_target_test(ESPState *s)
+{
+    return s->target_test && (s->rregs[ESP_CFG1] & CFG1_CHTEST) &&
+           (s->wregs[ESP_WTEST] & TEST_TARGET);
+}
+
+/*
+ * Send Data: DMA fills the FIFO. The first byte goes on to the SCSI data
+ * bus and waits there for an ACK that never comes, so the FIFO holds the
+ * bytes after it; the DMA stops when the FIFO is full.
+ */
+static void esp_target_send_data(ESPState *s)
+{
+    uint8_t buf[ESP_FIFO_SZ + 1];
+    uint32_t len;
+
+    if (!s->dma_enabled) {
+        s->dma_cb = esp_target_send_data;
+        return;
+    }
+    len = MIN(esp_get_tc(s), fifo8_num_free(&s->fifo) + 1);
+    trace_esp_target_test_send_data(esp_get_tc(s), len);
+    if (len) {
+        s->dma_memory_read(s->dma_opaque, buf, len);
+        esp_fifo_push_buf(s, buf + 1, len - 1);
+        esp_set_tc(s, esp_get_tc(s) - len);
+    }
+}
+
+static bool esp_run_target_test_cmd(ESPState *s, uint8_t cmd)
+{
+    if (cmd != (CMD_DMA | CMD_SNDDATA)) {
+        return false;
+    }
+    s->dma = 1;
+    esp_set_tc(s, esp_get_stc(s) ? esp_get_stc(s) : 0x10000);
+    esp_target_send_data(s);
+    return true;
 }
 
 static void esp_run_cmd(ESPState *s)
@@ -1331,6 +1405,8 @@ uint64_t esp_reg_read(ESPState *s, uint32_t saddr)
     switch (saddr) {
     case ESP_FIFO:
         s->rregs[ESP_FIFO] = esp_fifo_pop(s);
+        s->fifo_rd_half = s->fas366 && !s->fifo_rd_half &&
+                          !fifo8_is_empty(&s->fifo);
         val = s->rregs[ESP_FIFO];
         break;
     case ESP_RINTR:
@@ -1362,7 +1438,16 @@ uint64_t esp_reg_read(ESPState *s, uint32_t saddr)
         break;
      case ESP_RFLAGS:
         /* Bottom 5 bits indicate number of bytes in FIFO */
-        val = fifo8_num_used(&s->fifo);
+        val = s->fas366 ? fas366_fifo_bytes(s) / 2 : fifo8_num_used(&s->fifo);
+        break;
+    case ESP_RRES1:
+        val = s->rregs[saddr];
+        if (s->fas366) {
+            uint32_t used = fas366_fifo_bytes(s);
+
+            val = (used < 2 ? STAT2_EMPTY : 0) |
+                  (used & 1 ? STAT2_ISHUTTLE : 0);
+        }
         break;
     default:
         val = s->rregs[saddr];
@@ -1385,6 +1470,12 @@ void esp_reg_write(ESPState *s, uint32_t saddr, uint64_t val)
         s->rregs[ESP_RSTAT] &= ~STAT_TC;
         break;
     case ESP_FIFO:
+        if (s->fas366) {
+            s->fifo_wr_half = !s->fifo_wr_half;
+            if (!s->fifo_wr_half) {
+                break;
+            }
+        }
         if (!fifo8_is_full(&s->fifo)) {
             esp_fifo_push(s, val);
         }
@@ -1392,8 +1483,13 @@ void esp_reg_write(ESPState *s, uint32_t saddr, uint64_t val)
         break;
     case ESP_CMD:
         s->rregs[saddr] = val;
+        s->fifo_wr_half = false;
+        s->fifo_rd_half = false;
+        if (esp_target_test(s) && esp_run_target_test_cmd(s, val)) {
+            break;
+        }
         if (!esp_cmd_is_valid(s, s->rregs[saddr])) {
-            s->rregs[ESP_RSTAT] |= INTR_IL;
+            s->rregs[ESP_RINTR] |= INTR_IL;
             esp_raise_irq(s);
             break;
         }
@@ -1401,8 +1497,11 @@ void esp_reg_write(ESPState *s, uint32_t saddr, uint64_t val)
         break;
     case ESP_WBUSID ... ESP_WSYNO:
         break;
+    case ESP_CFG2:
+        s->rregs[saddr] = val & s->cfg2_mask;
+        break;
     case ESP_CFG1:
-    case ESP_CFG2: case ESP_CFG3:
+    case ESP_CFG3:
     case ESP_RES3: case ESP_RES4:
         s->rregs[saddr] = val;
         break;
@@ -1706,6 +1805,9 @@ static void sysbus_esp_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(sbd, &s->drq_irq);
     assert(sysbus->it_shift != -1);
     s->irq_latency_ns = (int64_t)sysbus->irq_latency_us * SCALE_US;
+    s->cfg2_mask = sysbus->cfg2_mask;
+    s->target_test = sysbus->target_test;
+    s->cdb_lun = sysbus->cdb_lun;
 
     s->chip_id = TCHI_FAS100A;
     memory_region_init_io(&sysbus->iomem, OBJECT(sysbus), &sysbus_esp_mem_ops,
@@ -1738,6 +1840,23 @@ static void sysbus_esp_init(Object *obj)
 static const Property sysbus_esp_properties[] = {
     /* How long after an event its interrupt comes, 0 = at once */
     DEFINE_PROP_UINT32("irq-latency-us", SysBusESPState, irq_latency_us, 0),
+    /*
+     * The bits configuration register 2 keeps. The SS-600MP's ESP doesn't
+     * keep bit 5 (0xdf), which its boot PROM checks; the others keep all.
+     */
+    DEFINE_PROP_UINT8("cfg2-mask", SysBusESPState, cfg2_mask, 0xff),
+    /*
+     * Send Data and Receive Data with DMA in chip test mode with target
+     * mode forced, as the SS-600MP's boot PROM tests its ESP DMA; off,
+     * those commands are illegal as before.
+     */
+    DEFINE_PROP_BOOL("target-test", SysBusESPState, target_test, false),
+    /*
+     * Select without ATN sends no IDENTIFY message, and the target takes
+     * the LUN from the CDB, as the SS-600MP's boot PROM expects when it
+     * probes each LUN; off, the LUN of the last IDENTIFY stays.
+     */
+    DEFINE_PROP_BOOL("cdb-lun", SysBusESPState, cdb_lun, false),
 };
 
 static const VMStateDescription vmstate_sysbus_esp_scsi = {
@@ -1778,6 +1897,7 @@ static void esp_init(Object *obj)
 
     fifo8_create(&s->fifo, ESP_FIFO_SZ);
     fifo8_create(&s->cmdfifo, ESP_CMDFIFO_SZ);
+    s->cfg2_mask = 0xff;
     s->irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, esp_irq_timer_cb, s);
 }
 

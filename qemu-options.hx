@@ -2294,7 +2294,7 @@ DEF("display", HAS_ARG, QEMU_OPTION_display,
 #endif
 #if defined(CONFIG_SDL)
     "-display sdl[,gl=on|core|es|off][,grab-mod=<mod>][,show-cursor=on|off]\n"
-    "            [,window-close=on|off]\n"
+    "            [,window-close=on|off][,zoom-to-fit=on|off]\n"
 #endif
 #if defined(CONFIG_GTK)
     "-display gtk[,clipboard=on|off][,full-screen=on|off][,gl=on|off]\n"
@@ -2377,6 +2377,11 @@ SRST
         ``show-cursor=on|off`` :  Force showing the mouse cursor
 
         ``window-close=on|off`` : Allow to quit qemu with window close button
+
+        ``zoom-to-fit=on|off`` : Let the user resize the window and scale
+        the video output to it. Off: the window keeps the guest's size
+        and follows the guest's mode changes. Defaults to "on" when the
+        display device can follow the window size (virtio-gpu), else "off"
 
     ``gtk``
         Display video output in a GTK window. This interface provides
@@ -2601,7 +2606,7 @@ SRST
 ERST
 
 DEF("vga", HAS_ARG, QEMU_OPTION_vga,
-    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|none]\n"
+    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|s3|s3vision|none]\n"
     "                select video card type\n", QEMU_ARCH_ALL)
 SRST
 ``-vga type``
@@ -2630,6 +2635,17 @@ SRST
 
     ``quadro2``
         NVIDIA Quadro2 Pro compatible adapter.
+
+    ``s3``
+        S3 Vision864 PCI card, as in the IBM 40p. On a PC it needs the
+        video BIOS of a real card.
+
+    ``s3vision``
+        S3 Vision964 PCI card with a Bt485 colour chip and 4 MB, like the
+        Diamond Stealth 64 VRAM. NeXTSTEP 3.3 shows 24-bit colour on it with
+        the Stealth 64 driver from its own CD. It works without the video
+        BIOS of a real card, which adds the VESA modes:
+        ``-device s3-v964,romfile=file``.
 
     ``qxl``
         QXL paravirtual graphic card. It is VGA compatible (including
@@ -3110,7 +3126,8 @@ DEF("netdev", HAS_ARG, QEMU_OPTION_netdev,
     "         [,ipv6=on|off][,ipv6-net=addr[/int]][,ipv6-host=addr]\n"
     "         [,restrict=on|off][,hostname=host][,dhcpstart=addr]\n"
     "         [,dns=addr][,ipv6-dns=addr][,dnssearch=domain][,domainname=domain]\n"
-    "         [,tftp=dir][,tftp-server-name=name][,bootfile=f][,hostfwd=rule][,guestfwd=rule]"
+    "         [,tftp=dir][,tftp-server-name=name][,bootfile=f][,mtu=n]\n"
+    "         [,hostfwd=rule][,guestfwd=rule]"
 #ifndef _WIN32
                                              "[,smb=dir[,smbserver=addr]]\n"
 #endif
@@ -3555,6 +3572,12 @@ SRST
         (RFC2132 option 66). This can be used to advise the guest to
         load boot files or configurations from a different server than
         the host address.
+
+    ``mtu=n``
+        Send packets of at most n bytes to the guest (default is 1500).
+        TCP data comes in pieces that fit. For old guests with a TCP
+        window of 4096 bytes, 572 (512 bytes of data) or 1084 (1024
+        bytes) can make downloads faster.
 
     ``bootfile=file``
         When using the user mode network stack, broadcast file as the
@@ -4204,16 +4227,20 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "-chardev null,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev socket,id=id[,host=host],port=port[,to=to][,ipv4=on|off][,ipv6=on|off][,nodelay=on|off]\n"
     "         [,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds][,mux=on|off]\n"
-    "         [,logfile=PATH][,logappend=on|off][,tls-creds=ID][,tls-authz=ID] (tcp)\n"
+    "         [,modemctl=on|off][,logfile=PATH][,logappend=on|off][,tls-creds=ID][,tls-authz=ID] (tcp)\n"
     "-chardev socket,id=id,path=path[,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds]\n"
-    "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,abstract=on|off][,tight=on|off] (unix)\n"
+    "         [,modemctl=on|off][,mux=on|off][,logfile=PATH][,logappend=on|off][,abstract=on|off][,tight=on|off] (unix)\n"
     "-chardev udp,id=id[,host=host],port=port[,localaddr=localaddr]\n"
     "         [,localport=localport][,ipv4=on|off][,ipv6=on|off][,mux=on|off]\n"
     "         [,logfile=PATH][,logappend=on|off]\n"
     "-chardev msmouse,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
+    "-chardev luna-kbd,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]]\n"
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
+    "         [,ctrl-h=on|off]\n"
     "-chardev ringbuf,id=id[,size=size][,logfile=PATH][,logappend=on|off]\n"
+    "-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]\n"
+    "         [,rtscts=on|off][,xonxoff=on|off][,baud=on|off][,hostfwd=rule]\n"
     "-chardev file,id=id,path=path[,input-path=input-file][,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev pipe,id=id,path=path[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
 #ifdef _WIN32
@@ -4250,7 +4277,7 @@ The general form of a character device option is:
     Backend is one of: ``null``, ``socket``, ``udp``, ``msmouse``, ``hub``,
     ``vc``, ``ringbuf``, ``file``, ``pipe``, ``console``, ``serial``,
     ``pty``, ``stdio``, ``braille``, ``parallel``,
-    ``spicevmc``, ``spiceport``, ``dbus``. The specific backend will
+    ``spicevmc``, ``spiceport``, ``dbus``, ``bbs``. The specific backend will
     determine the applicable options.
 
     Use ``-chardev help`` to print all available chardev backend types.
@@ -4320,7 +4347,7 @@ The available backends are:
     A void device. This device will not emit any data, and will drop any
     data it receives. The null backend does not take any options.
 
-``-chardev socket,id=id[,TCP options or unix options][,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds][,tls-creds=id][,tls-authz=id]``
+``-chardev socket,id=id[,TCP options or unix options][,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds][,modemctl=on|off][,tls-creds=id][,tls-authz=id]``
     Create a two-way stream socket, which can be either a TCP or a unix
     socket. A unix socket will be created if ``path`` is specified.
     Behaviour is undefined if TCP options are specified for a unix
@@ -4336,6 +4363,11 @@ The available backends are:
 
     ``websocket=on|off`` specifies that the socket uses WebSocket protocol for
     communication.
+
+    ``modemctl=on|off`` lets the guest's serial port control the socket
+    like a modem line. When the guest lowers DTR, QEMU hangs up, and it
+    refuses new connections while DTR stays low. DCD (carrier detect)
+    is on while a peer is connected.
 
     ``reconnect-ms`` sets the timeout for reconnecting on non-server
     sockets when the remote end goes away. qemu will delay this many
@@ -4407,6 +4439,10 @@ The available backends are:
     Forward QEMU's emulated msmouse events to the guest. ``msmouse``
     does not take any options.
 
+``-chardev luna-kbd,id=id``
+    The keyboard and mouse of an OMRON LUNA workstation, for the serial
+    port that the machine has for it. It does not take any options.
+
 ``-chardev hub,id=id,chardevs.0=id[,chardevs.N=id]``
     Explicitly create chardev backend hub device with the possibility
     to aggregate input from multiple backend devices and forward it to
@@ -4447,7 +4483,7 @@ The available backends are:
     Several frontend devices is not supported. Stacking of multiplexers
     and hub devices is not supported as well.
 
-``-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]][,encoding=ENCODING]``
+``-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]][,encoding=ENCODING][,ctrl-h=on|off]``
     Connect to a QEMU text console. The implementation and supported feature
     set depend on the selected display backend.
 
@@ -4469,9 +4505,67 @@ The available backends are:
     ``encoding`` specifies the character set expected from the guest:
     ``utf8`` or ``cp437`` (8-bit Extended ASCII / VGA).
 
+    ``ctrl-h=on`` makes the Backspace key send Ctrl-H and the Delete key
+    DEL (0x7f), as many old Unix systems want. By default Backspace sends
+    DEL and Delete an escape sequence.
+
 ``-chardev ringbuf,id=id[,size=size]``
     Create a ring buffer with fixed size ``size``. size must be a power
     of two and defaults to ``64K``.
+
+``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off][,rtscts=on|off][,xonxoff=on|off][,baud=on|off][,hostfwd=rule]``
+    The LEMU BBS: a command line for the guest's terminal program, with
+    a ``lemu>`` prompt. From there the guest moves files to and from the
+    host folder ``dir`` with ZMODEM (``sz``, ``rz``), YMODEM (``sb``,
+    ``rb``), XMODEM (``sx``, ``rx``) and Kermit (``kermit``), and logs
+    in to other computers with ``telnet`` and ``ssh``. ``help`` lists
+    the commands. A terminal program can also dial a telnet host with
+    ``ATDT host:port``, like with a modem. Lowering DTR hangs up.
+
+    Like a Hayes modem, ``+++`` with a second of quiet before and after
+    stops the command that runs (a transfer is cancelled) and answers
+    ``OK``. After telnet or ssh the connection stays: ``ATO`` goes back
+    to it, ``ATH`` hangs up. ``ATS2`` and ``ATS12`` set the character
+    and the quiet time. The prompt also takes ``ATE``, ``ATV``, ``ATQ``,
+    ``ATZ`` and the other commands of init strings.
+
+    SLIP and PPP give the guest's own TCP/IP a network, with the same
+    NAT as ``-netdev user``: the gateway is 10.0.2.2, the DNS server
+    10.0.2.3. They start by themselves when the guest's first SLIP
+    packet or PPP frame comes, so a direct (null modem) connection needs
+    no login script. The commands ``slip`` and ``ppp`` start them too,
+    and for dialers ``ATDT SLIP``, ``ATDT PPP`` or any phone number. With
+    PPP the guest gets the address 10.0.2.15 and the DNS server, with no
+    password. With SLIP it sets its address itself, and any address
+    works; header compression (CSLIP) from the guest is understood. They
+    end when the guest ends PPP or lowers DTR, or with ``+++``.
+
+    ``hostfwd=[tcp|udp]:[hostaddr]:hostport-[guestaddr]:guestport`` leads
+    a host port to the guest over SLIP or PPP, as with ``-netdev user``,
+    for example ``hostfwd=tcp:127.0.0.1:2323-:23``. It can be given more
+    than once. A guest that uses another address than 10.0.2.15 needs
+    ``guestaddr``.
+
+    Without ``dir`` there are no file transfers. ``net=off`` turns off
+    telnet, ssh, SLIP and PPP. ``ssh-keys=on`` lets ssh log in with the host
+    user's keys and ssh agent, and use their ssh configuration and
+    ``known_hosts``; by default ssh asks for a password.
+
+    Flow control: with ``rtscts=on`` (the default) the BBS sends nothing
+    while the guest holds RTS low, and it lowers CTS while its input is
+    almost full. A guest that never raises RTS is not held.
+    ``xonxoff=on`` does the same with XOFF and XON in the data, but not
+    during XMODEM and YMODEM; telnet and ssh then do not get Ctrl-S and
+    Ctrl-Q. The ``flow`` command and ``AT&K`` change it for the session.
+
+    ``baud=on`` makes the BBS send no faster than the speed the guest
+    set on its serial port, like a real line: at 2400 baud, text comes
+    at 240 characters a second. Before the guest sets a speed, the BBS
+    uses 9600. What the guest sends is not slowed. By default the speed
+    does not matter: any speed works, and the BBS sends as fast as the
+    guest takes the bytes. If a fast download stops in the middle,
+    try ``baud=on``: some serial drivers can't stop a sender that is
+    faster than their line.
 
 ``-chardev file,id=id,path=path[,input-path=input-path]``
     Log all traffic received from the guest to a file.
@@ -5076,6 +5170,15 @@ SRST
     ``msmouse``
         Three button serial mouse. Configure the guest to use Microsoft
         protocol.
+
+    ``luna-kbd``
+        The keyboard and mouse of an OMRON LUNA workstation.
+
+    ``bbs[:dir]``
+        The LEMU BBS: a ``lemu>`` command line for the guest's terminal
+        program, with file transfers to and from the host folder
+        ``dir``, telnet and ssh, and SLIP and PPP for its TCP/IP. See
+        ``-chardev bbs``.
 ERST
 
 DEF("parallel", HAS_ARG, QEMU_OPTION_parallel, \
@@ -5510,7 +5613,7 @@ DEF("icount", HAS_ARG, QEMU_OPTION_icount, \
 SRST
 ``-icount [shift=N|auto][,align=on|off][,sleep=on|off][,rr=record|replay,rrfile=filename[,rrsnapshot=snapshot]]``
     Enable virtual instruction counter. The virtual cpu will execute one
-    instruction every 2^N ns of virtual time. If ``auto`` is specified
+    instruction every 2^N ns of virtual time, N from 0 to 11. If ``auto`` is specified
     then the virtual cpu speed will be automatically adjusted to keep
     virtual time within a few seconds of real time.
 

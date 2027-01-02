@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/core/cpu.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/sparc/sun4m_iommu.h"
@@ -63,6 +64,16 @@
 
 #define IOMMU_PGFLUSH       (0x0018 >> 2)
 #define IOMMU_PGFLUSH_MASK  0xffffffff
+
+/*
+ * The TLB's 16 tags and data entries, which the boot PROMs reach with the
+ * diagnostic access bit (bit 1, NetBSD's IOMMU_CTL_DE) of the control
+ * register set. QEMU has no TLB:
+ * they are storage, and nothing reads them but the PROM's tests.
+ */
+#define IOMMU_TLB_TAG       (0x0100 >> 2)
+#define IOMMU_TLB_DATA      (0x0200 >> 2)
+#define IOMMU_TLB_ENTRIES   16
 
 #define IOMMU_AFSR          (0x1000 >> 2)
 #define IOMMU_AFSR_ERR      0x80000000 /* LE, TO, or BE asserted */
@@ -148,9 +159,26 @@ static uint64_t iommu_mem_read(void *opaque, hwaddr addr,
         ret = s->regs[saddr];
         qemu_irq_lower(s->irq);
         break;
+    case IOMMU_ARBEN:
+        /*
+         * The low bits are the MBus module ID of the CPU that reads. The
+         * boot PROM of the SS-20 tells its CPUs apart by them.
+         */
+        ret = s->regs[saddr] + (current_cpu ? current_cpu->cpu_index : 0);
+        break;
     }
     trace_sun4m_iommu_mem_readl(saddr, ret);
     return ret;
+}
+
+static void iommu_update_mbus_grant(IOMMUState *s)
+{
+    int i;
+
+    for (i = 0; i < IOMMU_MBUS_MASTERS; i++) {
+        qemu_set_irq(s->mbus_grant[i],
+                     !!(s->regs[IOMMU_AER] & (IOMMU_AER_EN_P0_ARB << i)));
+    }
 }
 
 static void iommu_mem_write(void *opaque, hwaddr addr,
@@ -194,7 +222,7 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
         s->regs[saddr] = ((val & IOMMU_CTRL_MASK) | s->version);
         break;
     case IOMMU_BASE:
-        s->regs[saddr] = val & IOMMU_BASE_MASK;
+        s->regs[saddr] = val & s->base_mask;
         break;
     case IOMMU_TLBFLUSH:
         trace_sun4m_iommu_mem_writel_tlbflush(val);
@@ -210,6 +238,7 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
         break;
     case IOMMU_AER:
         s->regs[saddr] = (val & IOMMU_AER_MASK) | IOMMU_AER_EN_P0_ARB;
+        iommu_update_mbus_grant(s);
         break;
     case IOMMU_AFSR:
         s->regs[saddr] = (val & IOMMU_AFSR_MASK) | IOMMU_AFSR_RESV;
@@ -219,7 +248,7 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
     case IOMMU_SBCFG1:
     case IOMMU_SBCFG2:
     case IOMMU_SBCFG3:
-        s->regs[saddr] = val & IOMMU_SBCFG_MASK;
+        s->regs[saddr] = val & s->sbcfg_mask;
         break;
     case IOMMU_ARBEN:
         /* XXX implement SBus probing: fault when reading unmapped
@@ -228,6 +257,9 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
         break;
     case IOMMU_MASK_ID:
         s->regs[saddr] |= val & IOMMU_MASK_ID_MASK;
+        break;
+    case IOMMU_TLB_DATA ... IOMMU_TLB_DATA + IOMMU_TLB_ENTRIES - 1:
+        s->regs[saddr] = val & s->tlb_data_mask;
         break;
     default:
         s->regs[saddr] = val;
@@ -251,7 +283,7 @@ static uint32_t iommu_page_get_flags(IOMMUState *s, hwaddr addr)
     hwaddr iopte;
     hwaddr pa = addr;
 
-    iopte = s->regs[IOMMU_BASE] << 4;
+    iopte = (hwaddr)s->regs[IOMMU_BASE] << 4;
     addr &= ~s->iostart;
     iopte += (addr >> (IOMMU_PAGE_SHIFT - 2)) & ~3;
     ret = address_space_ldl_be(&address_space_memory, iopte,
@@ -268,6 +300,49 @@ static hwaddr iommu_translate_pa(hwaddr addr,
     pa = ((pte & IOPTE_PAGE) << 4) + (addr & ~IOMMU_PAGE_MASK);
     trace_sun4m_iommu_translate_pa(addr, pa, pte);
     return pa;
+}
+
+/*
+ * A CPU store to the SBus that the SBus answered with an error acknowledge
+ * (nothing at the address, or a size the device doesn't take), as the M-to-S
+ * interface reports it: an asynchronous write error in the AFSR and AFAR and
+ * the interrupt. The AFSR takes the error and bus error bits, the size of
+ * the MBus transaction, supervisor mode, the CPU's module ID, the address
+ * bits 4-0, the SBus size of the transfer (SunOS's async.h, MTSAFSR_*) and
+ * the physical address bits 35-32; the AFAR the address bits 31-0. A second
+ * error before the AFSR is cleared only sets the multiple error bit.
+ */
+void sun4m_iommu_cpu_write_error(IOMMUState *s, hwaddr addr, unsigned size,
+                                 unsigned mid, bool supervisor)
+{
+    uint32_t sbus_size;
+
+    if (s->regs[IOMMU_AFSR] & IOMMU_AFSR_ERR) {
+        s->regs[IOMMU_AFSR] |= IOMMU_AFSR_ME;
+        trace_sun4m_iommu_cpu_write_error(addr, size, s->regs[IOMMU_AFSR]);
+        return;
+    }
+    switch (size) {
+    case 1:
+        sbus_size = 1;          /* byte */
+        break;
+    case 2:
+        sbus_size = 2;          /* halfword */
+        break;
+    case 8:
+        sbus_size = 7;          /* two-word burst */
+        break;
+    default:
+        sbus_size = 0;          /* word */
+        break;
+    }
+    s->regs[IOMMU_AFSR] = IOMMU_AFSR_ERR | IOMMU_AFSR_BE |
+        (ctz32(size) << 25) | (supervisor ? IOMMU_AFSR_S : 0) |
+        ((mid & 0xf) << 20) | ((addr & 0x1f) << 12) | (sbus_size << 9) |
+        ((addr >> 32) & 0xf);
+    s->regs[IOMMU_AFAR] = addr;
+    trace_sun4m_iommu_cpu_write_error(addr, size, s->regs[IOMMU_AFSR]);
+    qemu_irq_raise(s->irq);
 }
 
 static void iommu_bad_addr(IOMMUState *s, hwaddr addr,
@@ -310,6 +385,15 @@ static IOMMUTLBEntry sun4m_translate_iommu(IOMMUMemoryRegion *iommu,
     };
 
     page = addr & IOMMU_PAGE_MASK;
+    if (is->enable_bit && !(is->regs[IOMMU_CTRL] & IOMMU_CTRL_ENAB)) {
+        /* Turned off: DVMA addresses are physical addresses */
+        trace_sun4m_iommu_bypass(addr);
+        ret.iova = page;
+        ret.translated_addr = page;
+        ret.addr_mask = ~IOMMU_PAGE_MASK;
+        ret.perm = IOMMU_RW;
+        return ret;
+    }
     pte = iommu_page_get_flags(is, page);
     if (!(pte & IOPTE_VALID)) {
         iommu_bad_addr(is, page, is_write);
@@ -335,10 +419,17 @@ static IOMMUTLBEntry sun4m_translate_iommu(IOMMUMemoryRegion *iommu,
     return ret;
 }
 
+static int iommu_post_load(void *opaque, int version_id)
+{
+    iommu_update_mbus_grant(opaque);
+    return 0;
+}
+
 static const VMStateDescription vmstate_iommu = {
     .name = "iommu",
     .version_id = 2,
     .minimum_version_id = 2,
+    .post_load = iommu_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, IOMMUState, IOMMU_NREGS),
         VMSTATE_UINT64(iostart, IOMMUState),
@@ -357,6 +448,7 @@ static void iommu_reset(DeviceState *d)
     s->regs[IOMMU_AFSR] = IOMMU_AFSR_RESV;
     s->regs[IOMMU_AER] = IOMMU_AER_EN_P0_ARB | IOMMU_AER_EN_P1_ARB;
     s->regs[IOMMU_MASK_ID] = IOMMU_TS_MASK;
+    iommu_update_mbus_grant(s);
 }
 
 static void iommu_realize(DeviceState *ds, Error **errp)
@@ -371,6 +463,8 @@ static void iommu_realize(DeviceState *ds, Error **errp)
     address_space_init(&s->iommu_as, MEMORY_REGION(&s->iommu), "iommu-as");
 
     sysbus_init_irq(dev, &s->irq);
+    qdev_init_gpio_out_named(ds, s->mbus_grant, "mbus-grant",
+                             IOMMU_MBUS_MASTERS);
 
     memory_region_init_io(&s->iomem, obj, &iommu_mem_ops, s, "iommu",
                           IOMMU_NREGS * sizeof(uint32_t));
@@ -380,6 +474,12 @@ static void iommu_realize(DeviceState *ds, Error **errp)
 static const Property iommu_properties[] = {
     DEFINE_PROP_UINT32("version", IOMMUState, version, 0),
     DEFINE_PROP_BOOL("read-fault-irq", IOMMUState, read_fault_irq, true),
+    DEFINE_PROP_UINT32("base-mask", IOMMUState, base_mask, IOMMU_BASE_MASK),
+    DEFINE_PROP_UINT32("sbcfg-mask", IOMMUState, sbcfg_mask,
+                       IOMMU_SBCFG_MASK),
+    DEFINE_PROP_UINT32("tlb-data-mask", IOMMUState, tlb_data_mask, 0xffffffff),
+    /* the control register's enable bit turns translation on and off */
+    DEFINE_PROP_BOOL("enable-bit", IOMMUState, enable_bit, false),
 };
 
 static void iommu_class_init(ObjectClass *klass, const void *data)

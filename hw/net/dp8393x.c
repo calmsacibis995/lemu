@@ -390,6 +390,30 @@ static void dp8393x_do_receiver_disable(dp8393xState *s)
     s->regs[SONIC_CR] &= ~SONIC_CR_RXEN;
 }
 
+/*
+ * A packet needs some time on the cable, and some drivers count on it.
+ * NEWS-OS links a packet to the last one just before it clears its status.
+ * And it answers an ARP request before it looks for the packets that are done:
+ * if the answer is one of them, it looks for one more after the next
+ * interrupt. That does harm in the first round through its six descriptors,
+ * which begin as done. Then it never sends again. The first packets are also
+ * when the driver is slow, as TCG has not seen its code before: they get more
+ * time.
+ */
+#define TX_FIRST_PACKETS    8
+#define TX_FIRST_FACTOR     100
+
+static void dp8393x_start_tx_timer(dp8393xState *s)
+{
+    int64_t delay = s->tx_delay;
+
+    if (s->tx_first) {
+        s->tx_first--;
+        delay *= TX_FIRST_FACTOR;
+    }
+    timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay);
+}
+
 static void dp8393x_do_transmit_packets(dp8393xState *s)
 {
     NetClientState *nc = qemu_get_queue(s->nic);
@@ -481,12 +505,60 @@ static void dp8393x_do_transmit_packets(dp8393xState *s)
                 break;
             }
         }
+        if (s->tx_delay) {
+            /* the next packet takes its own time */
+            dp8393x_start_tx_timer(s);
+            return;
+        }
     }
 
     /* Done */
     s->regs[SONIC_CR] &= ~SONIC_CR_TXP;
     s->regs[SONIC_ISR] |= SONIC_ISR_TXDN;
     dp8393x_update_irq(s);
+}
+
+static void dp8393x_tx_timer(void *opaque)
+{
+    dp8393xState *s = opaque;
+
+    if (s->regs[SONIC_CR] & SONIC_CR_TXP) {
+        dp8393x_do_transmit_packets(s);
+    }
+}
+
+static void dp8393x_start_transmission(dp8393xState *s)
+{
+    if (!s->tx_delay) {
+        dp8393x_do_transmit_packets(s);
+        return;
+    }
+    if (timer_pending(s->tx_timer)) {
+        return;
+    }
+    if (s->regs[SONIC_CTDA] & SONIC_DESC_EOL) {
+        /* It had stopped at the end of the list: has the list grown? */
+        uint16_t link = dp8393x_get(s, dp8393x_ttda(s),
+                                    4 + 3 * s->regs[SONIC_TFC]);
+
+        if (link & SONIC_DESC_EOL) {
+            /*
+             * No: the packet that this command is for has gone already, right
+             * after the one before it. NEWS-OS links a packet, clears its
+             * status and then gives the command. If the host was busy, the
+             * packet went between the first two, and its status is lost. The
+             * driver would wait for it for ever: write the status again.
+             */
+            dp8393x_put(s, dp8393x_ttda(s), 0,
+                        (s->regs[SONIC_TCR] & 0x0fff) | SONIC_TCR_PTX);
+            s->regs[SONIC_CR] &= ~SONIC_CR_TXP;
+            s->regs[SONIC_ISR] |= SONIC_ISR_TXDN;
+            dp8393x_update_irq(s);
+            return;
+        }
+        s->regs[SONIC_CTDA] = link;
+    }
+    dp8393x_start_tx_timer(s);
 }
 
 static void dp8393x_do_halt_transmission(dp8393xState *s)
@@ -507,7 +579,7 @@ static void dp8393x_do_command(dp8393xState *s, uint16_t command)
         dp8393x_do_halt_transmission(s);
     }
     if (command & SONIC_CR_TXP) {
-        dp8393x_do_transmit_packets(s);
+        dp8393x_start_transmission(s);
     }
     if (command & SONIC_CR_RXDIS) {
         dp8393x_do_receiver_disable(s);
@@ -638,6 +710,11 @@ static void dp8393x_write(void *opaque, hwaddr addr, uint64_t val,
     case SONIC_FAET:
     case SONIC_MPT:
         s->regs[reg] = val ^ 0xffff;
+        break;
+    /* The driver starts with a new list of packets */
+    case SONIC_CTDA:
+        s->regs[reg] = val;
+        s->tx_first = TX_FIRST_PACKETS;
         break;
     /* All other registers have no special contrainst */
     default:
@@ -868,6 +945,7 @@ static void dp8393x_reset(DeviceState *dev)
 {
     dp8393xState *s = DP8393X(dev);
     timer_del(s->watchdog);
+    timer_del(s->tx_timer);
 
     memset(s->regs, 0, sizeof(s->regs));
     s->regs[SONIC_SR] = 0x0004; /* only revision recognized by Linux/mips */
@@ -921,12 +999,24 @@ static void dp8393x_realize(DeviceState *dev, Error **errp)
     qemu_format_nic_info_str(qemu_get_queue(s->nic), s->conf.macaddr.a);
 
     s->watchdog = timer_new_ns(QEMU_CLOCK_VIRTUAL, dp8393x_watchdog, s);
+    s->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dp8393x_tx_timer, s);
+}
+
+static int dp8393x_post_load(void *opaque, int version_id)
+{
+    dp8393xState *s = opaque;
+
+    if (s->tx_delay && (s->regs[SONIC_CR] & SONIC_CR_TXP)) {
+        dp8393x_start_transmission(s);
+    }
+    return 0;
 }
 
 static const VMStateDescription vmstate_dp8393x = {
     .name = "dp8393x",
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = dp8393x_post_load,
     .fields = (const VMStateField []) {
         VMSTATE_UINT16_2DARRAY(cam, dp8393xState, 16, 3),
         VMSTATE_UINT16_ARRAY(regs, dp8393xState, SONIC_REG_COUNT),
@@ -940,6 +1030,8 @@ static const Property dp8393x_properties[] = {
                      TYPE_MEMORY_REGION, MemoryRegion *),
     DEFINE_PROP_UINT8("it_shift", dp8393xState, it_shift, 0),
     DEFINE_PROP_BOOL("big_endian", dp8393xState, big_endian, false),
+    /* how long it takes to send a packet, in ns */
+    DEFINE_PROP_UINT32("tx-delay", dp8393xState, tx_delay, 0),
 };
 
 static void dp8393x_class_init(ObjectClass *klass, const void *data)

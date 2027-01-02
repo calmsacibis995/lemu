@@ -149,12 +149,12 @@ void cpu_check_irqs(CPUSPARCState *env)
                 int old_interrupt = env->interrupt_index;
                 int new_interrupt = TT_EXTINT | i;
 
-                if (unlikely(env->tl > 0 && cpu_tsptr(env)->tt > new_interrupt
-                  && ((cpu_tsptr(env)->tt & 0x1f0) == TT_EXTINT))) {
-                    trace_sparc64_cpu_check_irqs_noset_irq(env->tl,
-                                                      cpu_tsptr(env)->tt,
-                                                      new_interrupt);
-                } else if (old_interrupt != new_interrupt) {
+                /*
+                 * Only PSTATE.IE and PIL hold an interrupt back. The trap
+                 * type at this trap level does not: FreeBSD runs its kernel
+                 * at TL 1, where TT may be of a tick interrupt long done.
+                 */
+                if (old_interrupt != new_interrupt) {
                     env->interrupt_index = new_interrupt;
                     trace_sparc64_cpu_check_irqs_set_irq(i, old_interrupt,
                                                          new_interrupt);
@@ -306,6 +306,15 @@ trap_state *cpu_tsptr(CPUSPARCState* env)
  */
 static bool do_modify_softint(CPUSPARCState *env, uint32_t value)
 {
+#if !defined(CONFIG_USER_ONLY)
+    /* Once the guest clears a timer's bit, it is no longer latched. */
+    if (!(value & SOFTINT_TIMER)) {
+        env->tick->latched = false;
+    }
+    if (!(value & SOFTINT_STIMER)) {
+        env->stick->latched = false;
+    }
+#endif
     if (env->softint != value) {
         env->softint = value;
 #if !defined(CONFIG_USER_ONLY)

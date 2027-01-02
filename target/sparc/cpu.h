@@ -69,6 +69,8 @@ enum {
 #define TT_DIV_ZERO 0x2a
 #define TT_NCP_INSN 0x24
 #define TT_TRAP     0x80
+/* the software trap of ArchCPU.hostcall */
+#define TT_HOSTCALL 0x4c
 #else
 #define TT_POWER_ON_RESET 0x01
 #define TT_TFAULT   0x08
@@ -381,6 +383,9 @@ struct CPUTimer
     uint64_t    limit;          /* as last written; not migrated */
     int64_t     expires;        /* when qtimer was last set to fire */
     int64_t     last_due;       /* when the last interrupt was due */
+    ArchCPU    *cpu;            /* the CPU whose softint the timer sets */
+    uint32_t    softint_bit;    /* that bit, if turning off drops it */
+    bool        latched;        /* set it, not yet cleared; not migrated */
 };
 
 typedef struct CPUTimer CPUTimer;
@@ -496,6 +501,13 @@ typedef union {
    };
 } SparcV9MMU;
 #endif
+
+/* Why a CPU is kept off the MBus, see hw/sparc/sun4m.c */
+#define MBUS_STALL_ARBITER  1   /* its bit in the arbiter is clear */
+#define MBUS_STALL_HANDOVER 2   /* it has let another CPU go */
+#define MBUS_STALL_RESET    4   /* the PROM hasn't stopped it since a reset */
+#define MBUS_STALL_TIMER    8   /* another CPU measures its delay loop */
+
 struct CPUArchState {
     target_ulong gregs[8]; /* general registers */
     target_ulong *regwptr; /* pointer to current register window */
@@ -660,15 +672,28 @@ struct CPUArchState {
     uint64_t ifetch_hold_paddr;
     int ifetch_hold_prot;
     uint8_t ifetch_hold_lg_page_size;
+    /* Kept off the MBus by its arbiter: doesn't run (hw/sparc/sun4m.c) */
+    bool prom_smp;              /* Sun's PROM starts all the CPUs */
+    uint8_t mbus_stalled;
+    bool mbus_no_irq;           /* its interrupts stay pending for now */
     /* Halt in the idle loop of SunOS 4.1.4, see sunos_idle.c */
     bool sunos_idle;
     int64_t sunos_idle_since;   /* when the loop first found no work */
     int64_t sunos_idle_last;    /* when the loop last found no work */
     /* Halt in the idle loop of Solaris 2.x, see solaris_idle.c */
     bool solaris_idle;
+    /* Halt in the idle loop of Linux 2.2 to 2.6, see linux_idle.c */
+    bool linux_idle;
+    int64_t linux_idle_since;   /* when the loop first found no work */
+    int64_t linux_idle_last;    /* when the loop last found no work */
+#endif
+#if !defined(CONFIG_USER_ONLY)
+    /*
+     * Halt in the multiprocessor idle loop of Solaris, see solaris_idle_mp.c
+     * (solaris_idle.c has the first two as well)
+     */
     int64_t solaris_idle_since; /* when the loop first found no work */
     int64_t solaris_idle_last;  /* when the loop last found no work */
-    /* Halt in the multiprocessor idle loop of Solaris 2.x, likewise */
     bool solaris_idle_mp;
     bool solaris_idle_mp_halted;  /* halted there */
     uint8_t solaris_idle_mp_timeout; /* how the timer ended the last halt */
@@ -717,12 +742,25 @@ struct CPUArchState {
     /* Interrupt vector registers */
     uint64_t ivec_status;
     uint64_t ivec_data[3];
+    /* ... and the ones to send to another CPU, with the dispatch status */
+    uint64_t ivec_out[3];
+    uint64_t ivec_out_status;
+    int64_t ivec_out_since;     /* when the CPU started to wait to send it */
+    /* ... and the ones from other CPUs that wait for ivec_data */
+#define SPARC64_IVEC_QUEUE 16
+    uint64_t ivec_queue[SPARC64_IVEC_QUEUE * 3];
+    uint32_t ivec_queued;
 #if !defined(CONFIG_USER_ONLY)
     /* Halt in the idle loop of a sun4u guest, see sparc64_idle.c */
     bool idle_halt;
     int64_t idle_halt_since;    /* when the loop first found no work */
     int64_t idle_halt_last;     /* when the loop last found no work */
     bool idle_halted;           /* halted there (SPARC64_IDLE_NO_POLL) */
+    /*
+     * Pulsed when the guest takes the interrupt vector (clears BUSY in the
+     * interrupt receive register): on sun4u the sabre may send the next
+     */
+    qemu_irq ivec_taken;
 #endif
 /* What helper_sparc64_idle() is told about the kernel (sparc64_idle.c) */
 #define SPARC64_IDLE_TL1        1   /* it runs its idle loop at TL 1 */
@@ -787,6 +825,25 @@ struct ArchCPU {
     CPUState parent_obj;
 
     CPUSPARCState env;
+#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    /*
+     * With buserr-trap: the board's handler for a store that failed on the
+     * bus, which the board reports asynchronously (the SS-600MP's M-to-S
+     * write error), given the physical address, the size, the CPU's MBus
+     * module ID and whether it was in supervisor mode. Returns false for an
+     * address the board doesn't report on.
+     */
+    bool (*store_error)(void *opaque, hwaddr addr, unsigned size,
+                        unsigned mid, bool supervisor);
+    void *store_error_opaque;
+    /*
+     * The board's answer to software trap TT_HOSTCALL of a user program
+     * ("ta 0x4c"): a call to a service of the host, which the guest's
+     * kernel never sees.  Returns false for a trap that the guest is to
+     * take after all.
+     */
+    bool (*hostcall)(CPUSPARCState *env);
+#endif
 };
 
 /**
@@ -906,11 +963,25 @@ target_ulong cpu_get_psr(CPUSPARCState *env1);
 void cpu_put_psr(CPUSPARCState *env1, target_ulong val);
 void cpu_put_psr_icc(CPUSPARCState *env1, target_ulong val);
 void cpu_put_psr_raw(CPUSPARCState *env1, target_ulong val);
-#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
-/* solaris_idle.c */
+#ifndef CONFIG_USER_ONLY
+/* solaris_idle_mp.c */
 void sparc_solaris_idle_mp_leave(CPUSPARCState *env);
 void sparc_solaris_idle_mp_poke(CPUSPARCState *env);
 void sparc_solaris_idle_mp_reset(CPUSPARCState *env);
+/* solaris_idle.c, sparc64_idle.c */
+uint32_t *sparc_solaris_idle_host(CPUSPARCState *env, target_ulong addr);
+#endif
+#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+/* linux_idle.c */
+bool sparc_linux_idle_code(CPUSPARCState *env, target_ulong addr,
+                           uint32_t *insn);
+bool sparc_linux_idle_schedule(CPUSPARCState *env, target_ulong addr,
+                               target_ulong *vars);
+bool sparc_linux_idle_schedule_20(CPUSPARCState *env, target_ulong addr,
+                                  target_ulong *vars);
+/* sunos_idle.c */
+bool sparc_idle_read(CPUSPARCState *env, target_ulong addr, int size,
+                     uint32_t *val);
 #endif
 #ifdef TARGET_SPARC64
 void cpu_change_pstate(CPUSPARCState *env1, uint32_t new_pstate);

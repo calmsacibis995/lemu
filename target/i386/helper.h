@@ -60,6 +60,7 @@ DEF_HELPER_FLAGS_2(raise_exception, TCG_CALL_NO_WG, noreturn, env, int)
 DEF_HELPER_FLAGS_1(raise_gpf, TCG_CALL_NO_WG, noreturn, env)
 DEF_HELPER_FLAGS_1(icebp, TCG_CALL_NO_WG, noreturn, env)
 DEF_HELPER_3(boundw, void, env, tl, int)
+DEF_HELPER_4(seg_limit_fault, void, env, i32, tl, i32)
 DEF_HELPER_3(boundl, void, env, tl, int)
 
 #ifndef CONFIG_USER_ONLY
@@ -93,6 +94,10 @@ DEF_HELPER_1(stgi, void, env)
 DEF_HELPER_1(clgi, void, env)
 DEF_HELPER_FLAGS_2(flush_page, TCG_CALL_NO_RWG, void, env, tl)
 DEF_HELPER_FLAGS_1(hlt, TCG_CALL_NO_WG, noreturn, env)
+#ifndef TARGET_IA64
+DEF_HELPER_FLAGS_1(slow_code, TCG_CALL_NO_RWG, void, env)
+DEF_HELPER_FLAGS_1(sunos_idle, TCG_CALL_NO_WG, void, env)
+#endif
 DEF_HELPER_FLAGS_2(monitor, TCG_CALL_NO_WG, void, env, tl)
 DEF_HELPER_FLAGS_2(mwait, TCG_CALL_NO_WG, noreturn, env, int)
 DEF_HELPER_1(rdmsr, void, env)

@@ -29,6 +29,7 @@
 #include "qom/object.h"
 
 #define IOMMU_NREGS         (4 * 4096 / 4)
+#define IOMMU_MBUS_MASTERS  4
 
 struct IOMMUState {
     SysBusDevice parent_obj;
@@ -40,8 +41,18 @@ struct IOMMUState {
     uint32_t regs[IOMMU_NREGS];
     hwaddr iostart;
     qemu_irq irq;
+    /* the arbiter enable bits of MBus masters 0x8 to 0xb */
+    qemu_irq mbus_grant[IOMMU_MBUS_MASTERS];
     bool read_fault_irq; /* interrupt the CPU for a faulting read too */
     uint32_t version;
+    uint32_t base_mask;     /* the bits the page table base register keeps */
+    uint32_t sbcfg_mask;    /* the bits the SBus slot configuration keeps */
+    uint32_t tlb_data_mask; /* the bits the TLB data entries keep */
+    /*
+     * Honour the control register's enable bit: with it clear, DVMA
+     * addresses go to memory untranslated.
+     */
+    bool enable_bit;
 };
 typedef struct IOMMUState IOMMUState;
 
@@ -50,5 +61,8 @@ DECLARE_INSTANCE_CHECKER(IOMMUState, SUN4M_IOMMU,
                          TYPE_SUN4M_IOMMU)
 
 #define TYPE_SUN4M_IOMMU_MEMORY_REGION "sun4m-iommu-memory-region"
+
+void sun4m_iommu_cpu_write_error(IOMMUState *s, hwaddr addr, unsigned size,
+                                 unsigned mid, bool supervisor);
 
 #endif

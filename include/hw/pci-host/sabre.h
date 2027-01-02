@@ -12,6 +12,7 @@
 #define OBIO_HDD_IRQ         0x20
 #define OBIO_NIC_IRQ         0x21
 #define OBIO_LPT_IRQ         0x22
+#define OBIO_POWER_IRQ       0x25    /* power fail: the power button */
 #define OBIO_FDD_IRQ         0x27
 #define OBIO_KBD_IRQ         0x29
 #define OBIO_MSE_IRQ         0x2a
@@ -43,7 +44,12 @@ struct SabreState {
     uint32_t pci_err_irq_map[4];
     uint32_t obio_irq_map[32];
     qemu_irq ivec_irqs[MAX_IVEC];
+    /* The ino whose vector is on its way to the CPU, not yet taken */
     unsigned int irq_request;
+    /* Inos whose vector the guest took and hasn't cleared yet */
+    uint64_t ino_pending;
+    /* The ino last sent; the next search starts after it */
+    unsigned int irq_last;
     uint32_t reset_control;
     uint32_t mem_control[8];    /* 0xf000-0xf01f, as written */
     unsigned int nr_resets;

@@ -25,6 +25,7 @@
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qemu/main-loop.h"
 #include "target/sparc/cpu.h"
 #include "hw/core/boards.h"
 #include "hw/sparc/sparc64.h"
@@ -47,6 +48,12 @@ static void cpu_kick_irq(SPARCCPU *cpu)
     qemu_cpu_kick(cs);
 }
 
+/*
+ * An interrupt vector for the CPU, irq its ino. level is the vector's
+ * interrupt number (INR, the mondo's first data word), as the Sabre sends
+ * it from the ino's mapping register; 1 means the Sabre's group (IGN
+ * 0x1f) and the ino.
+ */
 void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
 {
     SPARCCPU *cpu = opaque;
@@ -60,18 +67,93 @@ void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
             cs->halted = 0;
             env->interrupt_index = TT_IVEC;
             env->ivec_status |= 0x20;
-            env->ivec_data[0] = (0x1f << 6) | irq;
+            env->ivec_data[0] = level > 1 ? level : (0x1f << 6) | irq;
             env->ivec_data[1] = 0;
             env->ivec_data[2] = 0;
             cpu_interrupt(cs, CPU_INTERRUPT_HARD);
         }
     } else {
-        if (env->ivec_status & 0x20) {
+        /*
+         * The sabre withdraws the vector when the guest clears or disables
+         * its interrupt. Drop it only if it is the one waiting in the
+         * receive register: the sabre keeps an interrupt pending after the
+         * guest took its vector, and the next vector may be waiting there
+         * by the time the guest clears the earlier one.
+         */
+        if ((env->ivec_status & 0x20) && (env->ivec_data[0] & 0x3f) == irq) {
             trace_sparc64_cpu_ivec_lower_irq(irq);
             cs = CPU(cpu);
             env->ivec_status &= ~0x20;
             cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
         }
+    }
+}
+
+/*
+ * A UPA interrupt vector: three data words into the CPU's receive register.
+ * False if it still holds one the guest hasn't taken, which a UPA sender
+ * is told too (NACK), to send again later.
+ */
+bool sparc64_cpu_send_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
+                           uint64_t data2)
+{
+    CPUSPARCState *env = &cpu->env;
+    CPUState *cs = CPU(cpu);
+
+    if (env->ivec_status & 0x20) {
+        return false;
+    }
+    trace_sparc64_cpu_ivec_raise_irq(data0);
+    cs->halted = 0;
+    env->interrupt_index = TT_IVEC;
+    env->ivec_status |= 0x20;
+    env->ivec_data[0] = data0;
+    env->ivec_data[1] = data1;
+    env->ivec_data[2] = data2;
+    cpu_interrupt(cs, CPU_INTERRUPT_HARD);
+    return true;
+}
+
+/*
+ * The same from another CPU, but behind the vector the CPU still holds.
+ *
+ * A CPU takes a vector within nanoseconds, so a sender hardly ever sees a
+ * NACK. Here the host may keep the CPU's thread waiting for milliseconds,
+ * and a guest that isn't used to a NACK can miss it: OpenBSD enables
+ * interrupts before it looks at the dispatch status, and an interrupt
+ * handler that sends a vector itself overwrites that. The vector it lost
+ * was a TLB flush, and the other CPU went on with a kernel stack that had
+ * been freed. False if the queue is full.
+ */
+bool sparc64_cpu_queue_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
+                            uint64_t data2)
+{
+    CPUSPARCState *env = &cpu->env;
+    uint64_t *data = &env->ivec_queue[env->ivec_queued * 3];
+
+    if (sparc64_cpu_send_ivec(cpu, data0, data1, data2)) {
+        return true;
+    }
+    if (env->ivec_queued == SPARC64_IVEC_QUEUE) {
+        return false;
+    }
+    data[0] = data0;
+    data[1] = data1;
+    data[2] = data2;
+    env->ivec_queued++;
+    return true;
+}
+
+/* The guest has taken the vector in the receive register: give it the next */
+void sparc64_cpu_next_ivec(SPARCCPU *cpu)
+{
+    CPUSPARCState *env = &cpu->env;
+    uint64_t *data = env->ivec_queue;
+
+    if (env->ivec_queued &&
+        sparc64_cpu_send_ivec(cpu, data[0], data[1], data[2])) {
+        env->ivec_queued--;
+        memmove(data, data + 3, env->ivec_queued * 3 * sizeof(*data));
     }
 }
 
@@ -82,11 +164,14 @@ typedef struct ResetData {
 
 static CPUTimer *cpu_timer_create(const char *name, SPARCCPU *cpu,
                                   QEMUBHFunc *cb, uint32_t frequency,
-                                  uint64_t disabled_mask, uint64_t npt_mask)
+                                  uint64_t disabled_mask, uint64_t npt_mask,
+                                  uint32_t softint_bit)
 {
     CPUTimer *timer = g_new0(CPUTimer, 1);
 
     timer->name = name;
+    timer->cpu = cpu;
+    timer->softint_bit = softint_bit;
     timer->frequency = frequency;
     timer->disabled_mask = disabled_mask;
     timer->npt_mask = npt_mask;
@@ -112,6 +197,7 @@ static void cpu_timer_reset(CPUTimer *timer)
      */
     timer->npt = 1;
     timer->clock_offset = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    timer->latched = false;
 
     timer_del(timer->qtimer);
 }
@@ -142,15 +228,14 @@ void sparc64_cpu_reset_timers(SPARCCPU *cpu)
     cpu_timer_reset(env->hstick);
 }
 
-static void main_cpu_reset(void *opaque)
+/* Reset a CPU with its timers and pending interrupts, to start at pc */
+void sparc64_cpu_reset_at(SPARCCPU *cpu, uint64_t pc)
 {
-    ResetData *s = (ResetData *)opaque;
-    CPUSPARCState *env = &s->cpu->env;
-    static unsigned int nr_resets;
+    CPUSPARCState *env = &cpu->env;
 
-    cpu_reset(CPU(s->cpu));
+    cpu_reset(CPU(cpu));
 
-    sparc64_cpu_reset_timers(s->cpu);
+    sparc64_cpu_reset_timers(cpu);
 
     /*
      * Pending interrupt state lives after end_reset_fields, so cpu_reset()
@@ -162,15 +247,25 @@ static void main_cpu_reset(void *opaque)
     env->softint = 0;
     env->ivec_status = 0;
     memset(env->ivec_data, 0, sizeof(env->ivec_data));
+    env->ivec_queued = 0;
+
+    env->pc = pc;
+    env->npc = pc + 4;
+}
+
+static void main_cpu_reset(void *opaque)
+{
+    ResetData *s = (ResetData *)opaque;
+    CPUSPARCState *env = &s->cpu->env;
+    static unsigned int nr_resets;
+    bool power_on = nr_resets++ == 0;
+
+    sparc64_cpu_reset_at(s->cpu, s->prom_addr + (power_on ? 0x20 : 0x40));
 
     env->gregs[1] = 0; /* Memory start */
     env->gregs[2] = current_machine->ram_size; /* Memory size */
     env->gregs[3] = 0; /* Machine description XXX */
-    if (nr_resets++ == 0) {
-        /* Power on reset */
-        env->pc = s->prom_addr + 0x20ULL;
-    } else {
-        env->pc = s->prom_addr + 0x40ULL;
+    if (!power_on) {
         /*
          * Drop the code translated for the system before. The firmware
          * clears the RAM after a reset, and a store to a page that still
@@ -180,7 +275,6 @@ static void main_cpu_reset(void *opaque)
          */
         queue_tb_flush(CPU(s->cpu));
     }
-    env->npc = env->pc + 4;
 }
 
 static void tick_irq(void *opaque)
@@ -206,6 +300,7 @@ static void tick_irq(void *opaque)
      * "bad unknown trap at TL 1" in pil_interrupt).
      */
     qatomic_or(&env->softint, SOFTINT_TIMER);
+    timer->latched = true;
     cpu_kick_irq(cpu);
 }
 
@@ -224,6 +319,7 @@ static void stick_irq(void *opaque)
     }
 
     qatomic_or(&env->softint, SOFTINT_STIMER);
+    timer->latched = true;
     cpu_kick_irq(cpu);
 }
 
@@ -306,12 +402,50 @@ uint64_t cpu_tick_get_count(CPUTimer *timer)
     return real_count;
 }
 
+/*
+ * A compare the guest turns off drops the interrupt it latched in %softint
+ * and the guest hasn't cleared. The hardware keeps the bit, but a kernel
+ * that stops the firmware's clock does so microseconds after raising %pil,
+ * and under TCG those first instructions on fresh pages take half a
+ * millisecond or more. Sun's OpenBoot's clock interrupt comes every
+ * 10 ms, so a match came in that window on 5-10% of FreeBSD 12.4 boots.
+ * FreeBSD stops the compare but doesn't clear TICK_INT; OpenBoot's
+ * SUNW,set-trap-table then lowers %pil to 13 with the kernel's trap table
+ * live, the interrupt lands in the kernel in the middle of the PROM's
+ * Forth, and the PROM ends up writing a bad %tba:
+ * "Trap 0x0010 while trap level (5) >= MAXTL (5)".
+ * A soft interrupt the guest posted itself (set_softint) stays.
+ */
+static void cpu_timer_drop_latched(CPUTimer *timer)
+{
+    CPUSPARCState *env;
+
+    if (!timer->softint_bit || !timer->cpu) {
+        return;
+    }
+    BQL_LOCK_GUARD();
+    if (!timer->latched) {
+        return;
+    }
+    env = &timer->cpu->env;
+    timer->latched = false;
+    if (env->softint & timer->softint_bit) {
+        env->softint &= ~timer->softint_bit;
+        trace_sparc64_cpu_tick_drop_latched(timer->name, env->softint);
+        cpu_check_irqs(env);
+    }
+}
+
 void cpu_tick_set_limit(CPUTimer *timer, uint64_t limit)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    bool was_enabled = !timer->disabled;
 
     uint64_t real_limit = limit & ~timer->disabled_mask;
     timer->disabled = (limit & timer->disabled_mask) ? 1 : 0;
+    if (was_enabled && timer->disabled) {
+        cpu_timer_drop_latched(timer);
+    }
     timer->limit = limit;
 
     int64_t expires = cpu_to_timer_ticks(real_limit, timer->frequency) +
@@ -362,20 +496,22 @@ SPARCCPU *sparc64_cpu_create(const char *cpu_type)
     cpu = SPARC_CPU(object_new(cpu_type));
     qdev_init_gpio_in_named(DEVICE(cpu), sparc64_cpu_set_ivec_irq,
                             "ivec-irq", IVEC_MAX);
+    qdev_init_gpio_out_named(DEVICE(cpu), &cpu->env.ivec_taken,
+                             "ivec-taken", 1);
     qdev_realize(DEVICE(cpu), NULL, &error_fatal);
     env = &cpu->env;
 
     env->tick = cpu_timer_create("tick", cpu, tick_irq,
                                   tick_frequency, TICK_INT_DIS,
-                                  TICK_NPT_MASK);
+                                  TICK_NPT_MASK, SOFTINT_TIMER);
 
     env->stick = cpu_timer_create("stick", cpu, stick_irq,
                                    stick_frequency, TICK_INT_DIS,
-                                   TICK_NPT_MASK);
+                                   TICK_NPT_MASK, SOFTINT_STIMER);
 
     env->hstick = cpu_timer_create("hstick", cpu, hstick_irq,
                                     hstick_frequency, TICK_INT_DIS,
-                                    TICK_NPT_MASK);
+                                    TICK_NPT_MASK, 0);
 
     return cpu;
 }

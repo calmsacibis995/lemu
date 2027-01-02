@@ -1411,12 +1411,18 @@ static MemTxResult memory_region_dispatch_read1(MemoryRegion *mr,
 IoAccessHook *io_access_hook;
 
 static inline void io_access_hook_call(MemoryRegion *mr, hwaddr addr,
-                                       uint64_t data, unsigned size,
+                                       uint64_t data, MemOp op,
                                        bool write, bool ok)
 {
     IoAccessHook *hook = qatomic_read(&io_access_hook);
 
     if (unlikely(hook)) {
+        unsigned size = memop_size(op);
+
+        /* TCG reads in big endian and writes in little endian, for any CPU */
+        if ((op & MO_BSWAP) != (target_big_endian() ? MO_BE : MO_LE)) {
+            data = bswap64(data) >> (64 - size * 8);
+        }
         hook(mr, addr, data, size, write, ok);
     }
 }
@@ -1437,13 +1443,13 @@ MemTxResult memory_region_dispatch_read(MemoryRegion *mr,
     }
     if (!memory_region_access_valid(mr, addr, size, false, attrs)) {
         *pval = unassigned_mem_read(mr, addr, size);
-        io_access_hook_call(mr, addr, *pval, size, false, false);
+        io_access_hook_call(mr, addr, *pval, op, false, false);
         return MEMTX_DECODE_ERROR;
     }
 
     r = memory_region_dispatch_read1(mr, addr, pval, size, attrs);
     adjust_endianness(mr, pval, op);
-    io_access_hook_call(mr, addr, *pval, size, false, true);
+    io_access_hook_call(mr, addr, *pval, op, false, true);
     return r;
 }
 
@@ -1487,12 +1493,12 @@ MemTxResult memory_region_dispatch_write(MemoryRegion *mr,
                                             data, op, attrs);
     }
     if (!memory_region_access_valid(mr, addr, size, true, attrs)) {
-        io_access_hook_call(mr, addr, data, size, true, false);
+        io_access_hook_call(mr, addr, data, op, true, false);
         unassigned_mem_write(mr, addr, data, size);
         return MEMTX_DECODE_ERROR;
     }
 
-    io_access_hook_call(mr, addr, data, size, true, true);
+    io_access_hook_call(mr, addr, data, op, true, true);
     adjust_endianness(mr, &data, op);
 
     /*
@@ -2439,6 +2445,12 @@ void memory_region_enable_lockless_io(MemoryRegion *mr)
     mr->disable_reentrancy_guard = true;
 }
 
+void memory_region_enable_io_in_tb(MemoryRegion *mr)
+{
+    memory_region_enable_lockless_io(mr);
+    mr->io_in_tb = true;
+}
+
 void memory_region_add_eventfd(MemoryRegion *mr,
                                hwaddr addr,
                                unsigned size,
@@ -3152,6 +3164,19 @@ char *address_space_names(void)
         }
     }
     return g_string_free(g_steal_pointer(&s), false);
+}
+
+/* LEMU: whether @as is in the list, and not being destroyed */
+bool address_space_is_live(AddressSpace *as)
+{
+    AddressSpace *o;
+
+    QTAILQ_FOREACH(o, &address_spaces, address_spaces_link) {
+        if (o == as) {
+            return as->root != NULL;
+        }
+    }
+    return false;
 }
 
 /* LEMU: whether @mr is where nothing is mapped */

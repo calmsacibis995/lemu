@@ -42,6 +42,8 @@
 #define WAIT_PROGRESS_MS    5000
 #define PORT_RETRY_MS       500     /* between tries */
 #define PORT_SILENT_MS      5000    /* a try that hears nothing ends */
+#define PORT_QUIET_MS       15000   /* a try that heard text ends this long
+                                       after the last byte */
 #define PORT_ANSWER_MAX     4096
 #define PORT_SHOW_MAX       200
 
@@ -67,7 +69,9 @@ static const char vm_wait_tool[] =
     "\"description\":\"Wait for a VM to start or end, or for a TCP port to"
     " answer, instead of a sleep or pgrep loop in a shell. until up: the"
     " VM runs and its tools answer (give the name from -name, or the"
-    " PID); then wait for the guest with wait-screen or serial-expect."
+    " PID; the PID that \\\"run.sh &\\\" gives works too when run.sh"
+    " starts QEMU without exec, and the result gives QEMU's own PID);"
+    " then wait for the guest with wait-screen or serial-expect."
     " With restarted, only a new process of that VM counts, so the call"
     " can begin before a restart. A VM started with -S waits before its"
     " first instruction: to catch a boot prompt that shows only for"
@@ -78,11 +82,15 @@ static const char vm_wait_tool[] =
     " host sends an answer, such as a port that hostfwd forwards to the"
     " guest; for a server that waits for the client to talk first (rsh,"
     " http), give send. It connects from a source port below 1024 when"
-    " this host allows it, as rshd wants. A telnet server (its first"
-    " bytes are IAC) gets its options answered as serial-connect does"
+    " this host allows it, as rshd wants. A telnet server (it sends"
+    " telnet options, at once or after a greeting as SVR4 telnetd does)"
+    " gets its options answered as serial-connect does"
     " (terminal type VT100), so that it goes on to its banner; expect"
     " then matches the text that follows, without the telnet commands,"
-    " such as a login prompt.\","
+    " such as a login prompt. A try that hears nothing for 5 s ends and"
+    " the next begins; once the server talks, its try waits for the rest"
+    " until 15 s pass without a byte, as a busy guest's login prompt may"
+    " come late.\","
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{"
     "\"vm\":{\"type\":\"string\",\"description\":\"until up and gone: the"
     " VM, a name or PID\"},"
@@ -128,6 +136,7 @@ typedef struct Call {
     CallKind kind;
     int64_t vm_id;
     QObject *client_id;         /* CALL_CLIENT: the client's request id */
+    char *tool;                 /* CALL_CLIENT: the tool's name */
     char *line;                 /* the request, until it is sent */
 } Call;
 
@@ -474,6 +483,7 @@ static void call_free(gpointer p)
     Call *call = p;
 
     qobject_unref(call->client_id);
+    g_free(call->tool);
     g_free(call->line);
     g_free(call);
 }
@@ -737,6 +747,12 @@ static void vm_request(Vm *vm, CallKind kind, QObject *client_id,
     call->kind = kind;
     call->vm_id = vm->next_id++;
     call->client_id = client_id ? qobject_ref(client_id) : NULL;
+    if (kind == CALL_CLIENT) {
+        QDict *params = qdict_get_qdict(msg, "params");
+
+        call->tool = g_strdup(params ? qdict_get_try_str(params, "name")
+                                     : NULL);
+    }
     qdict_del(msg, "id");
     qdict_put_int(msg, "id", call->vm_id);
     call->line = message_line(msg);
@@ -788,6 +804,99 @@ static void vm_ready(Vm *vm)
 
 static QList *tools_from_vm(QDict *result);
 
+/* The definition of @tool in this bridge's own tool list, or NULL */
+static QDict *tool_own(const char *tool)
+{
+    static const char *const extra[] = {
+        mcp_tool_hmp, mcp_tool_qmp, mcp_tool_steps,
+    };
+    const McpToolDef *t;
+    int i;
+
+    for (t = mcp_tools; tool && t->name; t++) {
+        if (!strcmp(t->name, tool)) {
+            return qobject_to(QDict, qobject_from_json(t->json,
+                                                       &error_abort));
+        }
+    }
+    for (i = 0; tool && i < ARRAY_SIZE(extra); i++) {
+        QDict *d = qobject_to(QDict, qobject_from_json(extra[i],
+                                                       &error_abort));
+
+        if (!g_strcmp0(qdict_get_try_str(d, "name"), tool)) {
+            return d;
+        }
+        qobject_unref(d);
+    }
+    return NULL;
+}
+
+/* Does @schema have the argument @path ("then.wait" for a member)? */
+static bool schema_has(QDict *schema, const char *path)
+{
+    g_auto(GStrv) names = g_strsplit(path, ".", -1);
+    int i;
+
+    for (i = 0; names[i]; i++) {
+        QDict *props = schema ? qdict_get_qdict(schema, "properties") : NULL;
+
+        if (!props || !qdict_haskey(props, names[i])) {
+            return false;
+        }
+        schema = qdict_get_qdict(props, names[i]);
+    }
+    return true;
+}
+
+/*
+ * The tool list is this bridge's own, so a VM that runs an older build
+ * can lack a tool or an argument the agent was offered.  Its error then
+ * reads like the agent's fault ("Parameter 'y' is unexpected"): say
+ * what it is.
+ */
+static void vm_note_older(Vm *vm, Call *call, QDict *msg)
+{
+    g_autoptr(QDict) tool = tool_own(call->tool);
+    QDict *result = qdict_get_qdict(msg, "result");
+    QDict *err = qdict_get_qdict(msg, "error");
+    QList *content = result ? qdict_get_qlist(result, "content") : NULL;
+    QDict *block = content && !qlist_empty(content) ?
+                   qobject_to(QDict, qlist_peek(content)) : NULL;
+    const char *text = block ? qdict_get_try_str(block, "text") : NULL;
+    const char *msg_text = err ? qdict_get_try_str(err, "message") : NULL;
+    const char *p, *q;
+    g_autofree char *arg = NULL;
+    g_autofree char *note = NULL;
+
+    if (!tool) {
+        return;
+    }
+    if (msg_text && g_str_has_prefix(msg_text, "unknown tool")) {
+        note = g_strdup_printf("%s (VM %s runs an older lemu build than"
+                               " this MCP bridge, without %s: start it"
+                               " with a newer lemu to use %s)", msg_text,
+                               vm->name, call->tool, call->tool);
+        qdict_put_str(err, "message", note);
+        return;
+    }
+    /* the QAPI visitor's words */
+    if (!text || !qdict_get_try_bool(result, "isError", false) ||
+        !(p = strstr(text, "Parameter '")) ||
+        !(q = strstr(p += strlen("Parameter '"), "' is unexpected"))) {
+        return;
+    }
+    arg = g_strndup(p, q - p);
+    if (!schema_has(qdict_get_qdict(tool, "inputSchema"), arg)) {
+        return;                 /* not offered: the agent's own slip */
+    }
+    note = g_strdup_printf("%s (VM %s runs an older lemu build than this"
+                           " MCP bridge: its %s has no '%s' yet, though the"
+                           " tool list offers it; leave '%s' out, or start"
+                           " the VM with a newer lemu)", text, vm->name,
+                           call->tool, arg, arg);
+    qdict_put_str(block, "text", note);
+}
+
 static void vm_response(Vm *vm, QDict *msg)
 {
     QNum *num = qobject_to(QNum, qdict_get(msg, "id"));
@@ -827,6 +936,7 @@ static void vm_response(Vm *vm, QDict *msg)
         }
         return;
     case CALL_CLIENT:
+        vm_note_older(vm, call, msg);
         qdict_del(msg, "id");
         qdict_put_obj(msg, "id", qobject_ref(call->client_id));
         client_send(msg);
@@ -1165,6 +1275,73 @@ static void client_vm_list(QObject *id)
     client_tool_result(id, s->str, QOBJECT(json), false);
 }
 
+/* The parent of process @pid, or -1 */
+static int64_t pid_parent(int64_t pid)
+{
+#ifdef CONFIG_DARWIN
+    struct proc_bsdinfo bi;
+
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) ==
+        sizeof(bi)) {
+        return bi.pbi_ppid;
+    }
+#elif defined(CONFIG_LINUX)
+    g_autofree char *path = g_strdup_printf("/proc/%" PRId64 "/stat", pid);
+    g_autofree char *stat = NULL;
+    const char *p = NULL;
+    int64_t ppid;
+
+    /* "pid (name) S ppid ...": the parent follows the state */
+    if (g_file_get_contents(path, &stat, NULL, NULL)) {
+        p = strrchr(stat, ')');
+    }
+    if (p && p[1] == ' ' && p[2] && p[3] == ' ' &&
+        qemu_strtoi64(p + 4, NULL, 10, &ppid) == 0) {
+        return ppid;
+    }
+#endif
+    return -1;
+}
+
+/*
+ * The VMs of @list that @pid names: the one with that PID, or else those
+ * that process @pid started, up to three levels down, as a script does
+ * that runs QEMU without exec (the PID that "cmd &" gives is the shell's).
+ * Sets *@child when they are its children.
+ */
+static GPtrArray *vms_of_pid(GPtrArray *list, int64_t pid, bool *child)
+{
+    GPtrArray *found = g_ptr_array_new();
+    guint i;
+
+    *child = false;
+    for (i = 0; i < list->len; i++) {
+        Vm *vm = g_ptr_array_index(list, i);
+
+        if (vm->pid == pid) {
+            g_ptr_array_add(found, vm);
+        }
+    }
+    if (found->len || pid <= 1) {
+        return found;
+    }
+    for (i = 0; i < list->len; i++) {
+        Vm *vm = g_ptr_array_index(list, i);
+        int64_t p = vm->pid;
+        int up;
+
+        for (up = 0; up < 3 && p > 1; up++) {
+            p = pid_parent(p);
+            if (p == pid) {
+                g_ptr_array_add(found, vm);
+                break;
+            }
+        }
+    }
+    *child = found->len > 0;
+    return found;
+}
+
 static void vm_choice_error(QObject *id, GPtrArray *list, const char *why)
 {
     g_autoptr(GString) s = g_string_new(why);
@@ -1188,6 +1365,7 @@ static Vm *vm_choose(QObject *id, QObject *arg)
     const char *name = qs ? qstring_get_str(qs) : NULL;
     int64_t pid = -1;
     Vm *found = NULL;
+    bool child = false;
     guint i, n = 0;
 
     if (!arg) {
@@ -1220,22 +1398,33 @@ static Vm *vm_choose(QObject *id, QObject *arg)
         return NULL;
     }
 
-    for (i = 0; i < list->len; i++) {
-        Vm *vm = g_ptr_array_index(list, i);
+    if (pid >= 0) {
+        g_autoptr(GPtrArray) of = vms_of_pid(list, pid, &child);
 
-        if (pid >= 0 ? vm->pid == pid : !strcmp(vm->name, name)) {
-            found = vm;
-            n++;
+        n = of->len;
+        found = n ? g_ptr_array_index(of, 0) : NULL;
+    } else {
+        for (i = 0; i < list->len; i++) {
+            Vm *vm = g_ptr_array_index(list, i);
+
+            if (!strcmp(vm->name, name)) {
+                found = vm;
+                n++;
+            }
         }
     }
     if (n == 1) {
         return found;
     }
     {
-        g_autofree char *why = n
-            ? g_strdup_printf("several VMs are named '%s'; use the PID",
-                              name)
-            : pid >= 0 ? g_strdup_printf("no lemu VM has PID %" PRId64, pid)
+        g_autofree char *why = n && child
+            ? g_strdup_printf("process %" PRId64 " started several VMs;"
+                              " use the PID of one", pid)
+            : n ? g_strdup_printf("several VMs are named '%s'; use the PID",
+                                  name)
+            : pid >= 0 ? g_strdup_printf("no lemu VM has PID %" PRId64
+                                         ", and process %" PRId64 " started"
+                                         " none", pid, pid)
                        : g_strdup_printf("no lemu VM is named '%s'", name);
 
         vm_choice_error(id, list, why);
@@ -1287,6 +1476,7 @@ typedef struct Wait {
     char *heard;                /* the last answer that did not match */
     bool last_heard;            /* the last try got that answer */
     int64_t try_start_ms;
+    int64_t last_rx_ms;         /* this try's last byte, or 0 */
     int64_t next_try_ms;
 } Wait;
 
@@ -1452,18 +1642,30 @@ static bool wait_check_up(Wait *w)
     g_autoptr(GPtrArray) list = registry_scan();
     g_autofree char *text = NULL;
     Vm *found = NULL;
+    bool child = false;
     guint i, n = 0;
 
-    for (i = 0; i < list->len; i++) {
+    if (w->pid >= 0) {
+        g_autoptr(GPtrArray) of = vms_of_pid(list, w->pid, &child);
+
+        n = of->len;
+        found = n ? g_ptr_array_index(of, 0) : NULL;
+    }
+    for (i = 0; w->pid < 0 && i < list->len; i++) {
         Vm *vm = g_ptr_array_index(list, i);
 
         if (w->restarted && vm->pid == w->old_pid) {
             continue;           /* the process we wait to be replaced */
         }
-        if (w->pid >= 0 ? vm->pid == w->pid : !strcmp(vm->name, w->name)) {
+        if (!strcmp(vm->name, w->name)) {
             found = vm;
             n++;
         }
+    }
+    if (n > 1 && child) {
+        wait_error(w, "process %" PRId64 " started several VMs; use the PID"
+                   " of one", w->pid);
+        return true;
     }
     if (n > 1) {
         wait_error(w, "several VMs are named '%s'%s", w->name,
@@ -1494,6 +1696,11 @@ static bool wait_check_up(Wait *w)
                                " (it was pid %" PRId64 "): %s in %s",
                                found->name, wait_secs(w), found->pid,
                                w->old_pid, found->machine, found->cwd);
+    } else if (child) {
+        text = g_strdup_printf("VM %s (pid %d, started by process %" PRId64
+                               ": use pid %d) is up after %.1f s: %s in %s",
+                               found->name, found->pid, w->pid, found->pid,
+                               wait_secs(w), found->machine, found->cwd);
     } else {
         text = g_strdup_printf("VM %s (pid %d) is up after %.1f s: %s in %s",
                                found->name, found->pid, wait_secs(w),
@@ -1563,8 +1770,10 @@ static char *port_no_answer(Wait *w)
     }
     shown = show_bytes(w->answer->str, w->answer->len, PORT_SHOW_MAX);
     return g_strdup_printf("it answered \"%s\"%s, which does not match"
-                           " expect", shown,
-                           w->telnet ? " after its telnet options" : "");
+                           " expect, then sent nothing more for %.1f s",
+                           shown,
+                           w->telnet ? " after its telnet options" : "",
+                           (now_ms() - w->last_rx_ms) / 1000.0);
 }
 
 static void port_succeed(Wait *w)
@@ -1593,6 +1802,23 @@ static void port_succeed(Wait *w)
         qdict_put_bool(json, "telnet", true);
     }
     wait_done(w, true, text, json);
+}
+
+/*
+ * Telnet: IAC with WILL, WONT, DO or DONT.  Most servers begin with it;
+ * SVR4 in.telnetd (UnixWare, ICL DRS/NX) sends its "Unix(r) System V"
+ * greeting first.  No text protocol sends these bytes.
+ */
+static bool port_is_telnet(const char *buf, size_t len)
+{
+    for (size_t i = 0; i + 1 < len; i++) {
+        uint8_t c = buf[i + 1];
+
+        if ((uint8_t)buf[i] == MCP_TELNET_IAC && c >= 251 && c <= 254) {
+            return true;
+        }
+    }
+    return len && (uint8_t)buf[0] == MCP_TELNET_IAC;
 }
 
 /*
@@ -1655,8 +1881,9 @@ static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
         return G_SOURCE_CONTINUE;
     }
     if (n > 0) {
-        if (!w->got && (uint8_t)buf[0] == MCP_TELNET_IAC) {
-            w->telnet = true;   /* no text protocol begins with 0xff */
+        w->last_rx_ms = now_ms();
+        if (!w->telnet && port_is_telnet(buf, n)) {
+            w->telnet = true;   /* the text before it stays in answer */
         }
         w->got += n;
         if (!w->telnet) {
@@ -1739,6 +1966,7 @@ static void port_try_start(Wait *w)
 
     w->tries++;
     w->try_start_ms = now_ms();
+    w->last_rx_ms = 0;
     g_string_truncate(w->answer, 0);
     w->got = 0;
     w->telnet = false;
@@ -1781,9 +2009,9 @@ static void wait_timeout(Wait *w)
                                    w->label, wait_secs(w));
         } else if (w->pid >= 0) {
             text = g_strdup_printf("process %" PRId64 " runs, but no lemu VM"
-                                   " with that PID came up in %.1f s; was it"
-                                   " started with -mcp off?", w->pid,
-                                   wait_secs(w));
+                                   " with that PID, or started by it, came"
+                                   " up in %.1f s; was QEMU started with"
+                                   " -mcp off?", w->pid, wait_secs(w));
         } else if (w->old_pid >= 0) {
             text = g_strdup_printf("no new process of VM '%s' came up in"
                                    " %.1f s; the old one (pid %" PRId64 ")"
@@ -1846,7 +2074,15 @@ static bool wait_check(Wait *w)
         }
         break;
     case WAIT_PORT:
-        if (w->fd >= 0 && now - w->try_start_ms >= PORT_SILENT_MS) {
+        /*
+         * A server that has begun to talk (a banner, telnet options) may
+         * take a while for the rest, such as a login prompt on a busy
+         * guest: keep its try while it talks.  A new try would start
+         * from the beginning, and load the guest with one more login.
+         */
+        if (w->fd >= 0 &&
+            (w->last_rx_ms ? now - w->last_rx_ms >= PORT_QUIET_MS
+                           : now - w->try_start_ms >= PORT_SILENT_MS)) {
             port_try_end(w, w->connected ? port_no_answer(w)
                             : g_strdup_printf("connecting to %s took more"
                                               " than 5 s", w->target));
@@ -1954,18 +2190,31 @@ static bool wait_vm_init(Wait *w, QObject *arg)
         g_autoptr(GPtrArray) list = registry_scan();
         g_autofree char *path = NULL;
         Vm *found = NULL;
+        bool child = false;
         guint i, n = 0;
 
-        for (i = 0; i < list->len; i++) {
+        if (pid >= 0) {
+            g_autoptr(GPtrArray) of = vms_of_pid(list, pid, &child);
+
+            n = of->len;
+            found = n ? g_ptr_array_index(of, 0) : NULL;
+        }
+        for (i = 0; pid < 0 && i < list->len; i++) {
             Vm *vm = g_ptr_array_index(list, i);
 
-            if (pid >= 0 ? vm->pid == pid : !strcmp(vm->name, name)) {
+            if (!strcmp(vm->name, name)) {
                 found = vm;
                 n++;
             }
         }
         if (n > 1) {
-            wait_error(w, "several VMs are named '%s'; use the PID", name);
+            if (child) {
+                wait_error(w, "process %" PRId64 " started several VMs; use"
+                           " the PID of one", pid);
+            } else {
+                wait_error(w, "several VMs are named '%s'; use the PID",
+                           name);
+            }
             return false;
         }
         if (!found && pid < 0) {

@@ -255,9 +255,9 @@ static void img_name(ImgNode *n, GHashTable *used, bool fat)
         if (i) {
             char sfx[12];
             int l = snprintf(sfx, sizeof(sfx), "_%d", i);
-            size_t keep = MIN(strlen(base), (size_t)MAX(8 - l, 0));
+            int keep = MAX(0, MIN((int)strlen(base), 8 - l));
 
-            /* Cut the base so the suffix fits in 8 characters */
+            /* Cut the base, not the number (gcc warns on a cut snprintf) */
             memcpy(b, base, keep);
             g_strlcpy(b + keep, sfx, sizeof(b) - keep);
         } else {

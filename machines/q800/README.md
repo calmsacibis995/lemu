@@ -13,11 +13,17 @@ release tools.
 
     sh release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
 
-`VMDIR` holds the disk `root.img` (raw), the PRAM `pram-aux.img`, the
-Portrait PRAM `pram-portrait.img` and `Quadra800.rom`. The kit gets them as
-`aux311.qcow2`, `pram.img`, `pram-portrait.img` and `Quadra800.rom`.
-`run-portrait.sh` and `run-portrait.cmd` start the kit on the Portrait
-Display.
+`VMDIR` holds the disk `root.img` (raw), the PRAM of the built-in video
+`pram-aux.img`, the Portrait PRAM `pram-portrait.img`, the card's PRAMs
+`pram-lemufb.img` (256 colours) and `pram-hires.img` (millions) and
+`Quadra800.rom`. The kit gets them as `aux311.qcow2`, `pram.img`,
+`pram-portrait.img`, `pram-lemufb.img`, `pram-hires.img` and
+`Quadra800.rom`. The kit's `run.sh` starts on LEMU's NuBus card with
+`resize=on` and `abs-mouse=on`, and its disk has LEMU Resize in Startup
+Items, so the screen takes the window's size (up to 3840x2160 in 256
+colours, full screen too). `AUX_VIDEO=builtin` gives the built-in video;
+`run-portrait.sh` uses it for the Portrait Display, and `run-hires.sh`
+starts the card at 1600x1200 in millions of colours.
 
 ## Files
 
@@ -56,13 +62,81 @@ The disk holds three partitions:
   monitor (it senses none), so the card is the only screen. Mac OS 7.5.3
   and A/UX 3.1.1 run on it. The kit's run-hires.sh starts it at 1600x1200
   with millions of colours.
-- The card keeps its depth in slot C's PRAM, bytes 94-96: `4C 46` (its
-  board id, 'LF') and the depth, 0x80 (1 bit) to 0x85 (32 bits). With no
-  monitor on the built-in video, bytes 72-75 are `00 A0 A0 07`.
+- The card is a multiple-scan display: Monitors > Options lists 512x342,
+  512x384, 640x480, 640x870, 800x600, 832x624, 1024x768, 1152x864,
+  1152x870, 1280x720, 1280x800, 1280x960, 1280x1024, 1360x768, 1440x900,
+  1600x900, 1600x1200, 1680x1050, 1920x1080, 1920x1200, 2048x1152,
+  2560x1080, 2560x1440, 2560x1600, 3440x1440 and 3840x2160, and W x H if
+  it is not one of them, each with the depths that fit: millions of colours
+  up to 2560x1440, thousands at 2560x1600 and 3440x1440, 256 at 3840x2160.
+  The change is live (the Display Manager calls cscSwitchMode) and the
+  QEMU window follows; the Mac starts in it again next time.
+  `modes=WxH:WxH...` gives another list (`modes=` for W x H only). W x H
+  is the start size: after a change of W, H or modes, the Mac starts in it
+  again. A size chosen before the list grew still comes back: new sizes
+  only go at the end of the card's list.
+- The card keeps its depth and size in slot C's PRAM, bytes 94-98: `4C 46`
+  (its board id, 'LF'), the depth, 0x80 (1 bit) to 0x85 (32 bits), the
+  size's sResource (0x80 is W x H, or 0 for it) and the id of the list it
+  is from. With no monitor on the built-in video, bytes 72-75 are
+  `00 A0 A0 07`.
 - With the built-in video on, the card is a second screen. Mac OS uses
   both. A/UX draws windows on it but not the pointer: in Monitors, drag the
   menu bar to the card, then Special > Logout, and A/UX runs on the card.
   In A/UX a change in Monitors takes effect after Logout.
+- `resize=on`: the Mac screen follows the size of the QEMU window. Drag
+  the SDL window's edge (or a VNC viewer's SetDesktopSize) and Mac OS
+  switches to that size, rounded down to a multiple of 8 wide. It needs
+  the program LEMU Resize in the Extensions folder
+  ([lemuresize](lemuresize/README.md)); without it the window only scales
+  the picture. The card has two more sizes for it, the window modes,
+  which Monitors lists while one is in use. The depth stays: a window too
+  large for it (above about 2630x1480 in millions of colours) gets the
+  largest screen of its shape that fits, and the window shrinks to it;
+  choose fewer colours in Monitors for a larger one. A size chosen in
+  Monitors stays, and the window follows it. The Mac starts in W x H.
+  `qom-set DEV window WxH` does what a window of that size does, for
+  scripts. The Cocoa display does not follow the window yet: use SDL.
+- `resize=on` in A/UX 3.1.1: put LEMU Resize in Startup Items
+  ([lemuresize](lemuresize/README.md)). With no Display Manager the screen
+  keeps its mode and depth and takes the window's size in place; there
+  are no window modes in Monitors. The mode has the depths that fit the
+  size: in 256 colours a 3840x2160 window (full screen on a 4K display)
+  gets 3840x2160, and Monitors lists up to 256 until the screen is
+  smaller again. Back to W x H at reset.
+- Monitors > Options shows the card's name with the size in use, such as
+  "LEMU Frame Buffer 1152x870".
+- Games that need 256 colours, such as Pirates! Gold, quit in thousands
+  or millions. Run in 256 Colors ([run256](run256/README.md)) sets 256
+  colours, starts the game and sets the depth back after it.
+
+## Mouse
+
+- `-M q800,abs-mouse=on`: a seamless mouse for classic Mac OS. The Mac
+  pointer goes where the host pointer is, the window does not grab the
+  mouse, and lemu's MCP mouse tools land at once, with no calibration. No
+  driver in the guest: as Basilisk II, Mini vMac and Snow do, QEMU writes
+  the position into Mac OS's low memory (MTemp and RawMouse, then
+  CrsrNew); the buttons still go through ADB.
+- For Mac OS and A/UX: leave it off for NetBSD and Linux. It writes
+  nothing until the guest has set up ADB after a reset, and only while
+  low memory looks like Mac OS's (ROMBase, CrsrPin, JCrsrTask). A system
+  that sets up ADB with other things there gets the relative mouse.
+- A/UX runs the Toolbox as a UNIX process (startmac) with Mac OS's low
+  memory at its own address 0, and A/UX's kernel moves the cursor from
+  it. QEMU finds that process by its low memory (JCrsrTask is 0 there)
+  and walks its page tables, also while other processes run. With no
+  Toolbox (after Logout, until the Finder is back; the console) the
+  mouse is relative. 68040 (q800) only.
+- It reads and writes Mac OS's memory as the 68040 sees it in supervisor
+  mode, as Mac OS runs. MachTen runs its UNIX processes in user mode,
+  with page tables of their own, where address 0 is the process's: the
+  mouse stays absolute while they run, and XMachTen (X11) follows it too.
+- With two screens, a window's pointer goes to that screen; a screen is
+  found by its size among Mac OS's screens, so give them different sizes.
+- Clicks sent fast, one after another (a batch of mouse-click steps with
+  no waits), all land: after a click the pointer moves on only once a
+  program has taken the click from Mac OS's event queue (a second at most).
 
 ## Network
 
@@ -138,8 +212,17 @@ Mac program, on Mac OS 7.5.3.
   address 192.168.1.23, so the kit gives slirp that network, as for A/UX.
 - Mac OS 7.5.3 starts MachTen from Startup Items. `halt` as root quits
   MachTen and shuts Mac OS down, and QEMU exits.
+- The mouse is seamless: `-M q800,abs-mouse=on` (see Mouse), also in
+  MachTen's windows and in XMachTen. `./run.sh -M abs-mouse=off` gives
+  the relative mouse.
 - X11: log in on the MachTen Console, then press Cmd-T in the MachTen
   window system (wind). `xinit` from a telnet session refuses to start.
+- Screen: LEMU's NuBus card (`builtin-video=off`, `nubus-lemufb,resize=on`)
+  with LEMU Resize in the Extensions folder, as in the Mac OS 7.5.3 kit.
+  XMachTen draws into the screen with the size it started with, so LEMU
+  Resize waits while its window covers the screen. The kit's PRAM and
+  Display Preferences hold the regular 1920x1080 mode (sResource 0x80) in
+  256 colours, not a window mode: a resize before `halt` leaves 0x9a/0x9b.
 - Memory control panel: 32-bit addressing must stay on.
 - Making the kit: clear `/var/adm/messages` and `/etc/utmp` on the copy:
   slirp's DNS gives the host side (192.168.1.10) the LAN's name for this
@@ -151,6 +234,56 @@ Mac program, on Mac OS 7.5.3.
 - To copy files in, the kit's network reaches a LAN host through a route
   by the slirp gateway: `route add HOST 192.168.1.1 1` (HOST is in slirp's
   192.168.1.0/24, so the guest would otherwise look for it on the wire).
+
+## Mac OS 7.5.3 kit
+
+[macos753/run.sh](macos753/run.sh) and [run.cmd](macos753/run.cmd) start
+the kit `macos753q800-lemu` (see [README.txt](macos753/README.txt)):
+Mac OS 7.5.3 with many 68k programs, on LEMU's NuBus card at 1920x1080
+with millions of colours and the seamless mouse (`abs-mouse=on`).
+
+    sh release/mkrelease.sh macos753 VMDIR STAGE/m68k macos753q800-lemu.tar.lz
+
+`VMDIR` holds the disks `macos.img` (Macintosh HD) and `extra.img`
+(Extra HD), both raw with one HFS volume, the PRAM `pram.img` and
+`Quadra800.rom`. The kit gets them as `macos753.qcow2` and `extra.qcow2`.
+
+- Open Transport uses DHCP, so slirp works as it is. The empty CD-ROM
+  drive at SCSI ID 3 takes a disc from the monitor (`change cd0 FILE`).
+- Making the kit: the Mac keeps the card's size in PRAM, so set 1920x1080
+  in Monitors on the copy. Archaic Options on Extra HD names WRP's host:
+  10.0.2.2:8080 for slirp. Empty Recent Applications and Recent
+  Documents. Shut down, then zero the free HFS blocks of both disks with
+  `release/hfszero.py`, and scan the raw images for the LAN's addresses.
+
+## MacMinix 1.5 kit
+
+[macminix/run.sh](macminix/run.sh) and [run.cmd](macminix/run.cmd) start
+the kit `macminix15q800-lemu` (see [README.txt](macminix/README.txt)):
+MacMinix 1.5.10.7, MINIX 1.5 as a Mac program, on Mac OS 7.5.3.
+
+    sh release/mkrelease.sh macminix VMDIR STAGE/m68k macminix15q800-lemu.tar.lz
+
+`VMDIR` holds the disk `macminix.img` (raw, one HFS volume), the PRAM
+`pram.img` and `Quadra800.rom`.
+
+- Mac OS runs in 24-bit mode (Memory control panel, 32-bit addressing
+  off: PRAM byte 0x8A is 0x40, 0x45 with it on), so the kit has `-m 8`,
+  the most 24-bit mode uses. In 32-bit mode MacMinix stops at the first
+  fork with a bus error: kernel `cp_mess()` adds
+  `(phys_bytes) (p_shadow - mem_phys) << 8` to a message address, and the
+  16-bit click difference is zero-extended, so a negative one gives an
+  address such as 0x01B6748E. 24-bit mode ignores the top byte. With more
+  than 16 MB of RAM in 32-bit mode the same write lands in other memory.
+- Screen: `builtin-video=off` and `nubus-lemufb` at 640x480. The TTY
+  window (Monaco 9) is 520x330.
+- MacBoot (the MacMinix program) has a 4096K partition and an alias in
+  Startup Items. `/` is a RAM disk from the file ROOT; `/usr` is the file
+  USR. Logins: root / Geheim, ast / Wachtwoord.
+- `sync`, Ctrl-D, File > Quit, then Special > Shut Down: QEMU exits.
+- Making the kit: MINIX writes only `/usr/adm/wtmp` (boot records, no
+  names). Shut down, then zero the free HFS blocks on a raw copy:
+  `python3 -I release/hfszero.py macminix.img --write`.
 
 ## Sony MD DATA drive
 
@@ -176,6 +309,25 @@ Software for Macintosh" 1.81 mounts, reads, writes and formats its discs:
   `change md0 disc.img raw`. A reset puts the last disc back.
 - **A read-only image** is a write-protected disc.
 - **Trace:** `-trace "scsi_md_*"` logs every command and its sense.
+
+## CD-ROM
+
+`-device scsi-cd,scsi-id=3,drive=cd0 -drive media=cdrom,if=none,id=cd0`
+is an empty AppleCD drive. Change discs with the `media` tool, also
+while Mac OS runs: the Apple CD-ROM driver polls the drive every 2 s.
+
+- **Mac OS mounts** ISO 9660 discs (`media` `insert` with `files` makes
+  one), audio CDs, and HFS behind an Apple partition map, as Mac CDs and
+  Toast images have. Make an HFS disc like a hard disk image: a
+  partition map with an Apple_HFS partition, then `hformat ... 1`.
+- **A bare HFS volume** (`hformat` of a whole file) does not mount, at
+  boot or inserted: Mac OS calls it unreadable, says "Disk
+  initialization failed because the disk is locked!" and ejects it.
+  `media` says when an image is one.
+- **Dim menu bar, nothing on screen:** after such a disc, Mac OS 7.5
+  can put that alert off the screen (it places it by an invisible
+  dialog) and wait for it. The Finder then takes no disc and its menus
+  stay off. Press Return.
 
 ## Floppy drive
 

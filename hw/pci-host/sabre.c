@@ -61,49 +61,147 @@
 
 #define NO_IRQ_REQUEST (MAX_IVEC + 1)
 
+/*
+ * Each ino has its own state, as in the Psycho and the Sabre (idle,
+ * received, pending): an idle ino with its line up and its interrupt
+ * enabled sends an interrupt vector to the CPU, and stays pending, sending
+ * no other, until the guest writes its clear register. An ino the guest
+ * doesn't clear holds back only itself.
+ *
+ * The CPU takes one vector at a time and drops one sent while it is busy,
+ * where the hardware would be told to send it again. So one vector is on
+ * its way at a time (irq_request), until the CPU tells that the guest took
+ * it (ivec-taken, the guest clearing BUSY in its interrupt receive
+ * register); from then on that ino is pending (ino_pending) and the next
+ * vector may go. A guest that clears the request without taking the
+ * vector (the qtests) gets the next one after the clear, as before.
+ *
+ * The ivec-irq line of an ino is up while its vector is on its way or
+ * pending.
+ */
+/*
+ * The graphics inos of the UPA64S slot (0x32, 0x33: the Creator3D's
+ * vertical retrace on the Ultra 5/10) are edges: Solaris's ffb driver clears
+ * the card's interrupt, not the ino's clear register. So an ino of these
+ * the CPU has taken is idle again at once, and the card's line going down
+ * doesn't take back an edge the CPU hasn't taken yet.
+ *
+ * The power fail ino (0x25) is the Ultra 5/10's power button: a press is
+ * the whole event, the power node has no status bit to read or clear. A
+ * press is kept until the CPU takes it, even when another vector is on
+ * its way or the guest hasn't enabled the ino yet, and the line going down
+ * after it doesn't take it back.
+ */
+#define SABRE_EDGE_INOS ((1ULL << 0x32) | (1ULL << 0x33) | \
+                         (1ULL << OBIO_POWER_IRQ))
+
+/*
+ * The vector an ino sends carries the interrupt number (INR) of its
+ * mapping register: the interrupt group (IGN, bits 10:6) and the ino.
+ * Both are read-only (the IGN is the Sabre's own, 0x1f), but for the two
+ * graphics inos, which stand in for the UPA64S card: there the guest
+ * writes the whole number, and registers its handler for it. Solaris 2.6
+ * and 7 make it of the card's UPA port id and its "interrupts" property
+ * (0x781 with 1), Solaris 8 of the port id and the ino (0x7b3), and
+ * Solaris 9 and 10 use the Sabre's group (0x7f3).
+ * A graphics ino with the number 0 sends nothing: the line's level is the
+ * number.
+ */
+#define SABRE_GFX_INOS      ((1ULL << 0x32) | (1ULL << 0x33))
+#define PBM_IMR_INR         0x7ff
+#define SABRE_OBIO_INR(i)   (((0x1f << 6) | 0x20) + (i))
+
+static inline bool sabre_ino_waiting(SabreState *s, unsigned int ino)
+{
+    return s->irq_request == ino || (s->ino_pending & (1ULL << ino));
+}
+
+static inline bool sabre_ino_enabled(SabreState *s, unsigned int ino)
+{
+    if (ino < 32) {
+        return s->pci_irq_map[ino >> 2] & PBM_PCI_IMR_ENABLED;
+    }
+    return s->obio_irq_map[ino - 32] & PBM_PCI_IMR_ENABLED;
+}
+
+/* The INR of an ino's vector: a PCI slot's register has its first ino */
+static inline unsigned int sabre_ino_inr(SabreState *s, unsigned int ino)
+{
+    if (ino < 32) {
+        return (s->pci_irq_map[ino >> 2] & (PBM_IMR_INR & ~3)) | (ino & 3);
+    }
+    return s->obio_irq_map[ino - 32] & PBM_IMR_INR;
+}
+
+/* The line's level is the vector's INR (see sparc64_cpu_set_ivec_irq) */
 static inline void sabre_set_request(SabreState *s, unsigned int irq_num)
 {
-    trace_sabre_set_request(irq_num);
+    unsigned int inr = sabre_ino_inr(s, irq_num);
+
+    trace_sabre_set_request(irq_num, inr);
     s->irq_request = irq_num;
-    qemu_set_irq(s->ivec_irqs[irq_num], 1);
+    s->irq_last = irq_num;
+    qemu_set_irq(s->ivec_irqs[irq_num], inr);
 }
 
 static inline void sabre_check_irqs(SabreState *s)
 {
-    unsigned int i;
+    uint64_t ready;
+    unsigned int n;
 
     /* Previous request is not acknowledged, resubmit */
     if (s->irq_request != NO_IRQ_REQUEST) {
         sabre_set_request(s, s->irq_request);
         return;
     }
-    /* no request pending */
-    if (s->pci_irq_in == 0ULL) {
+    /* Lines up whose ino is idle */
+    ready = s->pci_irq_in & ~s->ino_pending;
+    if (ready == 0ULL) {
         return;
     }
-    for (i = 0; i < 32; i++) {
-        if (s->pci_irq_in & (1ULL << i)) {
-            if (s->pci_irq_map[i >> 2] & PBM_PCI_IMR_ENABLED) {
-                sabre_set_request(s, i);
-                return;
-            }
-        }
-    }
-    for (i = 32; i < 64; i++) {
-        if (s->pci_irq_in & (1ULL << i)) {
-            if (s->obio_irq_map[i - 32] & PBM_PCI_IMR_ENABLED) {
-                sabre_set_request(s, i);
-                break;
-            }
+    /*
+     * In turn, from the ino after the last one sent: the PCI inos used to
+     * come first every time, so a PCI line that was up again whenever the
+     * guest cleared it kept the serial console and the IDE controller out.
+     */
+    for (n = 1; n <= MAX_IVEC; n++) {
+        unsigned int i = (s->irq_last + n) % MAX_IVEC;
+
+        if ((ready & (1ULL << i)) && sabre_ino_enabled(s, i)) {
+            sabre_set_request(s, i);
+            return;
         }
     }
 }
 
+/* The ino is idle again: its vector is no longer on its way or pending */
 static inline void sabre_clear_request(SabreState *s, unsigned int irq_num)
 {
     trace_sabre_clear_request(irq_num);
     qemu_set_irq(s->ivec_irqs[irq_num], 0);
-    s->irq_request = NO_IRQ_REQUEST;
+    if (s->irq_request == irq_num) {
+        s->irq_request = NO_IRQ_REQUEST;
+    }
+    s->ino_pending &= ~(1ULL << irq_num);
+}
+
+/* The guest took the vector on its way. Send the next one. */
+static void sabre_ivec_taken(void *opaque, int n, int level)
+{
+    SabreState *s = opaque;
+
+    if (level && s->irq_request != NO_IRQ_REQUEST) {
+        trace_sabre_ivec_taken(s->irq_request);
+        if (SABRE_EDGE_INOS & (1ULL << s->irq_request)) {
+            /* an edge: taking the vector is the whole interrupt */
+            s->pci_irq_in &= ~(1ULL << s->irq_request);
+            qemu_set_irq(s->ivec_irqs[s->irq_request], 0);
+        } else {
+            s->ino_pending |= 1ULL << s->irq_request;
+        }
+        s->irq_request = NO_IRQ_REQUEST;
+        sabre_check_irqs(s);
+    }
 }
 
 static AddressSpace *sabre_pci_dma_iommu(PCIBus *bus, void *opaque, int devfn)
@@ -138,19 +236,29 @@ static void sabre_config_write(void *opaque, hwaddr addr,
              * them goes when the guest disables the slot, as the guest
              * won't clear the request of an interrupt it has disabled.
              */
-            if (s->irq_request < 32 && (s->irq_request >> 2) == slot
-                && !(val & ~PBM_PCI_IMR_MASK)) {
-                sabre_clear_request(s, s->irq_request);
+            if (!(val & ~PBM_PCI_IMR_MASK)) {
+                unsigned int ino;
+
+                for (ino = slot << 2; ino < (slot << 2) + 4; ino++) {
+                    if (sabre_ino_waiting(s, ino)) {
+                        sabre_clear_request(s, ino);
+                    }
+                }
             }
             sabre_check_irqs(s);
         }
         break;
     case 0x1000 ... 0x107f: /* OBIO interrupt control */
+    case 0x1090 ... 0x109f: /* the UPA64S graphics inos' (0x32, 0x33) */
         if (addr & 4) {
             unsigned int ino = ((addr & 0xff) >> 3);
             s->obio_irq_map[ino] &= PBM_PCI_IMR_MASK;
             s->obio_irq_map[ino] |= val & ~PBM_PCI_IMR_MASK;
-            if ((s->irq_request == (ino | 0x20))
+            if (SABRE_GFX_INOS & (1ULL << (ino | 0x20))) {
+                s->obio_irq_map[ino] &= ~PBM_IMR_INR;
+                s->obio_irq_map[ino] |= val & PBM_IMR_INR;
+            }
+            if (sabre_ino_waiting(s, ino | 0x20)
                  && !(val & ~PBM_PCI_IMR_MASK)) {
                 sabre_clear_request(s, ino | 0x20);
             }
@@ -159,17 +267,23 @@ static void sabre_config_write(void *opaque, hwaddr addr,
         break;
     case 0x1400 ... 0x14ff: /* PCI interrupt clear */
         if (addr & 4) {
-            unsigned int ino = (addr & 0xff) >> 5;
-            if ((s->irq_request / 4)  == ino) {
-                sabre_clear_request(s, s->irq_request);
+            /* One register per ino (the slot's four inos are separate) */
+            unsigned int ino = (addr & 0xff) >> 3;
+            if (sabre_ino_waiting(s, ino)) {
+                sabre_clear_request(s, ino);
                 sabre_check_irqs(s);
             }
         }
         break;
     case 0x1800 ... 0x1860: /* OBIO interrupt clear */
+    case 0x1890 ... 0x189f:
         if (addr & 4) {
             unsigned int ino = ((addr & 0xff) >> 3) | 0x20;
-            if (s->irq_request == ino) {
+
+            if (SABRE_EDGE_INOS & (1ULL << ino)) {
+                s->pci_irq_in &= ~(1ULL << ino);
+            }
+            if (sabre_ino_waiting(s, ino)) {
                 sabre_clear_request(s, ino);
                 sabre_check_irqs(s);
             }
@@ -232,6 +346,7 @@ static uint64_t sabre_config_read(void *opaque,
         }
         break;
     case 0x1000 ... 0x107f: /* OBIO interrupt control */
+    case 0x1090 ... 0x109f:
         if (addr & 4) {
             val = s->obio_irq_map[(addr & 0xff) >> 3];
         }
@@ -347,35 +462,24 @@ static void pci_sabre_set_irq(void *opaque, int irq_num, int level)
 
     trace_sabre_pci_set_irq(irq_num, level);
 
-    /* PCI IRQ map onto the first 32 INO.  */
-    if (irq_num < 32) {
-        if (level) {
-            s->pci_irq_in |= 1ULL << irq_num;
-            /*
-             * One request at a time, as for the OBIO interrupts: replacing
-             * a request the guest hasn't cleared yet loses one of the two.
-             * A pending interrupt is requested when the guest clears the
-             * current one (sabre_check_irqs()).
-             */
-            if ((s->irq_request == NO_IRQ_REQUEST)
-                && (s->pci_irq_map[irq_num >> 2] & PBM_PCI_IMR_ENABLED)) {
-                sabre_set_request(s, irq_num);
-            }
-        } else {
-            s->pci_irq_in &= ~(1ULL << irq_num);
-        }
-    } else {
-        /* OBIO IRQ map onto the next 32 INO.  */
-        if (level) {
+    /* PCI IRQ map onto the first 32 INO, OBIO IRQ onto the next 32.  */
+    if (level) {
+        if (irq_num >= 32) {
             trace_sabre_pci_set_obio_irq(irq_num, level);
-            s->pci_irq_in |= 1ULL << irq_num;
-            if ((s->irq_request == NO_IRQ_REQUEST)
-                && (s->obio_irq_map[irq_num - 32] & PBM_PCI_IMR_ENABLED)) {
-                sabre_set_request(s, irq_num);
-            }
-        } else {
-            s->pci_irq_in &= ~(1ULL << irq_num);
         }
+        s->pci_irq_in |= 1ULL << irq_num;
+        /*
+         * One vector on its way at a time: replacing one the CPU hasn't
+         * taken yet loses one of the two. This one goes when that one is
+         * taken or cleared (sabre_check_irqs()), unless its ino is pending.
+         */
+        if ((s->irq_request == NO_IRQ_REQUEST)
+            && !(s->ino_pending & (1ULL << irq_num))
+            && sabre_ino_enabled(s, irq_num)) {
+            sabre_set_request(s, irq_num);
+        }
+    } else if (!(SABRE_EDGE_INOS & (1ULL << irq_num))) {
+        s->pci_irq_in &= ~(1ULL << irq_num);
     }
 }
 
@@ -390,10 +494,13 @@ static void sabre_reset(DeviceState *d)
         s->pci_irq_map[i] &= PBM_PCI_IMR_MASK;
     }
     for (i = 0; i < 32; i++) {
-        s->obio_irq_map[i] &= PBM_PCI_IMR_MASK;
+        /* disabled; the graphics inos' INR back to the Sabre's */
+        s->obio_irq_map[i] = SABRE_OBIO_INR(i);
     }
 
     s->irq_request = NO_IRQ_REQUEST;
+    s->ino_pending = 0ULL;
+    s->irq_last = MAX_IVEC - 1;
     s->pci_irq_in = 0ULL;
 
     /*
@@ -476,11 +583,14 @@ static void sabre_init(Object *obj)
         s->pci_err_irq_map[i] = (0x1f << 6) | 0x30;
     }
     for (i = 0; i < 32; i++) {
-        s->obio_irq_map[i] = ((0x1f << 6) | 0x20) + i;
+        s->obio_irq_map[i] = SABRE_OBIO_INR(i);
     }
     qdev_init_gpio_in_named(DEVICE(s), pci_sabre_set_irq, "pbm-irq", MAX_IVEC);
     qdev_init_gpio_out_named(DEVICE(s), s->ivec_irqs, "ivec-irq", MAX_IVEC);
+    qdev_init_gpio_in_named(DEVICE(s), sabre_ivec_taken, "ivec-taken", 1);
     s->irq_request = NO_IRQ_REQUEST;
+    s->ino_pending = 0ULL;
+    s->irq_last = MAX_IVEC - 1;
     s->pci_irq_in = 0ULL;
 
     /* IOMMU */
@@ -560,7 +670,9 @@ static char *sabre_ofw_unit_address(const SysBusDevice *dev)
  * reset status. Without them a migrated machine had every interrupt mapping
  * register disabled again (the guest's IMR writes were lost) and no
  * interrupt from the on-board devices, the serial console among them,
- * reached the CPU.
+ * reached the CPU. Version 2 adds the pending inos; a version 1 stream
+ * loads with none pending (its irq_request is the one vector it kept). The
+ * ino last sent isn't migrated: it only says where the next search starts.
  */
 static int sabre_post_load(void *opaque, int version_id)
 {
@@ -575,7 +687,7 @@ static int sabre_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_sabre = {
     .name = "sabre",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = sabre_post_load,
     .fields = (const VMStateField[]) {
@@ -587,6 +699,7 @@ static const VMStateDescription vmstate_sabre = {
         VMSTATE_UINT32(irq_request, SabreState),
         VMSTATE_UINT32(reset_control, SabreState),
         VMSTATE_UINT32(nr_resets, SabreState),
+        VMSTATE_UINT64_V(ino_pending, SabreState, 2),
         VMSTATE_END_OF_LIST()
     }
 };

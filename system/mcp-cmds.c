@@ -93,6 +93,15 @@ static McpDiskInfo *mcp_disk_info(BlockInfo *bi)
     return di;
 }
 
+/*
+ * A drive no device uses, such as the default floppy0 of a machine with
+ * no floppy controller: the guest cannot see what is in it
+ */
+static bool mcp_drive_unused(BlockInfo *bi)
+{
+    return !bi->qdev;
+}
+
 static McpDiskInfoList *mcp_disks(bool removable_only, int *count)
 {
     g_autoptr(BlockInfoList) blocks = qmp_query_block(false, false, NULL);
@@ -102,6 +111,9 @@ static McpDiskInfoList *mcp_disks(bool removable_only, int *count)
     *count = 0;
     for (b = blocks; b; b = b->next) {
         if (removable_only && !b->value->removable) {
+            continue;
+        }
+        if (mcp_drive_unused(b->value)) {
             continue;
         }
         if (!b->value->removable && !b->value->inserted) {
@@ -130,7 +142,8 @@ static void mcp_net_list(strList **tail, GString *types)
         const char *type = NetClientDriver_str(nc->info->type);
         GString *s;
 
-        if (nc->info->type == NET_CLIENT_DRIVER_HUBPORT) {
+        if (nc->info->type == NET_CLIENT_DRIVER_HUBPORT ||
+            nc->info->type == NET_CLIENT_DRIVER_NONE) {
             continue;
         }
         s = g_string_new(type);
@@ -144,6 +157,9 @@ static void mcp_net_list(strList **tail, GString *types)
             g_string_append_printf(s, ", NIC %s %s",
                                    peer->model ? peer->model : peer->name,
                                    mac);
+        } else if (peer && peer->info->type == NET_CLIENT_DRIVER_NONE) {
+            /* The serial gateway's own network, for SLIP and PPP */
+            g_string_append_printf(s, ", serial port %s", peer->name);
         }
         if (nc->link_down) {
             g_string_append(s, ", link down");
@@ -372,6 +388,7 @@ static bool mcp_find_drive(const char *device, BlockInfo **out,
 {
     g_autoptr(GString) names = g_string_new(NULL);
     BlockInfoList *b;
+    bool unused = false;
 
     for (b = blocks; b; b = b->next) {
         BlockInfo *bi = b->value;
@@ -382,13 +399,25 @@ static bool mcp_find_drive(const char *device, BlockInfo **out,
         if (!strcmp(bi->device, device) ||
             (bi->qdev && !strcmp(bi->qdev, device))) {
             *out = bi;
-            return true;
+            unused = mcp_drive_unused(bi);
+            if (!unused) {
+                return true;
+            }
         }
-        g_string_append_printf(names, "%s%s", names->len ? ", " : "",
-                               *bi->device ? bi->device : bi->qdev);
+        if (!mcp_drive_unused(bi)) {
+            g_string_append_printf(names, "%s%s", names->len ? ", " : "",
+                                   *bi->device ? bi->device : bi->qdev);
+        }
     }
-    error_setg(errp, "no removable drive '%s'; drives: %s", device,
-               names->len ? names->str : "none");
+    if (unused) {
+        error_setg(errp, "no device of this machine uses drive '%s' (it has"
+                   " no controller for it), so the guest cannot see a"
+                   " medium there; drives: %s", device,
+                   names->len ? names->str : "none");
+    } else {
+        error_setg(errp, "no removable drive '%s'; drives: %s", device,
+                   names->len ? names->str : "none");
+    }
     return false;
 }
 
@@ -514,11 +543,49 @@ static bool mcp_blk_read(void *opaque, uint64_t offset, void *buf,
     return true;
 }
 
+/* The BlockBackend of drive @bi, or NULL */
+static BlockBackend *mcp_drive_blk(BlockInfo *bi)
+{
+    BlockBackend *blk;
+
+    for (blk = blk_all_next(NULL); blk; blk = blk_all_next(blk)) {
+        g_autofree char *qdev = blk_get_attached_dev_id(blk);
+
+        if (*bi->device ? !strcmp(blk_name(blk), bi->device)
+                        : bi->qdev && !strcmp(qdev, bi->qdev)) {
+            return blk;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Is the disc in drive @bi a bare HFS volume, with no Apple partition
+ * map? The CD-ROM driver of System 7 mounts ISO 9660, audio and HFS
+ * behind a partition map, as Mac CDs have; such a disc it calls
+ * unreadable. Mac OS 9 mounts it. Mac floppies are bare HFS volumes, so
+ * only discs count.
+ */
+static bool mcp_media_bare_hfs(BlockInfo *bi)
+{
+    BlockBackend *blk = mcp_drive_blk(bi);
+    uint8_t b[1026];
+
+    if (!blk || !blk_is_inserted(blk) ||
+        blk_pread(blk, 0, sizeof(b), b, 0) < 0) {
+        return false;
+    }
+    /* the driver descriptor map, then the HFS or HFS+ volume header */
+    return memcmp(b, "ER", 2) &&
+           (!memcmp(b + 1024, "BD", 2) || !memcmp(b + 1024, "H+", 2) ||
+            !memcmp(b + 1024, "HX", 2));
+}
+
 /* Copy the files on the floppy in drive @bi into the host folder @to */
 static bool mcp_media_copy_out(BlockInfo *bi, const char *device,
                                const char *to, GString *s, Error **errp)
 {
-    BlockBackend *blk;
+    BlockBackend *blk = mcp_drive_blk(bi);
     McpImageInfo info;
     int64_t len;
     bool ok;
@@ -531,14 +598,6 @@ static bool mcp_media_copy_out(BlockInfo *bi, const char *device,
         error_setg(errp, "copy-out reads a floppy the guest wrote; %s is a "
                    "CD-ROM drive", device);
         return false;
-    }
-    for (blk = blk_all_next(NULL); blk; blk = blk_all_next(blk)) {
-        g_autofree char *qdev = blk_get_attached_dev_id(blk);
-
-        if (*bi->device ? !strcmp(blk_name(blk), bi->device)
-                        : bi->qdev && !strcmp(qdev, bi->qdev)) {
-            break;
-        }
     }
     if (!blk || !blk_is_inserted(blk)) {
         error_setg(errp, "there is no medium in %s", device);
@@ -653,6 +712,16 @@ McpMediaResult *qmp_media(McpMediaAction action, const char *device,
             } else {
                 g_string_printf(s, "inserted %s into %s%s", file, device,
                                 ro ? " (read-only)" : "");
+                if (disc && mcp_media_bare_hfs(bi)) {
+                    g_string_append(s, "; it is a bare HFS volume with no "
+                                    "Apple partition map: System 7 does "
+                                    "not mount such a CD (it calls it "
+                                    "unreadable and wants to initialize "
+                                    "it), Mac OS 9 does. For System 7 use "
+                                    "an ISO 9660 disc ('files') or HFS "
+                                    "behind an Apple partition map, as Mac "
+                                    "CDs have");
+                }
             }
         } else if (action == MCP_MEDIA_ACTION_EJECT) {
             qmp_eject(dev, id, has_force, force, errp);

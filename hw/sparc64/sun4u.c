@@ -53,6 +53,7 @@
 #include "system/system.h"
 #include "hw/core/boards.h"
 #include "hw/nvram/sun_nvram.h"
+#include "hw/sparc/sun_obp_nvram.h"
 #include "hw/nvram/chrp_nvram.h"
 #include "hw/sparc/sparc64.h"
 #include "hw/nvram/fw_cfg.h"
@@ -63,17 +64,21 @@
 #include "elf.h"
 #include "trace.h"
 #include "qom/object.h"
+#include "qom/compat-properties.h"
 
 #define KERNEL_LOAD_ADDR     0x00404000
 #define CMDLINE_ADDR         0x003ff000
 #define PROM_SIZE_MAX        (4 * MiB)
 #define PROM_VADDR           0x000ffd00000ULL
 #define PBM_SPECIAL_BASE     0x1fe00000000ULL
+/* A UPA port's space; 0x1f is the PCI host, 0x1e the graphics slot */
+#define UPA_PORT_BASE(port)  (0x1c000000000ULL + ((uint64_t)(port) << 33))
 #define PBM_MEM_BASE         0x1ff00000000ULL
 #define PBM_PCI_IO_BASE      (PBM_SPECIAL_BASE + 0x02000000ULL)
 #define PROM_FILENAME        "openbios-sparc64"
 /* Sun's OpenBoot for the Ultra 5/10: the sun4u machine's default */
 #define OBP_FILENAME         "ultra5-obp-3.31.bin"
+#define HME_ROM_FILENAME     "QEMU,hme.bin"
 #define NVRAM_SIZE           0x2000
 #define BIOS_CFG_IOPORT      0x510
 #define FW_CFG_SPARC64_WIDTH (FW_CFG_ARCH_LOCAL + 0x00)
@@ -242,10 +247,13 @@ typedef struct Sun4uIdprom {
     Notifier machine_done;
     Nvram *nvram;
     const char *nic_model;
+    /* the board's NIC that sun4u_init() added with no netdev, or NULL */
+    NICState *spare_nic;
 } Sun4uIdprom;
 
 typedef struct Sun4uNicSearch {
     const char *model;
+    NICState *skip;
     NICState *nic;
 } Sun4uNicSearch;
 
@@ -253,17 +261,27 @@ static void sun4u_find_nic(NICState *nic, void *opaque)
 {
     Sun4uNicSearch *search = opaque;
 
+    if (nic == search->skip) {
+        return;
+    }
     if (!search->nic && (!search->model ||
                          !strcmp(qemu_get_queue(nic)->model, search->model))) {
         search->nic = nic;
     }
 }
 
+/* The NIC created last */
+static void sun4u_last_nic(NICState *nic, void *opaque)
+{
+    *(NICState **)opaque = nic;
+}
+
 static void sun4u_idprom_machine_done(Notifier *notifier, void *data)
 {
     Sun4uIdprom *idprom = container_of(notifier, Sun4uIdprom, machine_done);
     NvramClass *k = NVRAM_GET_CLASS(idprom->nvram);
-    Sun4uNicSearch search = { .model = idprom->nic_model };
+    Sun4uNicSearch search = { .model = idprom->nic_model,
+                              .skip = idprom->spare_nic };
     struct Sun_nvram header;
     unsigned int i;
 
@@ -680,6 +698,28 @@ static void ebus_reset(DeviceState *dev)
     }
 }
 
+/*
+ * The Ultra 5/10's ebus (PCIO) answers in BAR0 at PCI memory 0xf0000000 from
+ * reset: the CPU fetches its first instructions from the flash PROM there,
+ * before OpenBoot sets up PCI. OpenBoot never writes or sizes BAR0 and puts
+ * 0xf0000000 in the ebus' ranges; FreeBSD's ebus driver compares the two and
+ * didn't attach with BAR0 at 0 ("mismatch in start of range 0"), which left
+ * it without the se ports (its console), the eeprom (its clock) and the rest
+ * of the ebus. The exit phase runs after the PCI bus has reset the BARs.
+ */
+#define ULTRA5_EBUS_BAR0 0xf0000000
+
+static void ebus_reset_exit(Object *obj, ResetType type)
+{
+    EbusState *s = EBUS(obj);
+    PCIDevice *pci_dev = PCI_DEVICE(obj);
+
+    if (s->ultra5) {
+        pci_default_write_config(pci_dev, PCI_BASE_ADDRESS_0,
+                                 ULTRA5_EBUS_BAR0, 4);
+    }
+}
+
 static void ebus_realize_ultra5(EbusState *s, PCIDevice *pci_dev)
 {
     MemoryRegion *io = pci_address_space_io(pci_dev);
@@ -879,9 +919,11 @@ static void ebus_class_init(ObjectClass *klass, const void *data)
 {
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
     DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     k->realize = ebus_realize;
     device_class_set_legacy_reset(dc, ebus_reset);
+    rc->phases.exit = ebus_reset_exit;
     k->vendor_id = PCI_VENDOR_ID_SUN;
     k->device_id = PCI_DEVICE_ID_SUN_EBUS;
     k->revision = 0x01;
@@ -924,21 +966,12 @@ static uint64_t translate_prom_address(void *opaque, uint64_t addr)
 }
 
 /*
- * Sun's own OpenBoot for the Ultra 5/10 comes as the image of its 1 MB
- * flash: OBP in the first half, POST in the second, each with an "OBMD"
- * header at its start. OpenBIOS is an ELF file.
- */
-/*
  * OpenBoot's variables as it saved them after "setenv diag-switch? false"
  * on an NVRAM it had set to its defaults: auto-boot? true, boot-device
  * "disk net". Without them (no NVRAM file, or a new empty one) it sets
  * diag-switch? to true and boots from the network.
  */
-static const struct {
-    uint16_t offset;
-    uint8_t len;
-    const uint8_t *data;
-} sun4u_obp_nvram[] = {
+static const SunOBPNvramChunk sun4u_obp_nvram[] = {
     { 0x000, 3, (const uint8_t[]) { 0xe4, 0x00, 0x40 } },
     { 0x00b, 1, (const uint8_t[]) { 0x01 } },
     { 0x2c3, 16, (const uint8_t[]) {
@@ -961,114 +994,11 @@ static const struct {
     { 0x832, 2, (const uint8_t[]) { 0x07, 0xff } },
 };
 
-static void sun4u_obp_nvram_init(Nvram *nvram)
-{
-    NvramClass *k = NVRAM_GET_CLASS(nvram);
-    int i, j;
-
-    for (i = 0; i < ARRAY_SIZE(sun4u_obp_nvram); i++) {
-        for (j = 0; j < sun4u_obp_nvram[i].len; j++) {
-            (k->write)(nvram, sun4u_obp_nvram[i].offset + j,
-                       sun4u_obp_nvram[i].data[j]);
-        }
-    }
-}
-
 /*
- * OpenBoot's variables that -prom-env and -boot set, where OpenBoot 3.31
- * keeps them: a string is a length byte, its text and a zero; max is its
- * longest text, 0 for a boolean (0xff true). Byte 0 is a checksum, 0x17
- * XOR every byte from 0x10 on; diag-switch? (byte 1) is outside it.
+ * Sun's own OpenBoot for the Ultra 5/10 comes as the image of its 1 MB
+ * flash: OBP in the first half, POST in the second, each with an "OBMD"
+ * header at its start. OpenBIOS is an ELF file.
  */
-#define SUN4U_OBP_NVRAM_SUM_START 0x10
-
-static const struct {
-    const char *name;
-    uint16_t offset;
-    uint16_t max;
-} sun4u_obp_vars[] = {
-    { "diag-switch?", 0x001, 0 },
-    { "boot-device", 0x2ca, 256 },
-    { "boot-file", 0x3cc, 128 },
-    { "auto-boot?", 0x5d3, 0 },
-    { "input-device", 0x61a, 32 },
-    { "output-device", 0x63c, 32 },
-};
-
-static void sun4u_obp_set_var(Nvram *nvram, const char *name,
-                              const char *value)
-{
-    NvramClass *k = NVRAM_GET_CLASS(nvram);
-    uint8_t field[1 + 256 + 1] = { 0 };
-    size_t len = strlen(value);
-    int i, j, size;
-    uint8_t sum;
-
-    for (i = 0; i < ARRAY_SIZE(sun4u_obp_vars); i++) {
-        if (!strcmp(sun4u_obp_vars[i].name, name)) {
-            break;
-        }
-    }
-    if (i == ARRAY_SIZE(sun4u_obp_vars)) {
-        warn_report("OpenBoot: -prom-env %s is not supported; it takes "
-                    "diag-switch?, auto-boot?, boot-device, boot-file, "
-                    "input-device and output-device", name);
-        return;
-    }
-    if (!sun4u_obp_vars[i].max) {
-        if (strcmp(value, "true") && strcmp(value, "false")) {
-            warn_report("OpenBoot: %s is true or false", name);
-            return;
-        }
-        field[0] = strcmp(value, "true") ? 0 : 0xff;
-        size = 1;
-    } else {
-        if (len > sun4u_obp_vars[i].max) {
-            warn_report("OpenBoot: %s takes at most %d characters", name,
-                        sun4u_obp_vars[i].max);
-            return;
-        }
-        field[0] = len;
-        memcpy(field + 1, value, len);
-        size = sun4u_obp_vars[i].max + 2;
-    }
-
-    /* the checksum changes by what the field changes */
-    sum = (k->read)(nvram, 0);
-    for (j = 0; j < size; j++) {
-        uint32_t addr = sun4u_obp_vars[i].offset + j;
-
-        if (addr >= SUN4U_OBP_NVRAM_SUM_START) {
-            sum ^= (k->read)(nvram, addr) ^ field[j];
-        }
-        (k->write)(nvram, addr, field[j]);
-    }
-    (k->write)(nvram, 0, sum);
-}
-
-/* -prom-env, and -boot d (cdrom) or n (net) as the boot-device */
-static void sun4u_obp_nvram_env(Nvram *nvram, const char *boot_order)
-{
-    int i;
-
-    for (i = 0; i < nb_prom_envs; i++) {
-        g_autofree char *name = g_strdup(prom_envs[i]);
-        char *value = strchr(name, '=');
-
-        if (!value) {
-            warn_report("OpenBoot: -prom-env %s has no value", name);
-            continue;
-        }
-        *value++ = 0;
-        sun4u_obp_set_var(nvram, name, value);
-    }
-    if (boot_order[0] == 'd') {
-        sun4u_obp_set_var(nvram, "boot-device", "cdrom");
-    } else if (boot_order[0] == 'n') {
-        sun4u_obp_set_var(nvram, "boot-device", "net");
-    }
-}
-
 static bool prom_is_sun_obp(const char *filename)
 {
     FILE *f = fopen(filename, "rb");
@@ -1308,6 +1238,12 @@ static void sun4u_obp_pci_dev(PCIBus *bus, PCIDevice *d, void *opaque)
 {
     uint8_t *c = d->config;
 
+    if (object_dynamic_cast(OBJECT(d), "sunhme") && !d->romfile) {
+        /* romfile= and the board's hme have an empty one */
+        warn_report("no %s, OpenBoot does not know the sunhme in slot %d",
+                    HME_ROM_FILENAME, PCI_SLOT(d->devfn));
+    }
+
     if ((c[PCI_HEADER_TYPE] & ~PCI_HEADER_TYPE_MULTI_FUNCTION) !=
         PCI_HEADER_TYPE_NORMAL ||
         pci_get_word(c + PCI_SUBSYSTEM_VENDOR_ID) !=
@@ -1337,6 +1273,27 @@ static void sun4u_obp_pci_machine_done(Notifier *notifier, void *data)
     pci_for_each_bus(s->bus, sun4u_obp_pci_bus, NULL);
 }
 
+/*
+ * The power button. On an Ultra 5/10 a press raises the sabre's power fail
+ * ino (0x25), where the ebus "power" node's interrupt goes in OpenBoot's
+ * interrupt-map (and OpenBIOS's); the node has no register that tells of
+ * the press. Solaris's power driver asks init to shut down and power off
+ * ("Power off requested from power button or SC"), as does Linux's sparc
+ * power driver. system_powerdown (QMP, Proxmox's qm shutdown) presses it:
+ * before, sun4u had nothing for it and the request did nothing.
+ */
+typedef struct Sun4uPowerButton {
+    Notifier powerdown;
+    qemu_irq irq;
+} Sun4uPowerButton;
+
+static void sun4u_powerdown_req(Notifier *n, void *opaque)
+{
+    Sun4uPowerButton *b = container_of(n, Sun4uPowerButton, powerdown);
+
+    qemu_irq_pulse(b->irq);
+}
+
 static void sun4uv_init(MemoryRegion *address_space_mem,
                         MachineState *machine,
                         const struct hwdef *hwdef)
@@ -1355,6 +1312,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     NICInfo *nd;
     MACAddr macaddr;
     bool onboard_nic;
+    NICState *spare_nic;
     MemoryRegion *prom;
     bool obp;
 
@@ -1404,6 +1362,9 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         qdev_connect_gpio_out_named(DEVICE(sabre), "ivec-irq", i,
             qdev_get_gpio_in_named(DEVICE(cpu), "ivec-irq", i));
     }
+    /* The guest took the vector: the sabre may send the next one */
+    qdev_connect_gpio_out_named(DEVICE(cpu), "ivec-taken", 0,
+        qdev_get_gpio_in_named(DEVICE(sabre), "ivec-taken", 0));
 
     pci_bus = PCI_HOST_BRIDGE(sabre)->bus;
     if (obp) {
@@ -1469,6 +1430,15 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     qdev_connect_gpio_out_named(DEVICE(ebus), "isa-irq", 4,
         qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_SER_IRQ));
 
+    if (hwdef->machine_id == sun4u_id) {
+        Sun4uPowerButton *button = g_new0(Sun4uPowerButton, 1);
+
+        button->irq = qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq",
+                                             OBIO_POWER_IRQ);
+        button->powerdown.notify = sun4u_powerdown_req;
+        qemu_register_powerdown_notifier(&button->powerdown);
+    }
+
     switch (vga_interface_type) {
     case VGA_STD:
         if (obp) {
@@ -1489,6 +1459,28 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         pci_create_simple(pci_busA, PCI_DEVFN(2, 0), "ati-rage-pro");
         vga_interface_created = true;
         break;
+    case VGA_FFB:
+        /*
+         * -vga ffb: a Creator3D in the UPA graphics slot, port 0x1e, whose
+         * FCode OpenBoot finds at the start of the port's space
+         */
+        if (hwdef->machine_id != sun4u_id) {
+            error_report("-vga ffb needs the sun4u machine (a UPA slot)");
+            exit(1);
+        }
+        dev = qdev_new("sun-ffb");
+        if (graphic_width || graphic_height) {
+            qdev_prop_set_uint16(dev, "width", graphic_width);
+            qdev_prop_set_uint16(dev, "height", graphic_height);
+        }
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, UPA_PORT_BASE(0x1e));
+        /* its vertical retrace: the Sabre's UPA64S graphics ino */
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq",
+                                                  0x33));
+        vga_interface_created = true;
+        break;
     case VGA_NONE:
         break;
     default:
@@ -1497,16 +1489,57 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
     memset(&macaddr, 0, sizeof(MACAddr));
     onboard_nic = false;
+    spare_nic = NULL;
+
+    if (obp) {
+        /*
+         * OpenBoot has a driver for the board's hme only: a sunhme in a PCI
+         * slot (-device, -nic) brings its own FCode, in its expansion ROM,
+         * as Sun's cards do. OpenBIOS doesn't need it, and there the cards
+         * stay as they were, without the ROM. It is 64 KiB, as on the cards,
+         * whatever the size of the file: a migration needs the same size.
+         */
+        g_autofree char *rom = qemu_find_file(QEMU_FILE_TYPE_BIOS,
+                                              HME_ROM_FILENAME);
+
+        /* without the file, see sun4u_obp_pci_dev() */
+        if (rom) {
+            object_register_sugar_prop(mc->default_nic, "romfile",
+                                       HME_ROM_FILENAME, false);
+            object_register_sugar_prop(mc->default_nic, "romsize", "65536",
+                                       false);
+        }
+    }
 
     nd = qemu_find_nic_info(mc->default_nic, true, NULL);
     if (nd) {
         pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), mc->default_nic);
         dev = &pci_dev->qdev;
+        /* the board's hme has no ROM of its own */
+        qdev_prop_set_string(dev, "romfile", "");
         qdev_set_nic_properties(dev, nd);
         pci_realize_and_unref(pci_dev, pci_busA, &error_fatal);
 
         memcpy(&macaddr, &nd->macaddr.a, sizeof(MACAddr));
         onboard_nic = true;
+    } else if (obp) {
+        /*
+         * The Ultra 5/10's hme is the second function of its PCIO, the
+         * ebus' chip: OpenBoot's net alias always names it
+         * (/pci@1f,0/pci@1,1/network@1,1), and FreeBSD's loader gives
+         * OpenBoot back the -1 of its finddevice as a phandle, which ends in
+         * "Memory Address not Aligned". Without a -net nic of the board's
+         * model the board gets one with no netdev (no cable), on the
+         * IDPROM's address; that address still comes from the first NIC
+         * of the machine (see sun4u_idprom_machine_done()).
+         */
+        qemu_macaddr_default_if_unset(&macaddr);
+        pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), mc->default_nic);
+        dev = &pci_dev->qdev;
+        qdev_prop_set_string(dev, "romfile", "");
+        qdev_prop_set_macaddr(dev, "mac", macaddr.a);
+        pci_realize_and_unref(pci_dev, pci_busA, &error_fatal);
+        qemu_foreach_nic(sun4u_last_nic, &spare_nic);
     }
     pci_init_nic_devices(pci_busB, mc->default_nic);
 
@@ -1569,9 +1602,10 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         struct Sun_nvram header;
 
         if (!m48t59_nvram_restored(nvram)) {
-            sun4u_obp_nvram_init(nvram);
+            sun_obp_nvram_init(nvram, sun4u_obp_nvram,
+                               ARRAY_SIZE(sun4u_obp_nvram));
         }
-        sun4u_obp_nvram_env(nvram, machine->boot_config.order);
+        sun_obp_nvram_env(nvram, machine->boot_config.order);
         Sun_init_header(&header, (uint8_t *)&macaddr, 0x80);
         for (i = 0; i < sizeof(header); i++) {
             (k->write)(nvram, 0x1fd8 + i, ((uint8_t *)&header)[i]);
@@ -1600,6 +1634,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
         idprom->nvram = nvram;
         idprom->nic_model = mc->default_nic;
+        idprom->spare_nic = spare_nic;
         idprom->machine_done.notify = sun4u_idprom_machine_done;
         qemu_add_machine_init_done_notifier(&idprom->machine_done);
     }

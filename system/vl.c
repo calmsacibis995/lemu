@@ -243,6 +243,9 @@ static const struct {
     { .driver = "ati-vga",              .flag = &default_vga       },
     { .driver = "radeon",               .flag = &default_vga       },
     { .driver = "nvidia-quadro2",       .flag = &default_vga       },
+    { .driver = "s3-trio",              .flag = &default_vga       },
+    { .driver = "s3-v864",              .flag = &default_vga       },
+    { .driver = "s3-v964",              .flag = &default_vga       },
     { .driver = "vhost-user-vga",       .flag = &default_vga       },
     { .driver = "virtio-vga-gl",        .flag = &default_vga       },
     { .driver = "virtio-vga-rutabaga",  .flag = &default_vga       },
@@ -1010,6 +1013,16 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
         .name = "NVIDIA Quadro2 Pro",
         .class_names = { "nvidia-quadro2" },
     },
+    [VGA_S3] = {
+        .opt_name = "s3",
+        .name = "S3 Vision864 VGA",
+        .class_names = { "s3-v864", "s3-trio" },
+    },
+    [VGA_S3VISION] = {
+        .opt_name = "s3vision",
+        .name = "S3 Vision964 VGA",
+        .class_names = { "s3-v964" },
+    },
     [VGA_VMWARE] = {
         .opt_name = "vmware",
         .name = "VMWare SVGA",
@@ -1044,6 +1057,11 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
         .opt_name = "cg6",
         .name = "CG6 framebuffer",
         .class_names = { "sun-cg6" },
+    },
+    [VGA_FFB] = {
+        .opt_name = "ffb",
+        .name = "Creator3D (FFB) framebuffer",
+        .class_names = { "sun-ffb" },
     },
 #ifdef CONFIG_XEN_BACKEND
     [VGA_XENFB] = {

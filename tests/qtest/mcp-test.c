@@ -18,10 +18,14 @@
  *
  * The telnet test plays a telnet server: "serial-connect" must answer
  * its options and take the telnet commands out of what it sends, and
- * what is typed must have IAC doubled and a lone CR followed by NUL.
+ * what is typed must have IAC doubled and a lone CR followed by NUL,
+ * or alone once binary is on, as QEMU's -serial telnet server asks.
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
- * the text.
+ * the text, also when the telnetd sends a greeting before its options.
+ * "serial-connect" to an open session must probe it: a server that
+ * answers keeps it, one that resets it, as a host that restarted does,
+ * gets a new one.  With new, it opens a second session.
  *
  * The steps test runs several tools in one call over MCP: it must stop
  * at the first wait that is not met or the first error, and run nothing
@@ -43,6 +47,7 @@
 #include "qemu/osdep.h"
 #include <math.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include "libqtest.h"
@@ -115,6 +120,35 @@ static char *mcp_recv(int fd)
         g_string_append_c(s, c);
     }
     return g_string_free(s, false);
+}
+
+/* Keys to a text window, such as a serial console, type characters */
+static void test_keys_text_console(void)
+{
+    static const char want[] = "aA1!_\\|~ \r\b\177\033\004\034\033[A";
+    QTestState *qts = qtest_init("-machine pc -vga none -display none"
+                                 " -chardev vc,id=c,ctrl-h=on"
+                                 " -serial chardev:c");
+    char got[sizeof(want) + 8] = "";
+    int n = 0;
+
+    qtest_qmp_send(qts, "{'execute': 'key', 'arguments': {"
+                   "'hold-ms': 1, 'delay-ms': 1, 'keys': ['a', 'shift-a', "
+                   "'1', 'shift-1', 'shift-minus', 'backslash', "
+                   "'shift-backslash', 'shift-grave_accent', 'spc', 'ret', "
+                   "'backspace', 'delete', 'esc', 'ctrl-d', "
+                   "'ctrl-backslash', 'up']}}");
+    for (int i = 0; i < 1000 && n < sizeof(got) - 1; i++) {
+        qtest_clock_step(qts, SCALE_MS);
+        while (n < sizeof(got) - 1 && (qtest_inb(qts, 0x3f8 + 5) & 1)) {
+            got[n++] = qtest_inb(qts, 0x3f8);
+        }
+    }
+    qobject_unref(qtest_qmp_receive(qts));
+    /* a text window sends CR or LF for Enter */
+    g_strdelimit(got, "\n", '\r');
+    g_assert_cmpstr(got, ==, want);
+    qtest_quit(qts);
 }
 
 static void test_keys(void)
@@ -216,9 +250,9 @@ static void vbe_write(QTestState *qts, uint16_t index, uint16_t val)
     qtest_outw(qts, VBE_DATA, val);
 }
 
-static void screen_init_machine(Screen *s, const char *machine)
+/* Set up the screen of @s->qts, a PC with -vga std */
+static void screen_setup(Screen *s)
 {
-    s->qts = qtest_initf("-machine %s -display none -vga std", machine);
     s->bus = qpci_new_pc(s->qts, NULL);
     s->dev = qpci_device_find(s->bus, QPCI_DEVFN(2, 0));
     g_assert(s->dev);
@@ -232,6 +266,12 @@ static void screen_init_machine(Screen *s, const char *machine)
     /* attribute controller: palette address source, so not blanked */
     qtest_inb(s->qts, 0x3da);
     qtest_outb(s->qts, 0x3c0, 0x20);
+}
+
+static void screen_init_machine(Screen *s, const char *machine)
+{
+    s->qts = qtest_initf("-machine %s -display none -vga std", machine);
+    screen_setup(s);
 }
 
 static void screen_init(Screen *s)
@@ -324,6 +364,57 @@ static void test_screen_change(void)
     rsp = screen_wait_reply(&s);
     ret = qdict_get_qdict(rsp, "return");
     g_assert(!qdict_get_bool(qdict_get_qdict(ret, "wait"), "matched"));
+    qobject_unref(rsp);
+
+    screen_free(&s);
+}
+
+/*
+ * A wait for a change that came just before it: it times out, as it
+ * should, but says when the screen last changed, so the agent can look
+ * instead of waiting again
+ */
+static void test_screen_change_before(void)
+{
+    Screen s;
+    QDict *rsp, *ret, *wait;
+
+    screen_init(&s);
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    screen_fill(&s, 100, 50, 40, 20, 0xffffff);
+    /* the box is seen, then a while later the agent waits */
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    g_usleep(400 * 1000);
+
+    rsp = qtest_qmp(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                    " {'until': 'change-then-stable', 'timeout-ms': 300,"
+                    " 'screenshot': false}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    wait = qdict_get_qdict(ret, "wait");
+    g_assert(!qdict_get_bool(wait, "matched"));
+    g_assert_cmpint(qdict_get_int(wait, "changed-before-ms"), >=, 400);
+    g_assert_cmpint(qdict_get_int(wait, "changed-before-ms"), <, 60000);
+    g_assert(strstr(qdict_get_str(ret, "summary"), "; the screen last changed"
+                    " "));
+    g_assert(strstr(qdict_get_str(ret, "summary"), " ms before the wait"
+                    " began"));
+    qobject_unref(rsp);
+
+    /* a wait that saw a change does not say it */
+    qtest_qmp_send(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                   " {'until': 'change', 'timeout-ms': 5000,"
+                   " 'screenshot': false}}");
+    g_usleep(300 * 1000);
+    screen_fill(&s, 100, 50, 40, 20, 0x000000);
+    rsp = screen_wait_reply(&s);
+    wait = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "wait");
+    g_assert(qdict_get_bool(wait, "matched"));
+    g_assert(!qdict_haskey(wait, "changed-before-ms"));
     qobject_unref(rsp);
 
     screen_free(&s);
@@ -539,6 +630,7 @@ typedef struct FakeGuest {
     bool one_image;             /* hw: the arrow everywhere */
     QPCIBar mmio;
     uint32_t img;               /* hw: the cursor image shown */
+    int64_t show_at;            /* hw: us when a hidden cursor shows again */
     double fx, fy;              /* the hotspot */
     int x, y;                   /* the hotspot as drawn */
     uint8_t pkt[3];
@@ -548,7 +640,12 @@ typedef struct FakeGuest {
     double lx0, ly0, lx1, ly1;
     double off_max, past_max;   /* across it, and past its end */
     double loss;                /* the right half loses this much motion */
+    bool curve;                 /* bigger packets go further, as on Mac */
+    bool hidden;                /* no pointer drawn, as one a look cannot
+                                   follow */
     bool mark;                  /* a ruler mark follows the pointer's x */
+    bool title;                 /* a GEM menu title near the top-left */
+    int title_hits;             /* ... packets that left the pointer on it */
     bool arrow;                 /* an arrow on a dithered desktop */
     bool rarrow;                /* ... X's arrow, that points up right */
     bool corner;                /* a resize pointer right of CORNER_X */
@@ -564,9 +661,24 @@ typedef struct FakeGuest {
     int menu_flips;             /* ... how often it changed */
     bool eyes;                  /* xeyes: pupils that look at the pointer */
     int ex, ey;                 /* ... where they look */
+    bool resize;                /* mwm's resize: an outline to the
+                                   pointer, and a label with its size */
+    int rx, ry;                 /* ... the outline's corner */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
+    GString *log;               /* keys and left button changes, in order */
+    bool left;                  /* ... the left button is down */
+    /*
+     * GEM: a press counts where the pointer is once the double-click
+     * time after it has passed
+     */
+    int64_t dclick_us;
+    bool gem_left;
+    int64_t press_us;           /* ... the host's clock at the press, as
+                                   lemu waits on that after it */
+    bool press_taken;
+    int press_x, press_y;       /* ... where it counts */
 } FakeGuest;
 
 #define ANIM_X          20      /* ... at the bottom left, away from moves */
@@ -734,6 +846,13 @@ static const char *const ibeam_img[] = {
 static const char *const *fake_image(const FakeGuest *g, int x, int y,
                                      int *w, int *h, int *hx, int *hy)
 {
+    if (g->resize) {
+        *w = CORNER_W;
+        *h = CORNER_H;
+        *hx = CORNER_HX;
+        *hy = CORNER_HY;
+        return corner_img;
+    }
     if (g->frame) {
         if (x < FRAME_X) {
             *w = *h = XCUR_SIZE;
@@ -802,6 +921,69 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
 #define EYE_R   13
 #define PUPIL_R 5
 
+/*
+ * mwm resizing a window: the outline from RESIZE_X0,RESIZE_Y0 to the
+ * pointer, and in the middle of the screen a label with the outline's
+ * size ("160x110"), in a 5x7 font drawn twice as big, that changes in
+ * place as the pointer moves
+ */
+#define RESIZE_X0 40
+#define RESIZE_Y0 40
+#define LABEL_X 290             /* the label's box */
+#define LABEL_Y 300
+#define LABEL_K 2               /* each dot of the font this many px */
+#define LABEL_W (8 + 42 * LABEL_K)
+#define LABEL_H (8 + 7 * LABEL_K)
+
+/* 0 to 9, then x */
+static const char *const digits_5x7[11][7] = {
+    { ".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###." },
+    { "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###." },
+    { ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####" },
+    { "#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###." },
+    { "...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#." },
+    { "#####", "#....", "####.", "....#", "....#", "#...#", ".###." },
+    { "..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###." },
+    { "#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..." },
+    { ".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###." },
+    { ".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.." },
+    { ".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#" },
+};
+
+static bool fake_resize_ink(const FakeGuest *g, int x, int y)
+{
+    char text[16];
+    int i, c, tx, ty;
+
+    if ((x == RESIZE_X0 || x == g->rx) &&
+        y >= RESIZE_Y0 && y <= g->ry) {
+        return true;
+    }
+    if ((y == RESIZE_Y0 || y == g->ry) &&
+        x >= RESIZE_X0 && x <= g->rx) {
+        return true;
+    }
+    if (x < LABEL_X || x >= LABEL_X + LABEL_W || y < LABEL_Y ||
+        y >= LABEL_Y + LABEL_H) {
+        return false;
+    }
+    if (x == LABEL_X || x == LABEL_X + LABEL_W - 1 || y == LABEL_Y ||
+        y == LABEL_Y + LABEL_H - 1) {
+        return true;
+    }
+    snprintf(text, sizeof(text), "%dx%d", g->rx - RESIZE_X0,
+             g->ry - RESIZE_Y0);
+    tx = (x - LABEL_X - 4) / LABEL_K;
+    ty = (y - LABEL_Y - 4) / LABEL_K;
+    i = tx / 6;
+    if (x < LABEL_X + 4 || i >= strlen(text) || tx % 6 == 5 ||
+        y < LABEL_Y + 4 || ty >= 7) {
+        return false;
+    }
+    c = text[i] == 'x' ? 10 : text[i] - '0';
+    return digits_5x7[c][ty][tx % 6] == '#';
+}
+
 #define MENU_X0 420             /* a menu: rows of MENU_ROW px */
 #define MENU_X1 580
 #define MENU_Y0 40
@@ -832,6 +1014,9 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
         return ink == (row == g->menu_row) ? cpu_to_le32(0xffffff) : 0;
     }
 
+    if (g->resize) {
+        return fake_resize_ink(g, x, y) ? cpu_to_le32(0xffffff) : 0;
+    }
     for (i = -1; g->eyes && i <= 1; i += 2) {
         double cx = EYES_X + i * EYE_GAP, cy = EYES_Y;
         double ux = g->ex - cx, uy = g->ey - cy, d = hypot(ux, uy);
@@ -847,6 +1032,9 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 
 #define MARK_Y  432             /* the ruler mark: 12x40 at the bottom */
 #define MARK_W  12
+#define TITLE_X0 8              /* the first menu title of a GEM menu bar */
+#define TITLE_X1 60
+#define TITLE_H  20
 #define MARK_H  40
 
 /*
@@ -864,6 +1052,7 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 #define ATI_CUR_HORZ_VERT_POSN  0x0264
 #define ATI_CUR_HORZ_VERT_OFF   0x0268
 #define ATI_CRTC_ON             0x03010600  /* 32 bpp, CRTC and cursor on */
+#define ATI_CRTC_CUR_EN         0x00010000
 #define ATI_IMG_ARROW           0x200000    /* the images in VRAM */
 #define ATI_IMG_TEXT            0x200400
 #define ATI_IMG_RESIZE          0x200800
@@ -944,6 +1133,12 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
         top = MIN(top, EYES_Y - EYE_R);
         bottom = MAX(bottom, EYES_Y + EYE_R + 1);
     }
+    if (g->resize) {
+        g->rx = nx;
+        g->ry = ny;
+        top = 0;
+        bottom = SCR_H;
+    }
     if (g->menu && fake_menu_row(nx, ny) != g->menu_row) {
         /* the row it leaves, and the one it comes to, are drawn again */
         for (i = 0; i < 2; i++) {
@@ -971,7 +1166,8 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
             int x = nx - hx + j;
             char c = img ? img[i][j] : 'W';
 
-            if (c != '.' && x >= 0 && x < SCR_W && y >= top && y < bottom) {
+            if (c != '.' && !g->hidden && x >= 0 && x < SCR_W && y >= top &&
+                y < bottom) {
                 rows[(y - top) * SCR_W + x] =
                     c == 'W' ? cpu_to_le32(0xffffff) : 0;
             }
@@ -1004,6 +1200,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     int dy = p[2] - (p[0] & 0x20 ? 256 : 0);
     double k = g->gain * (g->accel && abs(dx) + abs(dy) >= g->accel ? 2 : 1);
 
+    if (g->curve && (dx || dy)) {
+        k *= MIN(3.0, 1 + (abs(dx) + abs(dy) - 1) / 6.0);
+    }
+
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
     }
@@ -1014,6 +1214,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->title && g->fx >= TITLE_X0 && g->fx <= TITLE_X1 &&
+        g->fy < TITLE_H) {
+        g->title_hits++;        /* GEM would open that menu */
+    }
     if (g->track) {
         double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
         double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
@@ -1041,11 +1245,26 @@ static bool fake_poll(FakeGuest *g)
         uint8_t b = qtest_inb(g->s.qts, I8042_DATA);
 
         any = true;
-        if (!(st & I8042_AUX_OBF) || (!g->npkt && !(b & 0x08))) {
-            continue;           /* a key, or not the start of a packet */
+        if (!(st & I8042_AUX_OBF)) {
+            if (g->log) {
+                g_string_append_printf(g->log, "k%02x ", b);
+            }
+            continue;
+        }
+        if (!g->npkt && !(b & 0x08)) {
+            continue;           /* not the start of a packet */
         }
         g->pkt[g->npkt++] = b;
         if (g->npkt == 3) {
+            if (g->dclick_us && (g->pkt[0] & 1) && !g->gem_left) {
+                g->press_us = g_get_monotonic_time();
+                g->press_taken = false;
+            }
+            g->gem_left = g->pkt[0] & 1;
+            if (g->log && (g->pkt[0] & 1) != g->left) {
+                g->left = g->pkt[0] & 1;
+                g_string_append(g->log, g->left ? "D " : "U ");
+            }
             fake_packet(g, g->pkt);
             g->npkt = 0;
         }
@@ -1170,8 +1389,18 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
     t = g_thread_new("mcp-reply", fake_reply, g);
     while (!g_atomic_pointer_get(&g->reply)) {
         fake_anim(g);
+        if (g->show_at && g_get_monotonic_time() >= g->show_at) {
+            qpci_io_writel(g->s.dev, g->mmio, ATI_CRTC_GEN_CNTL, ATI_CRTC_ON);
+            g->show_at = 0;
+        }
         if (!fake_poll(g)) {
             qtest_clock_step(g->s.qts, SCALE_MS);
+        }
+        if (g->press_us && !g->press_taken &&
+            g_get_monotonic_time() - g->press_us >= g->dclick_us) {
+            g->press_taken = true;
+            g->press_x = g->x;
+            g->press_y = g->y;
         }
     }
     g_thread_join(t);
@@ -1278,20 +1507,23 @@ static void test_pointer_lossy(void)
     fake_click_at(&g, 120, 300, "", NULL);
     fake_click_at(&g, 600, 250, "", NULL);
 
-    /* a move alone does not look; a click where the pointer is does */
+    /*
+     * a short move alone does not look (a long one does, in big steps);
+     * a click where the pointer is does
+     */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
                    " {'x': 380, 'y': 420}}");
     qobject_unref(rsp);
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                   " {'x': 500, 'y': 60}}");
+                   " {'x': 420, 'y': 380}}");
     qobject_unref(rsp);
-    g_assert_cmpint(abs(g.x - 500) + abs(g.y - 60), >, 4);
+    g_assert_cmpint(abs(g.x - 420) + abs(g.y - 380), >, 4);
     rsp = fake_run(&g, "{'execute': 'mouse-click'}");
     g_test_message("click: %s", qdict_get_str(qdict_get_qdict(rsp, "return"),
                                               "summary"));
     qobject_unref(rsp);
-    g_assert_cmpint(abs(g.x - 500), <=, 1);
-    g_assert_cmpint(abs(g.y - 60), <=, 1);
+    g_assert_cmpint(abs(g.x - 420), <=, 1);
+    g_assert_cmpint(abs(g.y - 380), <=, 1);
 
     /* method open-loop, given: no looks, so it lands short */
     rsp = fake_run(&g, "{'execute': 'mouse-click', 'arguments':"
@@ -1304,7 +1536,7 @@ static void test_pointer_lossy(void)
      * a move further left must still go, and push it there
      */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                   " {'x': 0, 'y': 300}}");
+                   " {'x': 0, 'y': 300, 'method': 'open-loop'}}");
     qobject_unref(rsp);
     g_assert_cmpint(g.x, >, 4);
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
@@ -1344,11 +1576,30 @@ static void test_pointer_ruler(void)
 }
 
 /*
+ * GEM opens a menu when the pointer rests on its title, and the first one
+ * is near the top-left corner: homing, calibration and a move from the
+ * corner must not pass over it, or the next click only closes the menu
+ */
+static void test_pointer_menu_bar(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.title = true;
+    fake_move(&g, 195, 35, 0, NULL);
+    g_assert_cmpint(g.title_hits, ==, 0);
+    fake_move_opts(&g, 100, 300, ", 'home': 'always'", 0, NULL);
+    g_assert_cmpint(g.title_hits, ==, 0);
+    screen_free(&g.s);
+}
+
+/*
  * An arrow on a dithered desktop, as X draws it on a one-bit screen: only
  * about half of its pixels differ from the desktop, but it is not
- * symmetric, so pointer-locate must give its tip, not its middle
+ * symmetric, so pointer-locate must give its tip, not its middle.  The
+ * guest moves the pointer @gain px a count.
  */
-static void test_pointer_arrow(void)
+static void pointer_arrow(double gain)
 {
     FakeGuest g;
     g_autofree uint32_t *rows = g_new(uint32_t, SCR_W * SCR_H);
@@ -1356,7 +1607,7 @@ static void test_pointer_arrow(void)
     const char *summary;
     int x, y;
 
-    fake_init(&g, 1, 0);
+    fake_init(&g, gain, 0);
     g.arrow = true;
     for (y = 0; y < SCR_H; y++) {
         for (x = 0; x < SCR_W; x++) {
@@ -1375,6 +1626,22 @@ static void test_pointer_arrow(void)
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
     qobject_unref(rsp);
     screen_free(&g.s);
+}
+
+static void test_pointer_arrow(void)
+{
+    pointer_arrow(1);
+}
+
+/*
+ * The same, where the look's wiggle moves the arrow further than it is
+ * big, as on A/UX, which speeds up steps of 4 counts: the screen moved
+ * by an odd number of pixels is the inverse of a two-colour
+ * checkerboard, so every pixel that changed also fits such a move
+ */
+static void test_pointer_arrow_far(void)
+{
+    pointer_arrow(2);
 }
 
 /*
@@ -1735,6 +2002,72 @@ static void test_pointer_edge(void)
 }
 
 /*
+ * The root window's X just left of a window's frame: a wiggle down and
+ * right takes it onto the frame, where X shows the resize pointer, then
+ * the window's arrow, so no image moved with the mouse.  pointer-locate
+ * must wiggle the other way and find the middle of the X.
+ */
+static void test_pointer_turn(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.frame = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 120, 110, 0, NULL);
+    fake_locate_at(&g, FRAME_X - 4, 250, "the middle of the pointer image",
+                   1, 1);
+    screen_free(&g.s);
+}
+
+/*
+ * mwm resizing a window (Alt+F8): the outline's corner follows the
+ * pointer, so the pointer is part of a change too big to be one, and a
+ * label in the middle of the screen shows the size, its text changing
+ * in place with every move.  pointer-locate must not take the label for
+ * the pointer: it finds the pointer, or says it cannot.
+ */
+static void test_pointer_label(void)
+{
+    static const int at[][2] = {
+        { 200, 150 }, { 230, 190 }, { 260, 170 }, { 190, 210 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.resize = true;
+    for (i = 0; i < ARRAY_SIZE(at); i++) {
+        QDict *rsp, *ret;
+
+        fake_draw(&g, at[i][0], at[i][1]);
+        g.fx = g.x;
+        g.fy = g.y;
+        rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+        ret = qdict_get_qdict(rsp, "return");
+        if (ret) {
+            QDict *ptr = qdict_get_qdict(ret, "pointer");
+
+            g_test_message("locate: %s at %d,%d; the guest has %d,%d",
+                           qdict_get_str(ret, "summary"),
+                           (int)qdict_get_int(ptr, "x"),
+                           (int)qdict_get_int(ptr, "y"), g.x, g.y);
+            g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 3);
+            g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 3);
+        } else {
+            const char *desc = qdict_get_str(qdict_get_qdict(rsp, "error"),
+                                             "desc");
+
+            g_test_message("locate: %s; the guest has %d,%d", desc, g.x,
+                           g.y);
+            g_assert(strstr(desc, "give pointer-locate its x and y"));
+        }
+        qobject_unref(rsp);
+    }
+    screen_free(&g.s);
+}
+
+/*
  * When the user tells where the pointer is (the guest moved it, and
  * nothing could find it), lemu takes that, and moves from there
  */
@@ -1826,6 +2159,267 @@ static void test_pointer_accel(void)
     fake_init(&g, 1, 4);
     fake_move(&g, 150, 100, 0, "steps of 1 count, and a count moves 1.00");
     fake_move(&g, 90, 160, 0, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that speeds up every step bigger than one count, the more the
+ * bigger it is, as Mac OS does: in steps of one count, a move across
+ * the screen takes over 1000 steps, and each waits for the guest.  So
+ * long moves go most of the way in big steps, and look where they got
+ * to.  When the guest's mouse speed changes (Mac OS's Mouse control
+ * panel), the first look sees it, and lemu measures again.
+ */
+static void test_pointer_curve(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ret;
+    const char *summary;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    fake_move(&g, 600, 440, 1, "speeds up bigger steps, not steps of 1 count");
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 20, 'y': 30}}");
+    ret = qdict_get_qdict(rsp, "return");
+    summary = qdict_get_str(ret, "summary");
+    g_test_message("to 20,30, the guest has %d,%d in %" PRId64 " steps: %s",
+                   g.x, g.y, qdict_get_int(ret, "steps"), summary);
+    g_assert(strstr(summary, "went most of the way in steps of 16 counts"));
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <, 150);
+    g_assert_cmpint(abs(g.x - 20), <=, 1);
+    g_assert_cmpint(abs(g.y - 30), <=, 1);
+    qobject_unref(rsp);
+    fake_click_at(&g, 320, 240, "", NULL);
+
+    g_test_message("the guest's mouse goes twice as fast now");
+    g.gain = 0.8;
+    fake_move(&g, 470, 140, 1, "so lemu measured again");
+    fake_move(&g, 40, 400, 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * Where the pointer cannot be seen, as an I-beam over a text field in a
+ * Mac browser, the look after the first big steps of a move finds
+ * nothing, so lemu measures again, and that fails too: it must keep the
+ * gain it measured before, and moves after must land.
+ */
+static void test_pointer_keep_gain(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    fake_move(&g, 600, 440, 1, "speeds up bigger steps");
+    g.hidden = true;
+    fake_draw(&g, g.x, g.y);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 60, 'y': 50}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 60,50 unseen, the guest has %d,%d: %s", g.x, g.y,
+                   summary);
+    g_assert(strstr(summary, "goes by what lemu measured before, 0.4"));
+    g_assert(!strstr(summary, "taken as a pixel"));
+    qobject_unref(rsp);
+    g.hidden = false;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 500, 400, 1, NULL);
+    fake_click_at(&g, 120, 300, "", NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 610, 'y': 90}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 610,90, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "calibrated") && !strstr(summary, "homed"));
+    g_assert_cmpint(abs(g.x - 610), <=, 1);
+    g_assert_cmpint(abs(g.y - 90), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * Down a press-and-hold menu on a guest that speeds up big steps, as
+ * Mac OS does: in steps of one count, a held move down a menu took 13
+ * to 43 s.  Held moves go most of the way in big steps too, and look
+ * sideways along the row where they got to; never to the corner.  A
+ * look over a lit row may take the hotspot a few px off, as in
+ * test_pointer_menu: the row must be right.
+ */
+static void test_pointer_held_fast(void)
+{
+    static const int rows[] = { 21, 3, 16, 22 };
+    FakeGuest g;
+    QDict *rsp;
+    int i;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    fake_move(&g, 470, MENU_Y0 + MENU_ROW / 2, 1, "speeds up bigger steps");
+    /* the menu opens as the button goes down */
+    g.menu = true;
+    g.menu_row = -1;
+    fake_draw(&g, g.x, g.y);
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    for (i = 0; i < ARRAY_SIZE(rows); i++) {
+        int y = MENU_Y0 + rows[i] * MENU_ROW + MENU_ROW / 2;
+        g_autofree char *cmd =
+            g_strdup_printf("{'execute': 'mouse-move', 'arguments':"
+                            " {'x': %d, 'y': %d}}", 470 + (i % 2) * 40, y);
+        QDict *ret;
+
+        rsp = fake_run(&g, cmd);
+        ret = qdict_get_qdict(rsp, "return");
+        g_test_message("held to row %d, the guest has %d,%d in %" PRId64
+                       " steps: %s", rows[i], g.x, g.y,
+                       qdict_get_int(ret, "steps"),
+                       qdict_get_str(ret, "summary"));
+        g_assert(strstr(qdict_get_str(ret, "summary"),
+                        "went most of the way in steps of"));
+        g_assert_cmpint(qdict_get_int(ret, "steps"), <, 150);
+        g_assert_cmpint(abs(g.x - (470 + (i % 2) * 40)), <=, MENU_ROW / 2 - 2);
+        g_assert_cmpint(abs(g.y - y), <=, MENU_ROW / 2 - 2);
+        g_assert_cmpint(g.menu_row, ==, rows[i]);
+        qobject_unref(rsp);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that sped the pointer up while lemu calibrated, as a busy X
+ * may: moves after fall short.  A move without a click looks while the
+ * gain is unsure: two looks set it right, the third agrees, and then
+ * moves land without a look.
+ */
+static void test_pointer_regain(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 1.15, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.15 px");
+    g.gain = 1;
+    fake_move(&g, 500, 400, 1, "lost motion; corrected");
+    fake_move(&g, 120, 300, 1, "a count moves 1.00 px, not 1.15");
+    g_test_message("now it looks no more, nor homes");
+    fake_move(&g, 560, 120, 1, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 100, 'y': 420}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 100,420, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "looked") && !strstr(summary, "homed"));
+    g_assert_cmpint(abs(g.x - 100), <=, 1);
+    g_assert_cmpint(abs(g.y - 420), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * When lemu placed the pointer more than 10 s ago, a move looks where
+ * it is first, and homes only if the look fails: homing takes 10 s on
+ * A/UX.  The guest moved the pointer itself in the meantime.
+ */
+static void test_pointer_stale(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    g_test_message("the guest moves the pointer, then 10 s go by");
+    g.fx = 300;
+    g.fy = 200;
+    fake_draw(&g, 300, 200);
+    g_usleep(10200 * 1000);
+    fake_move(&g, 500, 400, 1, "the guest had moved it");
+    fake_move(&g, 120, 300, 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * Keys held for a shift-click or an Option-drag go down before the
+ * button and come up after it, in reverse order
+ */
+static void test_pointer_modifiers(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    uint8_t st;
+
+    fake_init(&g, 1, 0);
+    /* scancode translation on, so the keys come as set 1 */
+    qtest_outb(g.s.qts, I8042_CMD, 0x60);
+    qtest_outb(g.s.qts, I8042_DATA, 0x47);
+    g.log = g_string_new(NULL);
+
+    fake_click_at(&g, 200, 150, ", 'modifiers': 'shift'", "with shift");
+    g_assert_cmpstr(g.log->str, ==, "k2a D U kaa ");
+
+    g_string_truncate(g.log, 0);
+    fake_click_at(&g, 300, 200, ", 'modifiers': 'ctrl-alt', 'count': 2",
+                  "double left-click with ctrl-alt");
+    g_assert_cmpstr(g.log->str, ==, "k1d k38 D U D U kb8 k9d ");
+
+    g_string_truncate(g.log, 0);
+    rsp = fake_run(&g, "{'execute': 'mouse-drag', 'arguments':"
+                   " {'from': {'x': 100, 'y': 100}, 'to': {'x': 400,"
+                   " 'y': 300}, 'modifiers': 'alt'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                  "summary"), "with alt"));
+    qobject_unref(rsp);
+    g_assert_cmpstr(g.log->str, ==, "k38 D U kb8 ");
+
+    /* bad modifiers fail before anything is sent */
+    rsp = qtest_qmp(g.s.qts, "{'execute': 'mouse-click', 'arguments':"
+                    " {'modifiers': 'shift*2'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "repeat"));
+    qobject_unref(rsp);
+    rsp = qtest_qmp(g.s.qts, "{'execute': 'mouse-drag', 'arguments':"
+                    " {'from': {'x': 1, 'y': 1}, 'to': {'x': 2, 'y': 2},"
+                    " 'modifiers': 'shift-nokey'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "unknown key 'nokey'"));
+    qobject_unref(rsp);
+    st = qtest_inb(g.s.qts, I8042_STATUS);
+    g_assert(!(st & I8042_OBF));
+
+    g_string_free(g.log, true);
+    screen_free(&g.s);
+}
+
+/*
+ * GEM waits out the double-click time after a press (up to 450 ms),
+ * then takes the pointer's position for it: a drag on a window's size
+ * box that moves sooner starts inside the window, and sizes nothing
+ */
+static void test_pointer_drag_gem(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+
+    fake_init(&g, 1, 0);
+    g.dclick_us = 400 * 1000;
+    rsp = fake_run(&g, "{'execute': 'mouse-drag', 'arguments':"
+                   " {'from': {'x': 100, 'y': 100}, 'to': {'x': 400,"
+                   " 'y': 300}}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g_test_message("the press counts at %d,%d; the drag ends at %d,%d",
+                   g.press_x, g.press_y, g.x, g.y);
+    g_assert(g.press_taken);
+    g_assert_cmpint(abs(g.press_x - 100), <=, 1);
+    g_assert_cmpint(abs(g.press_y - 100), <=, 1);
+    g_assert_cmpint(abs(g.x - 400), <=, 2);
+    g_assert_cmpint(abs(g.y - 300), <=, 2);
     screen_free(&g.s);
 }
 
@@ -2209,6 +2803,63 @@ static void test_pointer_hw_cursor(void)
 }
 
 /*
+ * A guest whose count moves the pointer 2 px, as on a screen that shows
+ * its pixels doubled: a target between two places the pointer can take
+ * is reached as near as a count goes, in a few steps, not in hundreds
+ * that go to and fro around it
+ */
+static void fake_move_steps(FakeGuest *g, int x, int y, int max_steps)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                           " 'arguments': {'x': %d,"
+                                           " 'y': %d}}", x, y);
+    QDict *rsp = fake_run(g, cmd);
+    QDict *ret = qdict_get_qdict(rsp, "return");
+
+    g_assert(ret);
+    g_test_message("to %d,%d, the guest has %d,%d: %s, %" PRId64 " steps",
+                   x, y, g->x, g->y, qdict_get_str(ret, "summary"),
+                   qdict_get_int(ret, "steps"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "closed-loop"));
+    g_assert_cmpint(abs(g->x - x), <=, 1);
+    g_assert_cmpint(abs(g->y - y), <=, 1);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, max_steps);
+    qobject_unref(rsp);
+}
+
+static void test_pointer_hw_cursor_coarse(void)
+{
+    FakeGuest g;
+
+    fake_init_hw(&g, 2, 0);
+    fake_move(&g, 100, 300, 1, "homed first");
+    fake_move_steps(&g, 301, 251, 30);
+    fake_move_steps(&g, 300, 250, 30);
+    fake_move_steps(&g, 300, 250, 10);
+    fake_move_steps(&g, 41, 120, 30);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that hides its hardware cursor for a moment, as GEM does while
+ * it draws under it: a move waits for it to show again and stays in the
+ * closed loop, instead of falling back to the open loop
+ */
+static void test_pointer_hw_cursor_hidden(void)
+{
+    FakeGuest g;
+
+    fake_init_hw(&g, 1, 4);
+    fake_move(&g, 100, 300, 0, "closed-loop");
+    qpci_io_writel(g.s.dev, g.mmio, ATI_CRTC_GEN_CNTL,
+                   ATI_CRTC_ON & ~ATI_CRTC_CUR_EN);
+    g.show_at = g_get_monotonic_time() + 100 * 1000;
+    fake_move(&g, 200, 120, 0, "closed-loop");
+    g_assert_cmpint(g.show_at, ==, 0);
+    screen_free(&g.s);
+}
+
+/*
  * A guest that keeps the whole cursor image on the screen at the bottom,
  * as Solaris's m64 driver does: in the bottom-right corner the image's
  * last row is on the edge, whatever the hotspot, so homing must measure
@@ -2256,6 +2907,9 @@ static void uart_puts(QTestState *qts, const char *s)
     }
 }
 
+/* The guest's tty does not echo, as after stty -echo */
+static bool uart_noecho;
+
 /* Read a line typed into COM1, echoing it as a terminal does */
 static char *uart_gets(QTestState *qts)
 {
@@ -2271,23 +2925,28 @@ static char *uart_gets(QTestState *qts)
         }
         c = qtest_inb(qts, COM1);
         if (c == '\r') {
-            uart_puts(qts, "\r\n");
+            if (!uart_noecho) {
+                uart_puts(qts, "\r\n");
+            }
             return g_string_free(line, false);
         }
-        qtest_outb(qts, COM1, c);
+        if (!uart_noecho) {
+            qtest_outb(qts, COM1, c);
+        }
         g_string_append_c(line, c);
     }
 }
 
 /*
  * Be the shell for one serial-run: echo the line it types, then print
- * @answer, in which each "@" stands for the start of the end marker.
+ * @answer, in which each @mark stands for the start of the end marker.
  * Returns the line.
  */
-static char *shell_answer(QTestState *qts, const char *answer)
+static char *shell_answer_mark(QTestState *qts, const char *answer,
+                               char mark)
 {
     char *line = uart_gets(qts);
-    const char *m = strstr(line, "echo __lemu");
+    const char *m = g_strrstr(line, "echo __lemu");
     g_autoptr(GString) out = g_string_new(NULL);
     g_autofree char *marker = NULL;
     const char *p;
@@ -2297,7 +2956,7 @@ static char *shell_answer(QTestState *qts, const char *answer)
         marker = g_strndup(m, strchr(m, '$') - m);
     }
     for (p = answer; *p; p++) {
-        if (*p == '@') {
+        if (*p == mark) {
             g_assert(marker);
             g_string_append(out, marker);
         } else {
@@ -2306,6 +2965,12 @@ static char *shell_answer(QTestState *qts, const char *answer)
     }
     uart_puts(qts, out->str);
     return line;
+}
+
+/* The same, with "@" for the end marker */
+static char *shell_answer(QTestState *qts, const char *answer)
+{
+    return shell_answer_mark(qts, answer, '@');
 }
 
 /* serial-run with @args, the shell answering @answer; the line to @line */
@@ -2326,6 +2991,24 @@ static QDict *run(QTestState *qts, const char *args, const char *answer,
     rsp = wait_reply(qts);
     g_assert(qdict_haskey(rsp, "return"));
     return rsp;
+}
+
+/* vm-window says so when the VM has no window on the host */
+static void test_vm_window(void)
+{
+    QTestState *qts = qtest_init("-machine pc -display none");
+    QDict *rsp;
+    int raise;
+
+    for (raise = 0; raise < 2; raise++) {
+        rsp = qtest_qmp(qts, "{'execute': 'vm-window', 'arguments':"
+                        " {'raise': %i}}", raise);
+        g_assert(qdict_haskey(rsp, "error"));
+        g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                        "has no window on this host"));
+        qobject_unref(rsp);
+    }
+    qtest_quit(qts);
 }
 
 /* vm-stats measures for the time asked, at least 100 ms, every vCPU */
@@ -2406,6 +3089,93 @@ static void test_serial_expect(void)
     qtest_quit(qts);
 }
 
+/* a serial-expect with @args, which must end within @min_ms to @max_ms */
+static QDict *expect_timed(QTestState *qts, const char *args, int min_ms,
+                           int max_ms)
+{
+    QObject *a = qobject_from_json(args, &error_abort);
+    int64_t t0 = g_get_monotonic_time();
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'serial-expect',"
+                           " 'arguments': %p}", a);
+    int64_t ms = (g_get_monotonic_time() - t0) / 1000;
+
+    g_test_message("%s: %d ms", args, (int)ms);
+    g_assert(qdict_haskey(rsp, "return"));
+    g_assert_cmpint(ms, >=, min_ms);
+    g_assert_cmpint(ms, <, max_ms);
+    return rsp;
+}
+
+/* serial-expect with quiet-ms waits for the end of a redraw */
+static void test_serial_expect_quiet(void)
+{
+    QTestState *qts = serial_init();
+    QDict *rsp, *ret;
+    int64_t t0;
+    int i;
+
+    /* the output stopped before the call; the cursor moves past it all */
+    uart_puts(qts, "screen one");
+    rsp = expect_timed(qts, "{'quiet-ms': 300, 'timeout-ms': 20000}",
+                       300, 10000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "matched"));
+    g_assert(qdict_get_bool(ret, "quiet"));
+    g_assert(!qdict_haskey(ret, "match"));
+    g_assert_cmpint(qdict_get_int(ret, "cursor"), ==, 10);
+    g_assert(strstr(qdict_get_str(ret, "summary"), "screen one"));
+    qobject_unref(rsp);
+
+    /* nothing new: quiet needs some output first */
+    rsp = expect_timed(qts, "{'quiet-ms': 100, 'timeout-ms': 600}",
+                       600, 10000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(!qdict_get_bool(ret, "matched"));
+    g_assert(!qdict_haskey(ret, "quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "no 100 ms of quiet within 600 ms"));
+    qobject_unref(rsp);
+
+    /* a pattern that comes first wins */
+    uart_puts(qts, "login: ");
+    rsp = expect_timed(qts, "{'pattern': 'login: ', 'quiet-ms': 5000}",
+                       0, 5000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "matched"));
+    g_assert(!qdict_haskey(ret, "quiet"));
+    g_assert_cmpstr(qdict_get_str(ret, "match"), ==, "login: ");
+    qobject_unref(rsp);
+
+    rsp = qtest_qmp(qts, "{'execute': 'serial-expect'}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    rsp = qtest_qmp(qts, "{'execute': 'serial-expect', 'arguments':"
+                    " {'quiet-ms': 0}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+
+    /* a redraw in pieces, with gaps shorter than quiet-ms, comes whole */
+    qtest_qmp_send(qts, "{'execute': 'serial-expect', 'arguments':"
+                   " {'pattern': 'never', 'quiet-ms': 1000}}");
+    for (i = 0; i < 6; i++) {
+        g_autofree char *part = g_strdup_printf("\033[%d;1Hpart%d\r\n", i, i);
+
+        g_usleep(200 * 1000);
+        uart_puts(qts, part);
+    }
+    t0 = g_get_monotonic_time();
+    rsp = wait_reply(qts);
+    g_assert_cmpint(g_get_monotonic_time() - t0, >=, 900 * 1000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_assert(qdict_get_bool(ret, "quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "no match, but quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "part0"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "part5"));
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+
 static void test_serial_run(void)
 {
     QTestState *qts = serial_init();
@@ -2426,6 +3196,26 @@ static void test_serial_run(void)
     g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 1);
     g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
                               ", 1 line:\nls: /nope: No such file"));
+    qobject_unref(rsp);
+
+    /* a progress meter's line shows once, as the terminal shows it */
+    rsp = run(qts, "{'command': 'pkg update'}",
+              "Fetching 1%\rFetching 50%\rFetching 100%\r\n"
+              "Done\r\n@0__\r\n$ ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
+                              ", 2 lines:\nFetching 100%\nDone"));
+    qobject_unref(rsp);
+
+    /* one drawn over with backspaces, as pkg does on a console */
+    rsp = run(qts, "{'command': 'pkg refresh'}",
+              "Refreshing 1 kB\b\b\b\b2 kB\b\b\b\b10 MB\r\n"
+              "abc\b\bX\r\n@0__\r\n$ ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
+                              ", 2 lines:\nRefreshing 10 MB\naXc"));
     qobject_unref(rsp);
 
     /* output with no newline at its end */
@@ -2453,6 +3243,24 @@ static void test_serial_run(void)
     ret = qdict_get_qdict(rsp, "return");
     g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
     g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 0);
+    qobject_unref(rsp);
+
+    /* an escaped ";" or "&" at the end stays: it is a word, not an operator */
+    rsp = run(qts, "{'command': 'find . -exec ls {} \\\\;'}",
+              "@0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "find . -exec ls {} \\; ; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+    rsp = run(qts, "{'command': 'echo one \\\\&'}", "one &\r\n@0__\r\n$ ",
+              &line);
+    g_assert(g_str_has_prefix(line, "echo one \\& ; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+    /* after "\\" the ";" is the operator again */
+    rsp = run(qts, "{'command': 'echo a\\\\\\\\;'}", "a\\\r\n@0__\r\n$ ",
+              &line);
+    g_assert(g_str_has_prefix(line, "echo a\\\\; echo __lemu"));
+    g_free(line);
     qobject_unref(rsp);
 
     /* csh reads "$?__" as "is __ set?"; the agent is told to say csh */
@@ -2490,6 +3298,54 @@ static void test_serial_run(void)
     g_free(shell_answer(qts, "@0__\r\n$ "));
     qobject_unref(wait_reply(qts));
 
+    /*
+     * An old sh leaves out the rest of a line after an error in cd: its
+     * prompt comes back with no end marker, and that ends the command
+     */
+    uart_puts(qts, "\r\nhost # ");
+    rsp = run(qts, "{'command': 'cd /nope && ls', 'timeout-ms': 20000}",
+              "/nope: bad directory\r\nhost # ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "done"));
+    g_assert(!qdict_haskey(ret, "exit-status"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "back at the prompt"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
+                              ", 1 line:\n/nope: bad directory"));
+    qobject_unref(rsp);
+
+    /* the same prompt in the middle of the output does not end it */
+    rsp = run(qts, "{'command': 'cat f'}", "host # \r\nx\r\n@0__\r\nhost # ",
+              NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+    qobject_unref(rsp);
+
+    /*
+     * Output that ends with the prompt for a moment goes on: a slow
+     * serial line in the middle of a file with "# " comment lines
+     */
+    {
+        g_autofree char *typed = NULL, *marker = NULL, *rest = NULL;
+        const char *m;
+
+        qtest_qmp_send(qts, "{'execute': 'serial-run', 'arguments':"
+                       " {'command': 'cat g'}}");
+        typed = shell_answer(qts, "# a\r\nhost # ");
+        g_usleep(300 * 1000);
+        m = g_strrstr(typed, "echo __lemu");
+        g_assert(m);
+        m += strlen("echo ");
+        marker = g_strndup(m, strchr(m, '$') - m);
+        rest = g_strdup_printf("b\r\n%s0__\r\nhost # ", marker);
+        uart_puts(qts, rest);
+        rsp = wait_reply(qts);
+        ret = qdict_get_qdict(rsp, "return");
+        g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+        g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+        qobject_unref(rsp);
+    }
+
     /* a command that is still running at the timeout */
     rsp = run(qts, "{'command': 'sleep 99', 'timeout-ms': 300}", "", NULL);
     ret = qdict_get_qdict(rsp, "return");
@@ -2503,6 +3359,97 @@ static void test_serial_run(void)
     g_assert(qdict_haskey(rsp, "error"));
     qobject_unref(rsp);
     g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+
+    qtest_quit(qts);
+}
+
+/*
+ * A command with '#' or '@': serial-run first types a line that shows
+ * what the tty does with them.  Old Unix takes them as the erase and kill
+ * keys, and a '\' before one makes it an ordinary character.  In the
+ * answers "%" stands for the end marker.
+ */
+static QDict *run_tty(QTestState *qts, const char *args, const char *probe,
+                      const char *answer, char **line)
+{
+    char *typed;
+
+    qtest_qmp_send(qts, "{'execute': 'serial-run', 'arguments': %p}",
+                   qobject_from_json(args, &error_abort));
+    typed = shell_answer_mark(qts, probe, '%');
+    g_assert(g_str_has_prefix(typed, "echo __lemuk_@echo __lemue_"));
+    g_free(typed);
+    if (answer) {
+        *line = shell_answer_mark(qts, answer, '%');
+    }
+    return wait_reply(qts);
+}
+
+static void test_serial_run_tty(void)
+{
+    QTestState *qts = serial_init();
+    QDict *rsp, *ret;
+    char *line;
+
+    /* a modern tty: the command goes as it is */
+    rsp = run_tty(qts, "{'command': \"grep -c '^#' f; echo u@h\"}",
+                  "__lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__\r\n"
+                  "%0__\r\n$ ", "3\r\nu@h\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "grep -c '^#' f; echo u@h; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "the tty takes"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
+    qobject_unref(rsp);
+
+    /* the same after stty -echo: the first line is output, not the echo */
+    uart_noecho = true;
+    rsp = run_tty(qts, "{'command': \"grep -c '^#' f; echo u@h\"}",
+                  "__lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__\r\n"
+                  "%0__\r\n$ ", "3\r\nu@h\r\n%0__\r\n$ ", &line);
+    uart_noecho = false;
+    g_assert(g_str_has_prefix(line, "grep -c '^#' f; echo u@h; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
+    qobject_unref(rsp);
+
+    /* System V's own keys: a '\' before each, also after the user's '\' */
+    rsp = run_tty(qts, "{'command': \"echo u@h 'a\\\\#b'\"}",
+                  "__lemue_#@ echo __lemuf_y__\r\n%0__\r\n$ ",
+                  "u@h a\\#b\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "echo u\\@h 'a\\\\#b'; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "the tty takes # and @ as its erase and kill keys"));
+    qobject_unref(rsp);
+
+    /* only '#' is special: '@' stays as it is */
+    rsp = run_tty(qts, "{'command': 'echo a#b c@d'}",
+                  "__lemuk_@echo __lemue_#\\@ echo __lemuf_y__\r\n"
+                  "%0__\r\n$ ", "a#b c@d\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "echo a\\#b c@d; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(strstr(qdict_get_str(ret, "summary"), "# as its erase key"));
+    qobject_unref(rsp);
+
+    /* the '\' does not help: the command is not typed at all */
+    rsp = run_tty(qts, "{'command': 'echo a#b'}",
+                  "__lemuf_y__\r\n%0__\r\n$ ", NULL, NULL);
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "stty erase"));
+    qobject_unref(rsp);
+    g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+
+    /* not a Unix shell: no test line */
+    rsp = run(qts, "{'command': 'x #1', 'shell': 'none', 'prompt': '^ok $'}",
+              "ok ", &line);
+    g_assert_cmpstr(line, ==, "x #1");
+    g_free(line);
+    qobject_unref(rsp);
 
     qtest_quit(qts);
 }
@@ -2578,6 +3525,131 @@ static void test_serial_run_cancel(void)
     rmdir(dir);
 }
 
+/* A serial-run over MCP on @fd as call @id: @args as JSON */
+static void mcp_serial_run(int fd, int id, const char *args)
+{
+    g_autofree char *msg = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"serial-run\", \"arguments\": %s}}",
+        id, args);
+
+    mcp_send(fd, msg);
+}
+
+/* serial-run's error after @args, with nothing typed */
+static void run_error(QTestState *qts, const char *args, const char *want)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'serial-run', 'arguments': %p}",
+                           qobject_from_json(args, &error_abort));
+    const char *desc;
+
+    g_assert(qdict_haskey(rsp, "error"));
+    desc = qdict_get_str(qdict_get_qdict(rsp, "error"), "desc");
+    if (!strstr(desc, want)) {
+        g_test_message("error: %s", desc);
+        g_assert_not_reached();
+    }
+    qobject_unref(rsp);
+    g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+}
+
+/*
+ * A command that hangs (an NFS mount), and a serial-write after it was
+ * typed: the caller took the terminal over, and the shell may have
+ * thrown the line away.  A call that still waits for its end gives up
+ * its turn to the next serial-run, and after its timeout the next one
+ * does not wait for that end either.  Without a serial-write the next
+ * one waits, and says what for.  A cancel ends the wait and the turn.
+ */
+static void test_serial_run_takeover(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mcp-test-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "mcp.sock", NULL);
+    QTestState *qts;
+    QDict *rsp, *ret;
+    char *line;
+    gint64 t0;
+    int fd;
+
+    qts = qtest_initf("-machine pc -display none -serial null "
+                      "-mcp unix:%s,server=on,wait=off", path);
+    fd = mcp_connect(path);
+    mcp_send(fd, "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": "
+             "\"initialize\", \"params\": {\"protocolVersion\": "
+             "\"2025-11-25\", \"capabilities\": {}, \"clientInfo\": "
+             "{\"name\": \"mcp-test\", \"version\": \"1\"}}}");
+    g_free(mcp_recv(fd));
+
+    /* the call times out after the serial-write */
+    mcp_serial_run(fd, 2, "{\"command\": \"mount h:/a /a\", "
+                   "\"timeout-ms\": 1500}");
+    line = uart_gets(qts);
+    g_assert(g_str_has_prefix(line, "mount h:/a /a; echo __lemu"));
+    g_free(line);
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x7f'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x7f);
+    uart_puts(qts, "\r\n# ");
+    line = mcp_recv(fd);
+    g_assert(strstr(line, "still running after"));
+    g_assert(strstr(line, "the next serial-run does not wait for it"));
+    g_free(line);
+    t0 = g_get_monotonic_time();
+    rsp = run(qts, "{'command': 'true'}", "@0__\r\n# ", &line);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 3 * G_USEC_PER_SEC);
+    g_assert(g_str_has_prefix(line, "true; echo __lemu"));
+    g_free(line);
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(rsp, "return"),
+                                  "exit-status"), ==, 0);
+    qobject_unref(rsp);
+
+    /* the call still waits: the next serial-run takes the port over */
+    mcp_serial_run(fd, 3, "{\"command\": \"mount h:/b /b\", "
+                   "\"timeout-ms\": 60000}");
+    g_free(uart_gets(qts));
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x7f'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x7f);
+    uart_puts(qts, "\r\n# ");
+    t0 = g_get_monotonic_time();
+    rsp = run(qts, "{'command': 'echo hi'}", "hi\r\n@0__\r\n# ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\nhi"));
+    qobject_unref(rsp);
+    line = mcp_recv(fd);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 10 * G_USEC_PER_SEC);
+    g_assert(strstr(line, "another serial-run took the port over"));
+    g_free(line);
+
+    /* no serial-write: the next waits for its turn, and says what for */
+    mcp_serial_run(fd, 4, "{\"command\": \"mount h:/c /c\", "
+                   "\"timeout-ms\": 60000}");
+    g_free(uart_gets(qts));
+    run_error(qts, "{'command': 'true', 'timeout-ms': 300}",
+              "another serial-run still waits on serial0 for the end of "
+              "the line it typed (pattern \"__lemu");
+
+    /* a cancel ends that wait; the command itself runs on */
+    mcp_send(fd, "{\"jsonrpc\": \"2.0\", \"method\": "
+             "\"notifications/cancelled\", \"params\": {\"requestId\": 4}}");
+    run_error(qts, "{'command': 'true', 'timeout-ms': 1000}",
+              "the command that serial-run typed before is still running");
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x03'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x03);
+    uart_puts(qts, "^C\r\n# ");
+    rsp = run(qts, "{'command': 'true'}", "@0__\r\n# ", NULL);
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(rsp, "return"),
+                                  "exit-status"), ==, 0);
+    qobject_unref(rsp);
+
+    close(fd);
+    qtest_quit(qts);
+    unlink(path);
+    rmdir(dir);
+}
+
 #define TN_IAC     "\xff"
 #define TN_DONT    "\xfe"
 #define TN_DO      "\xfd"
@@ -2586,8 +3658,10 @@ static void test_serial_run_cancel(void)
 #define TN_SB      "\xfa"
 #define TN_NOP     "\xf1"
 #define TN_SE      "\xf0"
+#define TN_BINARY  "\x00"
 #define TN_ECHO    "\x01"
 #define TN_SGA     "\x03"
+#define TN_TM      "\x06"
 #define TN_TTYPE   "\x18"
 #define TN_NAWS    "\x1f"
 #define TN_NEWENV  "\x27"
@@ -2697,14 +3771,90 @@ static gpointer telnet_server(gpointer opaque)
     TN_SEND(fd, "bye\r\n");
     close(fd);
 
-    /* the second session ends from the client's side */
+    /*
+     * The second session asks for binary, as QEMU's telnet server does:
+     * a CR goes alone.  Then it ends from the client's side.
+     */
     fd = telnet_accept(ts->fd);
-    TN_SEND(fd, "again\r\nlogin: ");
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA
+                TN_IAC TN_WILL TN_BINARY TN_IAC TN_DO TN_BINARY
+                "again\r\nlogin: ");
+    if (!TN_EXPECT(ts, fd, "binary answers",
+                   TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA
+                   TN_IAC TN_DO TN_BINARY TN_IAC TN_WILL TN_BINARY) ||
+        !TN_EXPECT(ts, fd, "a CR alone", "root\r")) {
+        goto out;
+    }
     if (recv(fd, &c, 1, 0) != 0) {
         ts->failed = g_strdup("serial-connect close left the session open");
     }
 out:
     close(fd);
+    return NULL;
+}
+
+/* A short greeting: the options QEMU's telnet server asks, then @text */
+static bool telnet_greet(TelnetServer *ts, int fd, const char *text)
+{
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA);
+    telnet_send(fd, text, strlen(text));
+    return TN_EXPECT(ts, fd, "option answers",
+                     TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA);
+}
+
+/* Drop the connection with a reset, as a host that restarted answers */
+static void telnet_reset(int fd)
+{
+    struct linger l = { .l_onoff = 1, .l_linger = 0 };
+
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+    close(fd);
+}
+
+static gpointer telnet_probe_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd1, fd2 = -1, fd3 = -1;
+    char c;
+
+    fd1 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd1, "first\r\nlogin: ")) {
+        goto out;
+    }
+    /* connecting again: a probe, which this server answers */
+    if (!TN_EXPECT(ts, fd1, "a probe", TN_IAC TN_DO TN_TM)) {
+        goto out;
+    }
+    TN_SEND(fd1, TN_IAC TN_WILL TN_TM);
+    /* new: a second session to the same port */
+    fd2 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd2, "second\r\n$ ")) {
+        goto out;
+    }
+    /* a probe again, with no answer to the WILL before it: a reset */
+    if (!TN_EXPECT(ts, fd1, "a second probe", TN_IAC TN_DO TN_TM)) {
+        goto out;
+    }
+    telnet_reset(fd1);
+    fd1 = -1;
+    fd3 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd3, "back\r\nlogin: ")) {
+        goto out;
+    }
+    /* close ends the first open session, then the other */
+    if (recv(fd3, &c, 1, 0) != 0 || recv(fd2, &c, 1, 0) != 0) {
+        ts->failed = g_strdup("serial-connect close left a session open");
+    }
+out:
+    if (fd1 >= 0) {
+        close(fd1);
+    }
+    if (fd2 >= 0) {
+        close(fd2);
+    }
+    if (fd3 >= 0) {
+        close(fd3);
+    }
     return NULL;
 }
 
@@ -2822,9 +3972,12 @@ static void test_serial_telnet(void)
     qobject_unref(telnet_ok(qts, "serial-write",
                             telnet_args("port", "telnet0", "text",
                                         "a\\r\\nb\\xff")));
+    /* a pause after each of the 5 characters, and after the last one */
     args = telnet_args("port", "telnet0", "text", "x\\r\\ny\\r");
-    qdict_put_int(args, "char-delay-ms", 1);
+    qdict_put_int(args, "char-delay-ms", 50);
+    start = g_get_monotonic_time();
     qobject_unref(telnet_ok(qts, "serial-write", args));
+    g_assert_cmpint(g_get_monotonic_time() - start, >=, 5 * 50 * 1000);
 
     /* the server says bye and hangs up: the wait ends at once */
     start = g_get_monotonic_time();
@@ -2845,11 +3998,26 @@ static void test_serial_telnet(void)
     ret = telnet_ok(qts, "serial-read", args);
     telnet_summary(ret, "line1\r\na\rb\xef\xbf\xbd" "c\r\nlogin: bye\r\n");
 
-    /* a new session on the same port, then closed from here */
+    /* tail: the last bytes the port printed, whatever the cursor is */
+    args = telnet_args("port", "telnet0", NULL, NULL);
+    qdict_put_int(args, "max-bytes", 5);
+    qdict_put_bool(args, "tail", true);
+    qdict_put_bool(args, "strip-ansi", false);
+    ret = telnet_ok(qts, "serial-read", args);
+    telnet_summary(ret, ":\nbye\r\n");
+    args = telnet_args("port", "telnet0", NULL, NULL);
+    qdict_put_int(args, "cursor", 0);
+    qdict_put_bool(args, "tail", true);
+    telnet_error(qts, "serial-read", args, "give cursor or tail, not both");
+
+    /* a new session on the same port, in binary, then closed from here */
     ret = telnet_ok(qts, "serial-connect",
                     telnet_args("address", addr, NULL, NULL));
     g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
     telnet_summary(ret, "again");
+    qobject_unref(telnet_ok(qts, "serial-write",
+                            telnet_args("port", "telnet0", "text",
+                                        "root\\r")));
     args = telnet_args("address", addr, NULL, NULL);
     qdict_put_bool(args, "close", true);
     telnet_summary(telnet_ok(qts, "serial-connect", args),
@@ -2884,6 +4052,64 @@ static void test_serial_telnet(void)
     telnet_error(qts, "serial-connect", args, "no telnet session");
     telnet_error(qts, "serial-connect", telnet_args("address", "", NULL, NULL),
                  "is not host:port");
+    qtest_quit(qts);
+}
+
+static void test_serial_telnet_probe(void)
+{
+    TelnetServer ts = { 0 };
+    QTestState *qts = qtest_init("-machine none -display none");
+    g_autofree char *addr = NULL;
+    QDict *args, *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", telnet_probe_server, &ts);
+    addr = g_strdup_printf("%d", ts.port);
+
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    telnet_summary(ret, "first");
+
+    /* the server answers the probe: the session stays */
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    telnet_summary(ret, "already connected");
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "new", true);
+    ret = telnet_ok(qts, "serial-connect", args);
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet1");
+    telnet_summary(ret, "second");
+
+    /* the server forgot the first session: a new one takes its place */
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "the old session was dead ("));
+    telnet_summary(ret, "back");
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    telnet_summary(telnet_ok(qts, "serial-connect", args),
+                   "telnet0: closed the session");
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    telnet_summary(telnet_ok(qts, "serial-connect", args),
+                   "telnet1: closed the session");
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    qdict_put_bool(args, "new", true);
+    telnet_error(qts, "serial-connect", args, "not both");
     qtest_quit(qts);
 }
 
@@ -2974,6 +4200,90 @@ static void test_record_calls(void)
     }
     g_assert_cmpint(n, ==, 2);         /* the screenshot and the stop */
     qobject_unref(sc);
+    unlink(json);
+    unlink(avi);
+    steps_vm_stop(&v);
+}
+
+static int64_t record_skipped_ms(StepsVm *v)
+{
+    QDict *rsp = qtest_qmp(v->qts, "{'execute': 'record', 'arguments':"
+                           " {'action': 'status'}}");
+    QDict *ret = qdict_get_qdict(rsp, "return");
+    int64_t ms;
+
+    g_assert(ret);
+    ms = qdict_get_try_int(ret, "skipped-ms", 0);
+    qobject_unref(rsp);
+    return ms;
+}
+
+/*
+ * Send @tool with @args (JSON) and step the guest's clock by @steps times
+ * 50 ms while it runs.  Returns how much the recorder has skipped then.
+ */
+static int64_t mcp_tool_step(StepsVm *v, int id, const char *tool,
+                             const char *args, int steps)
+{
+    g_autofree char *req = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"%s\", \"arguments\": %s}}",
+        id, tool, args);
+    GPollFD pfd = { .fd = v->fd, .events = G_IO_IN };
+    g_autofree char *line = NULL;
+    int64_t skipped;
+    int i;
+
+    mcp_send(v->fd, req);
+    g_usleep(200 * 1000);               /* the call has begun */
+    for (i = 0; i < steps; i++) {
+        qtest_clock_step(v->qts, 50 * SCALE_MS);
+    }
+    skipped = record_skipped_ms(v);
+    /* the input tools wait by the guest's clock: let the call end */
+    while (g_poll(&pfd, 1, 10) == 0) {
+        qtest_clock_step(v->qts, 50 * SCALE_MS);
+    }
+    line = mcp_recv(v->fd);
+    g_test_message("%s: %s", tool, line);
+    g_assert(strstr(line, "\"isError\": false"));
+    return skipped;
+}
+
+/*
+ * skip-still-ms leaves out the time a call only waits on a still screen,
+ * and keeps the time a call acts
+ */
+static void test_record_skip(void)
+{
+    g_autofree char *base = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *start = NULL;
+    g_autofree char *avi = NULL;
+    int64_t skipped, before;
+    StepsVm v;
+
+    steps_vm_start(&v, "-machine pc -vga std");
+    base = g_build_filename(v.dir, "take", NULL);
+    json = g_strdup_printf("%s.json", base);
+    avi = g_strdup_printf("%s.avi", base);
+    start = g_strdup_printf("{\"action\": \"start\", \"file\": \"%s\", "
+                            "\"skip-still-ms\": 500}", base);
+    mcp_tool_ok(v.fd, 2, "record", start);
+    /* 5 s of the guest's time in each wait */
+    skipped = mcp_tool_step(&v, 3, "wait-screen", "{\"until\": \"change\", "
+                            "\"timeout-ms\": 3000}", 100);
+    g_assert_cmpint(skipped, >=, 3000);
+    before = skipped;
+    skipped = mcp_tool_step(&v, 4, "serial-expect", "{\"pattern\": "
+                            "\"never\", \"timeout-ms\": 3000}", 100);
+    g_assert_cmpint(skipped - before, >=, 3000);
+    /* a key held down is an action: 2 s of it stay in the video */
+    before = record_skipped_ms(&v);
+    skipped = mcp_tool_step(&v, 5, "key", "{\"keys\": [\"a\"], "
+                            "\"hold-ms\": 4000}", 40);
+    g_assert_cmpint(skipped - before, <=, 200);
+    mcp_tool_ok(v.fd, 6, "record", "{\"action\": \"stop\"}");
     unlink(json);
     unlink(avi);
     steps_vm_stop(&v);
@@ -3246,6 +4556,14 @@ static void test_steps(void)
     g_assert(is_error);
     steps_has(text, "at least one step", true);
     g_free(text);
+    /* a "then" beside "args" would run the step without its wait */
+    text = steps_call(v.fd, 12, "[{\"tool\": \"key\", \"args\": "
+                      "{\"keys\": [\"ret\"]}, \"then\": {\"wait\": "
+                      "\"text\", \"text\": \"x\"}}]", &is_error, &image,
+                      &json);
+    g_assert(is_error);
+    steps_has(text, "put 'then' in 'args'", true);
+    g_free(text);
 
     steps_vm_stop(&v);
 }
@@ -3441,6 +4759,11 @@ static void test_screen_text_none(void)
     g_assert_cmpint(g_get_monotonic_time() - start, <, 30 * G_USEC_PER_SEC);
     text_error(qtest_qmp(qts, "{'execute': 'screen-text'}"),
                "has no text mode; use screenshot");
+    text_error(qtest_qmp(qts, "{'execute': 'type-text', 'arguments':"
+                         " {'text': 'ls\\n', 'then': {'wait': 'text',"
+                         " 'text': '$'}}}"),
+               "nothing was sent: console 0 has no text mode for then.wait"
+               " \"text\"; use then.wait \"change-then-stable\"");
     qtest_quit(qts);
 }
 
@@ -3777,10 +5100,18 @@ static void test_debug_registers(void)
     debug_summary_has(ret, "Memory at 0x1000:\n");
     qobject_unref(ret);
 
+    /* sp is the stack pointer on every CPU, as pc is the pc: esp here */
+    ret = debug_ok(qts, "debug-step", "{'memory': ["
+                   " {'address': 'sp-4', 'words': 1},"
+                   " {'address': 'u32(SP) + 4', 'words': 1}]}");
+    debug_summary_has(ret, "Memory at sp-4 = 0x7bfc:\n");
+    debug_summary_has(ret, "Memory at u32(SP) + 4 = 0x7c04:\n");
+    qobject_unref(ret);
+
     debug_check_error(qts, "debug-step", "{'memory': [{'address': 'foo'}]}",
                       "'foo' is not a number, a register or a symbol"
                       " (debug-symbols loads them); the registers are pc,"
-                      " eax, ecx");
+                      " sp (esp), eax, ecx");
     debug_check_error(qts, "debug-step",
                       "{'memory': [{'address': 'esp+0xzz'}]}",
                       "'0xzz' is not a number");
@@ -3790,6 +5121,31 @@ static void test_debug_registers(void)
     debug_check_error(qts, "debug-step",
                       "{'memory': [{'address': '1+2+3+4+5'}]}",
                       "more than 4 parts");
+
+    /*
+     * A pointer in memory, as in a condition: the code's mov esi holds
+     * 0xf0040 at 0xf0002
+     */
+    ret = debug_ok(qts, "debug-step", "{'memory': ["
+                   " {'address': 'u32[pc-10]', 'string': true},"
+                   " {'address': 'u32[esi-0x3e] + 4', 'string': true},"
+                   " {'address': 'u16(esi) * 2', 'words': 1},"
+                   " {'address': 'esi / (eax & 0)'}]}");
+    debug_summary_has(ret, "String at u32[pc-10] = 0xf0040: "
+                      "\"Hi, \\\"MCP\\\"\\n\\x01\"\n");
+    debug_summary_has(ret, "String at u32[esi-0x3e] + 4 = 0xf0044: "
+                      "\"\\\"MCP\\\"\\n\\x01\"\n");
+    debug_summary_has(ret, "Memory at u16(esi) * 2 = 0x80:\n");
+    debug_summary_has(ret, "Memory at esi / (eax & 0): it divided by"
+                      " zero\n");
+    qobject_unref(ret);
+    debug_check_error(qts, "debug-step",
+                      "{'memory': [{'address': 'u32[esp'}]}",
+                      "memory address 'u32[esp': a ']' is missing");
+    debug_check_error(qts, "debug-step",
+                      "{'memory': [{'address': 'u32[esp] = 1'}]}",
+                      "memory address 'u32[esp] = 1': '= 1' does not fit"
+                      " there; compare with ==");
     qtest_quit(qts);
     unlink(bios);
 }
@@ -4192,8 +5548,8 @@ static void test_debug_dma(void)
                    " 'physical': true}, 'timeout-ms': 100}");
     debug_summary_has(ret, "no CPU wrote to physical 0xd0000000, and no"
                       " device wrote to physical 0xd0000000 in 0.1 s;");
-    debug_summary_has(ret, "\n\nNo device was at physical 0xd0000000 as the"
-                      " run began.");
+    debug_summary_has(ret, "\n\nNo device was at physical 0xd0000000 during"
+                      " the run.");
     g_assert(!strstr(qdict_get_str(ret, "summary"), "address spaces are"));
     qobject_unref(ret);
 
@@ -4284,7 +5640,7 @@ static void test_debug_ports(void)
     ret = debug_ok(qts, "debug-run", "{'watch': {'address': '0x2f8',"
                    " 'space': 'I/O'}, 'timeout-ms': 100}");
     g_assert(!qdict_get_bool(ret, "reached"));
-    debug_summary_has(ret, "\n\nNo device was at I/O 0x2f8 as the run began."
+    debug_summary_has(ret, "\n\nNo device was at I/O 0x2f8 during the run."
                       " The address spaces are: ");
     debug_summary_has(ret, "I/O, ");
     debug_summary_has(ret, "; hmp's \"info mtree\" shows what each holds.");
@@ -4313,6 +5669,135 @@ static void test_debug_ports(void)
     debug_summary_has(ret, "#1 CPU 0 at 0xf001c wrote 0x0 to I/O 0x514: 4"
                       " bytes at 0x0 in fwcfg.dma (fw_cfg_io) (in the block"
                       " of code that ended here)\n");
+    qobject_unref(ret);
+    qtest_quit(qts);
+    unlink(bios);
+}
+
+/*
+ * A BIOS that counts at DMA_COUNTER as it loops, and when the byte at
+ * DMA_GO is set, maps the bus master registers of the PIIX3's IDE
+ * (00:01.1, BAR 4) at I/O 0xc100, as a BIOS does, then writes to the
+ * first channel's PRD address at 0xc104.  At f000:0000, after a far
+ * jump:
+ *
+ *  0000  xor ax,ax / mov ds,ax
+ *  0004  inc word [8000]                 loop
+ *  0008  cmp byte [8002],0
+ *  000d  je 0004
+ *  000f  mov byte [8002],0
+ *  0014  mov dx,0cf8 / mov eax,80000920
+ *  001d  out dx,eax                      00:01.1, BAR 4
+ *  001f  mov dx,0cfc / mov eax,0000c100
+ *  0028  out dx,eax
+ *  002a  mov dx,0cf8 / mov eax,80000904
+ *  0033  out dx,eax                      its command register
+ *  0035  mov dx,0cfc / mov ax,0001
+ *  003b  out dx,ax                       I/O on: the BAR is mapped
+ *  003c  mov dx,c104 / mov eax,12345678
+ *  0045  out dx,eax
+ *  0047  jmp 0004
+ */
+#define BMDMA_PRD       0xc104
+#define PIIX_IDE_CMD    0x80000904      /* 00:01.1, PCI_COMMAND */
+
+static char *debug_bios_bar(void)
+{
+    static const uint8_t code[] = {
+        0x31, 0xc0, 0x8e, 0xd8,
+        0xff, 0x06, 0x00, 0x80,
+        0x80, 0x3e, 0x02, 0x80, 0x00,
+        0x74, 0xf5,
+        0xc6, 0x06, 0x02, 0x80, 0x00,
+        0xba, 0xf8, 0x0c, 0x66, 0xb8, 0x20, 0x09, 0x00, 0x80,
+        0x66, 0xef,
+        0xba, 0xfc, 0x0c, 0x66, 0xb8, 0x00, 0xc1, 0x00, 0x00,
+        0x66, 0xef,
+        0xba, 0xf8, 0x0c, 0x66, 0xb8, 0x04, 0x09, 0x00, 0x80,
+        0x66, 0xef,
+        0xba, 0xfc, 0x0c, 0xb8, 0x01, 0x00,
+        0xef,
+        0xba, 0x04, 0xc1, 0x66, 0xb8, 0x78, 0x56, 0x34, 0x12,
+        0x66, 0xef,
+        0xeb, 0xbb,
+    };
+
+    return debug_bios_code(code, sizeof(code));
+}
+
+/* Turn the I/O decoding of the PIIX3's IDE on or off, from qtest */
+static void debug_ide_io(QTestState *qts, bool on)
+{
+    qtest_outl(qts, 0xcf8, PIIX_IDE_CMD);
+    qtest_outw(qts, 0xcfc, on);
+}
+
+/*
+ * A watch follows the memory map during the run: a device mapped at the
+ * watched port after the run began is watched, as when the guest sets a
+ * PCI BAR; one taken away is not
+ */
+static void test_debug_ports_mapped(void)
+{
+    g_autofree char *bios = debug_bios_bar();
+    QTestState *qts;
+    QDict *ret, *watch, *dev;
+
+    qts = qtest_initf("-accel tcg -machine pc -nodefaults -vga none "
+                      "-bios %s -S", bios);
+
+    /* the guest maps the BAR, then writes there: in its vCPU's thread */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 20000}");
+    qtest_writeb(qts, DMA_GO, 1);
+    ret = debug_wait_ok(qts);
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    g_assert_cmpstr(qdict_get_str(watch, "address"), ==, "0xc104");
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x12345678");
+    g_assert_cmpstr(qdict_get_str(watch, "region"), ==, "bmdma (piix3-ide)");
+    g_assert(!qdict_haskey(watch, "device"));
+    g_assert_cmpstr(qdict_get_str(ret, "pc"), ==, "0xf0047");
+    debug_summary_has(ret, "CPU 0 wrote 0x12345678 to I/O 0xc104: 4 bytes"
+                      " at 0x0 in bmdma (piix3-ide); the VM is stopped");
+    debug_summary_has(ret, "\n\nNo device was at I/O 0xc104 as the run"
+                      " began; during the run, bmdma (piix3-ide) was mapped"
+                      " there, and the watch saw its accesses there.");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "address spaces are"));
+    qobject_unref(ret);
+
+    /* taken away from the main loop: a write there finds nothing */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 20000}");
+    debug_ide_io(qts, false);
+    qtest_outl(qts, BMDMA_PRD, 0x87654321);
+    ret = debug_wait_ok(qts);
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    dev = qdict_get_qdict(watch, "device");
+    g_assert(dev);
+    g_assert_cmpstr(qdict_get_str(dev, "from"), ==, "main-loop");
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x87654321");
+    debug_summary_has(ret, "a device wrote 0x87654321 to I/O 0xc104 from"
+                      " the main loop, where nothing is;");
+    debug_summary_has(ret, "\n\nDuring the run, bmdma (piix3-ide) was taken"
+                      " away from I/O 0xc104: the watch saw none of its"
+                      " accesses after that.");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "No device was"));
+    qobject_unref(ret);
+
+    /* mapped from the main loop, and nobody writes: the time runs out */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 1000}");
+    debug_ide_io(qts, true);
+    ret = debug_wait_ok(qts);
+    g_assert(!qdict_get_bool(ret, "reached"));
+    g_assert(qdict_get_bool(ret, "running"));
+    debug_summary_has(ret, "no CPU wrote to I/O 0xc104, and no device wrote"
+                      " to I/O 0xc104 in 1.0 s; the VM keeps running");
+    debug_summary_has(ret, "\n\nNo device was at I/O 0xc104 as the run"
+                      " began; during the run, bmdma (piix3-ide) was mapped"
+                      " there, and the watch saw its accesses there.");
     qobject_unref(ret);
     qtest_quit(qts);
     unlink(bios);
@@ -4387,6 +5872,71 @@ static void test_debug_mmio(void)
                       " physical 0xb8001 (last 0x");
     debug_summary_has(ret, "#1 CPU 0 at 0xf0005 wrote 0x41 to physical"
                       " 0xb8000: a byte at 0x18000 in vga-lowmem (VGA)");
+    qobject_unref(ret);
+    qtest_quit(qts);
+    unlink(bios);
+}
+
+/*
+ * A BIOS that goes to protected mode, then reads the version of the APIC
+ * and writes its timer, in a loop.  At f000:0000, after a far jump:
+ *
+ *  0000  cli / lgdt cs:[0048]
+ *  0008  mov eax,cr0 / or al,1 / mov cr0,eax
+ *  0010  jmp 0008:000f0018
+ *  0018  mov ax,0010 / mov ds,ax
+ *  001e  mov eax,[fee00030]              loop
+ *  0023  mov dword [fee00380],12345678
+ *  002d  jmp 001e
+ *  0030  the GDT: nothing, code, data
+ *  0048  its length and address
+ */
+static char *debug_bios_apic(void)
+{
+    static const uint8_t code[] = {
+        0xfa, 0x2e, 0x66, 0x0f, 0x01, 0x16, 0x48, 0x00,
+        0x0f, 0x20, 0xc0, 0x0c, 0x01, 0x0f, 0x22, 0xc0,
+        0x66, 0xea, 0x18, 0x00, 0x0f, 0x00, 0x08, 0x00,
+        0x66, 0xb8, 0x10, 0x00, 0x8e, 0xd8,
+        0xa1, 0x30, 0x00, 0xe0, 0xfe,
+        0xc7, 0x05, 0x80, 0x03, 0xe0, 0xfe, 0x78, 0x56, 0x34, 0x12,
+        0xeb, 0xef, 0x90,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0x00, 0x00, 0x00, 0x9b, 0xcf, 0x00,
+        0xff, 0xff, 0x00, 0x00, 0x00, 0x93, 0xcf, 0x00,
+        0x17, 0x00, 0x30, 0x00, 0x0f, 0x00,
+    };
+
+    return debug_bios_code(code, sizeof(code));
+}
+
+/*
+ * The value of a register of 4 bytes is as the CPU has it, both ways.  The
+ * APIC fills whole pages: smaller regions get their accesses another way.
+ */
+static void test_debug_mmio_order(void)
+{
+    g_autofree char *bios = debug_bios_apic();
+    QTestState *qts;
+    QDict *ret, *watch;
+
+    qts = qtest_initf("-accel tcg -machine pc -nodefaults -vga none "
+                      "-bios %s -S", bios);
+
+    ret = debug_ok(qts, "debug-run", "{'watch': {'address': '0xfee00030',"
+                   " 'physical': true, 'access': 'read'}}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    g_assert_cmpint(qdict_get_int(watch, "size"), ==, 4);
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x50014");
+    qobject_unref(ret);
+
+    ret = debug_ok(qts, "debug-run", "{'watch': {'address': '0xfee00380',"
+                   " 'physical': true}}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    g_assert_cmpint(qdict_get_int(watch, "size"), ==, 4);
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x12345678");
     qobject_unref(ret);
     qtest_quit(qts);
     unlink(bios);
@@ -4923,9 +6473,16 @@ static void test_debug_register(void)
     qobject_unref(debug_ok(qts, "register-write", "{'register': 'cs',"
                            " 'value': '0xf000'}"));
 
+    /* sp is the stack pointer, esp */
+    ret = debug_ok(qts, "register-write", "{'register': 'sp',"
+                   " 'value': '0x7000'}");
+    g_assert_cmpstr(qdict_get_str(ret, "after"), ==, "0x7000");
+    debug_summary_has(ret, "set esp of CPU 0 to 0x7000");
+    qobject_unref(ret);
+
     debug_check_error(qts, "register-write", "{'register': 'nope',"
                       " 'value': '0'}", "'nope' is not a register; the"
-                      " registers are pc, eax");
+                      " registers are pc, sp (esp), eax");
     debug_check_error(qts, "register-write", "{'register': 'eax',"
                       " 'value': '0x100000000'}",
                       "value 0x100000000 does not fit in 4 bytes");
@@ -5009,7 +6566,8 @@ static void test_debug_trace(void)
                    " 'duration-ms': 200}");
     g_assert_cmpint(qdict_get_int(ret, "hits"), ==, 0);
     g_assert(qdict_get_bool(ret, "running"));
-    debug_summary_has(ret, " for 0.2 s: no hits; the guest runs on.");
+    /* not the time: a busy host takes a little longer than 0.2 s */
+    debug_summary_has(ret, " s: no hits; the guest runs on.");
     qobject_unref(ret);
 
     debug_check_error(qts, "debug-trace", "{}", "or more of them");
@@ -5022,6 +6580,44 @@ static void test_debug_trace(void)
                       " 'list': 501}", "list must be 0 to 500");
     qtest_quit(qts);
     unlink(bios);
+}
+
+/*
+ * "vm-power" quit as the last step: the reply, with a screenshot bigger
+ * than the socket's buffer, still arrives whole before QEMU ends
+ */
+static void test_steps_quit(void)
+{
+    g_autofree uint32_t *noise = g_new(uint32_t, SCR_W * SCR_H);
+    StepsVm v;
+    Screen s;
+    QDict *json;
+    bool is_error, image;
+    char *text;
+    int i;
+
+    steps_vm_start(&v, "-machine pc -vga std");
+    s.qts = v.qts;
+    screen_setup(&s);
+    for (i = 0; i < SCR_W * SCR_H; i++) {
+        noise[i] = g_random_int();      /* a PNG of 900 KB */
+    }
+    qpci_memwrite(s.dev, s.lfb, 0, noise, SCR_W * SCR_H * 4);
+
+    text = steps_call(v.fd, 2, "[{\"tool\": \"screenshot\"}, "
+                      "{\"tool\": \"vm-power\", \"args\": "
+                      "{\"action\": \"quit\"}}]",
+                      &is_error, &image, &json);
+    g_assert(!is_error);
+    g_assert(image);
+    steps_has(text, "\n2. vm-power: quitting", true);
+    g_assert_cmpint(qdict_get_int(json, "steps-done"), ==, 2);
+    qobject_unref(json);
+    g_free(text);
+    qtest_wait_qemu(v.qts);
+    g_free(s.dev);
+    qpci_free_pc(s.bus);
+    steps_vm_stop(&v);
 }
 
 /*
@@ -5356,7 +6952,7 @@ static void test_debug_condition(void)
     debug_cond_error(qts, "eax == 1 )", "')' does not fit there");
     debug_cond_error(qts, "foo == 1", "'foo' is not a register or a symbol"
                      " (debug-symbols loads them); the registers are pc,"
-                     " eax,");
+                     " sp (esp), eax,");
     debug_cond_error(qts, "u24[0] == 1", "'u24[' is no memory read");
     debug_cond_error(qts, "(eax == 1", "a ')' is missing");
     debug_cond_error(qts, "u8[0 == 1", "a ']' is missing");
@@ -6750,10 +8346,76 @@ static void media_fat12(int fd, uint32_t n, uint16_t v)
     g_assert(pwrite(fd, p, 2, off) == 2);
 }
 
+/* An image of @size bytes, @sig at 0 and @vol at 1024 (an HFS volume) */
+static char *media_image(const char *sig, const char *vol, size_t size)
+{
+    g_autofree uint8_t *b = g_malloc0(size);
+    char *path;
+    int fd = g_file_open_tmp("mcp-hfs-XXXXXX.img", &path, NULL);
+
+    g_assert(fd >= 0);
+    memcpy(b, sig, 2);
+    memcpy(b + 1024, vol, 2);
+    g_assert(write(fd, b, size) == size);
+    close(fd);
+    return path;
+}
+
+static QDict *media_insert_file(QTestState *qts, const char *device,
+                                const char *file)
+{
+    QDict *args = media_args("insert", device);
+
+    qdict_put_str(args, "file", file);
+    qdict_put_str(args, "format", "raw");
+    return media(qts, args, NULL);
+}
+
+/*
+ * A CD image that is a bare HFS volume: Mac OS does not mount it, and
+ * the summary says so; not for one with a partition map, nor a floppy
+ */
+static void test_media_hfs_disc(void)
+{
+    g_autofree char *bare = media_image("\0\0", "BD", 1474560);
+    g_autofree char *apm = media_image("ER", "BD", 1474560);
+    QTestState *qts = qtest_init(MEDIA_ARGS);
+    QDict *ret;
+
+    ret = media_insert_file(qts, "ide1-cd0", bare);
+    media_summary(ret, "bare HFS volume");
+    qobject_unref(ret);
+    ret = media_insert_file(qts, "ide1-cd0", apm);
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "HFS"));
+    qobject_unref(ret);
+    ret = media_insert_file(qts, "floppy0", bare);
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "HFS"));
+    qobject_unref(ret);
+    qtest_quit(qts);
+    unlink(bare);
+    unlink(apm);
+}
+
 /*
  * A floppy from host files, its files back from copy-out, also a file
  * the "guest" (this test) wrote with a long name, and a damaged FAT
  */
+/* A drive no device uses is not listed, and insert says why it fails */
+static void test_media_unused_drive(void)
+{
+    QTestState *qts = qtest_init(MEDIA_ARGS " -drive if=none,id=lone");
+    QDict *ret = media(qts, media_args("list", NULL), NULL);
+    QDict *args;
+
+    media_summary(ret, "2 removable drives");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "lone"));
+    qobject_unref(ret);
+    args = media_args("insert", "lone");
+    qdict_put(args, "files", qlist_new());
+    media_error(qts, args, "no device of this machine uses drive 'lone'");
+    qtest_quit(qts);
+}
+
 static void test_media_floppy(void)
 {
     static const char sname[] = "LONGNA~1TXT";
@@ -7009,6 +8671,131 @@ out:
 }
 
 /*
+ * SVR4 in.telnetd (UnixWare, ICL DRS/NX) sends its greeting before its
+ * first option, and the login prompt only after the terminal type.
+ */
+static gpointer telnet_greet_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd = telnet_accept(ts->fd);
+
+    TN_SEND(fd, "\r\n\r\nUnix(r) System V Release 4.2 (svr4)\r\n\r\n"
+                TN_IAC TN_DO TN_TTYPE);
+    if (!TN_EXPECT(ts, fd, "option answer", TN_IAC TN_WILL TN_TTYPE)) {
+        goto out;
+    }
+    TN_SEND(fd, TN_IAC TN_SB TN_TTYPE "\x01" TN_IAC TN_SE);
+    if (!TN_EXPECT(ts, fd, "terminal type",
+                   TN_IAC TN_SB TN_TTYPE "\x00" "VT100" TN_IAC TN_SE)) {
+        goto out;
+    }
+    TN_SEND(fd, "svr4 Login: ");
+    telnet_drain(ts, fd);
+out:
+    close(fd);
+    return NULL;
+}
+
+static void test_bridge_wait_telnet_greet(void)
+{
+    TelnetServer ts = { 0 };
+    Bridge b;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    QDict *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", telnet_greet_server, &ts);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"until\":"
+                           " \"port\", \"port\": %d, \"expect\": \"Login:\","
+                           " \"timeout-ms\": 20000}}}", ts.port);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    g_assert(qdict_get_bool(json, "done"));
+    g_assert(qdict_get_bool(json, "telnet"));
+    g_assert_cmpint(qdict_get_int(json, "tries"), ==, 1);
+    g_assert(strstr(qdict_get_str(json, "answer"), "System V Release 4.2"));
+    g_assert(strstr(qdict_get_str(json, "answer"), "svr4 Login: "));
+    qobject_unref(ret);
+
+    bridge_stop(&b);
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+}
+
+/*
+ * A server that sends its banner at once and its login prompt 7 s later,
+ * as a telnetd on a guest that is still busy booting may do.  A try that
+ * ended 5 s after it began hung up before the prompt, again and again.
+ */
+static gpointer late_login_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd = telnet_accept(ts->fd);
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    char c;
+
+    TN_SEND(fd, "\r\nHP-UX hp9k370 7.0 A 9000/370\r\n\r\n");
+    if (poll(&pfd, 1, 7000) > 0 && recv(fd, &c, 1, 0) <= 0) {
+        ts->failed = g_strdup("vm-wait hung up before the login prompt");
+        goto out;
+    }
+    TN_SEND(fd, "login: ");
+    telnet_drain(ts, fd);
+out:
+    close(fd);
+    return NULL;
+}
+
+static void test_bridge_wait_late_login(void)
+{
+    TelnetServer ts = { 0 };
+    Bridge b;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    QDict *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", late_login_server, &ts);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"until\":"
+                           " \"port\", \"port\": %d, \"expect\": \"login:\","
+                           " \"timeout-ms\": 20000}}}", ts.port);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    g_assert(qdict_get_bool(json, "done"));
+    g_assert_cmpint(qdict_get_int(json, "tries"), ==, 1);
+    g_assert(strstr(qdict_get_str(json, "answer"), "9000/370"));
+    g_assert(strstr(qdict_get_str(json, "answer"), "login: "));
+    qobject_unref(ret);
+
+    bridge_stop(&b);
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+}
+
+/*
  * vm-wait until port with expect on a telnet port: it must answer the
  * options, or the server never shows the text expect waits for
  */
@@ -7064,6 +8851,212 @@ static void test_bridge_wait_telnet(void)
     }
 }
 
+/*
+ * A VM that runs an older build than the bridge, played by the test: it
+ * does not know pointer-locate's x and y, which the bridge's tool list
+ * offers, nor the tool screen-layout.  Old VMs answer as the QAPI
+ * visitor does, "Parameter 'y' is unexpected", for the first argument.
+ */
+static gpointer old_vm_serve(gpointer opaque)
+{
+    int lfd = GPOINTER_TO_INT(opaque);
+    int fd = accept(lfd, NULL, NULL);
+    FILE *f = fd >= 0 ? fdopen(fd, "r+") : NULL;
+    g_autofree char *line = NULL;
+    size_t cap = 0;
+
+    while (f && getline(&line, &cap, f) > 0) {
+        g_autoptr(QDict) msg = qobject_to(QDict, qobject_from_json(line,
+                                                                   NULL));
+        const char *method = msg ? qdict_get_try_str(msg, "method") : NULL;
+        QDict *params = msg ? qdict_get_qdict(msg, "params") : NULL;
+        g_autoptr(QDict) reply = qdict_new();
+        g_autoptr(GString) out = NULL;
+
+        if (!method || !qdict_haskey(msg, "id")) {
+            continue;           /* notifications */
+        }
+        qdict_put_str(reply, "jsonrpc", "2.0");
+        qdict_put_obj(reply, "id", qobject_ref(qdict_get(msg, "id")));
+        if (!strcmp(method, "initialize")) {
+            QDict *r = qdict_new(), *info = qdict_new();
+
+            qdict_put_str(r, "protocolVersion", "2025-06-18");
+            qdict_put(r, "capabilities", qdict_new());
+            qdict_put_str(info, "name", "lemu");
+            qdict_put_str(info, "version", "11.1.92-mcp");
+            qdict_put(r, "serverInfo", info);
+            qdict_put(reply, "result", r);
+        } else if (!strcmp(qdict_get_try_str(params, "name"),
+                           "screen-layout")) {
+            QDict *e = qdict_new();
+
+            qdict_put_int(e, "code", -32602);
+            qdict_put_str(e, "message", "unknown tool 'screen-layout'");
+            qdict_put(reply, "error", e);
+        } else {
+            QDict *args = qdict_get_qdict(params, "arguments");
+            QDict *r = qdict_new(), *b = qdict_new();
+            QList *content = qlist_new();
+            g_autofree char *text = g_strdup_printf(
+                "Parameter '%s' is unexpected",
+                qdict_entry_key(qdict_first(args)));
+
+            qdict_put_str(b, "type", "text");
+            qdict_put_str(b, "text", text);
+            qlist_append(content, b);
+            qdict_put(r, "content", content);
+            qdict_put_bool(r, "isError", true);
+            qdict_put(reply, "result", r);
+        }
+        out = qobject_to_json(QOBJECT(reply));
+        g_string_append_c(out, '\n');
+        fputs(out->str, f);
+        fflush(f);
+    }
+    if (f) {
+        fclose(f);
+    }
+    return NULL;
+}
+
+/* The text of the reply to tools/call @tool with @args on the old VM */
+static char *old_vm_call(Bridge *b, int id, const char *tool,
+                         const char *args, bool *is_error)
+{
+    g_autofree char *call = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\","
+        " \"params\": {\"name\": \"%s\", \"arguments\": {\"vm\":"
+        " \"mcp-test-old\", %s}}}", id, tool, args);
+    g_autofree char *buf = NULL;
+    size_t cap = 0;
+    g_autoptr(QDict) reply = NULL;
+    QDict *result, *err;
+    char *text;
+
+    g_assert(write(b->in, call, strlen(call)) == strlen(call));
+    g_assert(write(b->in, "\n", 1) == 1);
+    g_assert(getline(&buf, &cap, b->out) > 0);
+    reply = qobject_to(QDict, qobject_from_json(buf, &error_abort));
+    result = qdict_get_qdict(reply, "result");
+    err = qdict_get_qdict(reply, "error");
+    if (err) {
+        *is_error = true;
+        text = g_strdup(qdict_get_str(err, "message"));
+    } else {
+        *is_error = qdict_get_bool(result, "isError");
+        text = g_strdup(bridge_text(result, 0));
+    }
+    g_test_message("%s %s: %s", tool, args, text);
+    return text;
+}
+
+static void test_bridge_older_vm(void)
+{
+    g_autofree char *dir = g_strdup_printf("/tmp/lemu-%u",
+                                           (unsigned)getuid());
+    g_autofree char *reg = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *t1 = NULL, *t2 = NULL, *t3 = NULL;
+    char *argv[] = { (char *)"sleep", (char *)"60", NULL };
+    g_autoptr(GError) err = NULL;
+    GThread *thread;
+    GPid pid;
+    Bridge b;
+    bool is_error;
+    int lfd, port;
+
+    /* a live process for the registry entry, as a VM's own PID */
+    g_assert(g_spawn_async(NULL, argv, NULL,
+                           G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
+                           NULL, NULL, &pid, &err));
+    g_assert_no_error(err);
+    lfd = telnet_listen(&port, true);
+    thread = g_thread_new("old-vm", old_vm_serve, GINT_TO_POINTER(lfd));
+    g_assert(!g_mkdir_with_parents(dir, 0700));
+    reg = g_strdup_printf("%s/%d.json", dir, (int)pid);
+    json = g_strdup_printf("{\"name\": \"mcp-test-old\", \"socket\": null,"
+                           " \"endpoints\": {\"mcp\":"
+                           " [\"tcp:127.0.0.1:%d\"]}, \"cwd\": \"/\","
+                           " \"machine\": \"none\", \"started\":"
+                           " \"2000-01-01T00:00:00Z\", \"by-agent\": false}",
+                           port);
+    g_assert(g_file_set_contents(reg, json, -1, NULL));
+    bridge_start(&b);
+
+    /* offered by the bridge: the VM is older */
+    t1 = old_vm_call(&b, 1, "pointer-locate", "\"x\": 497, \"y\": 288",
+                     &is_error);
+    g_assert(is_error);
+    g_assert(strstr(t1, "is unexpected"));
+    g_assert(strstr(t1, "older lemu build"));
+    /* not offered: the agent's own slip, said as the VM says it */
+    t2 = old_vm_call(&b, 2, "pointer-locate", "\"z\": 1", &is_error);
+    g_assert(is_error);
+    g_assert_cmpstr(t2, ==, "Parameter 'z' is unexpected");
+    /* a tool the VM does not have yet */
+    t3 = old_vm_call(&b, 3, "screen-layout", "\"console\": 0", &is_error);
+    g_assert(is_error);
+    g_assert(strstr(t3, "unknown tool"));
+    g_assert(strstr(t3, "older lemu build"));
+
+    bridge_stop(&b);
+    unlink(reg);
+    kill(pid, SIGTERM);
+    g_assert(waitpid(pid, NULL, 0) == pid);
+    g_spawn_close_pid(pid);
+    shutdown(lfd, SHUT_RDWR);
+    close(lfd);
+    g_thread_join(thread);
+}
+
+/*
+ * A script that starts QEMU without exec: "run.sh &" gives the shell's
+ * PID, and the VM is its child. vm-wait must find the VM by that PID.
+ */
+static void test_bridge_wrapper_pid(void)
+{
+    char *argv[] = {
+        (char *)"/bin/sh", (char *)"-c",
+        (char *)"\"$0\" -machine none -display none -nodefaults"
+                " -name mcp-test-wrapper; :",
+        (char *)g_getenv("QTEST_QEMU_BINARY"), NULL
+    };
+    g_autoptr(GError) err = NULL;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    GPid sh;
+    int64_t vm;
+    int status;
+    Bridge b;
+    QDict *ret;
+
+    g_assert(g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+                           NULL, NULL, &sh, &err));
+    g_assert_no_error(err);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"vm\": \"%d\","
+                           " \"timeout-ms\": 20000}}}", (int)sh);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    g_assert(strstr(bridge_text(ret, 0), "started by process"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    vm = qdict_get_int(json, "pid");
+    g_assert_cmpint(vm, !=, sh);
+    g_assert_cmpstr(qdict_get_str(json, "name"), ==, "mcp-test-wrapper");
+    qobject_unref(ret);
+
+    kill(vm, SIGTERM);
+    g_assert(waitpid(sh, &status, 0) == sh);
+    g_spawn_close_pid(sh);
+    bridge_stop(&b);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -7081,9 +9074,17 @@ int main(int argc, char **argv)
 
     qtest_add_func("/mcp/bridge", test_bridge);
     qtest_add_func("/mcp/bridge/wait-telnet", test_bridge_wait_telnet);
+    qtest_add_func("/mcp/bridge/wait-telnet-greet",
+                   test_bridge_wait_telnet_greet);
+    qtest_add_func("/mcp/bridge/wait-late-login",
+                   test_bridge_wait_late_login);
+    qtest_add_func("/mcp/bridge/wrapper-pid", test_bridge_wrapper_pid);
+    qtest_add_func("/mcp/bridge/older-vm", test_bridge_older_vm);
 
     qtest_add_func("/mcp/keys", test_keys);
+    qtest_add_func("/mcp/keys/text-console", test_keys_text_console);
     qtest_add_func("/mcp/screen/change", test_screen_change);
+    qtest_add_func("/mcp/screen/change-before", test_screen_change_before);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);
     qtest_add_func("/mcp/screen/layout", test_screen_layout);
     qtest_add_func("/mcp/screen/none", test_screen_none);
@@ -7101,12 +9102,15 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
+    qtest_add_func("/mcp/pointer/menu-bar", test_pointer_menu_bar);
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
+    qtest_add_func("/mcp/pointer/arrow-far", test_pointer_arrow_far);
     qtest_add_func("/mcp/pointer/rarrow", test_pointer_rarrow);
     qtest_add_func("/mcp/pointer/corner", test_pointer_corner);
     qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
     qtest_add_func("/mcp/pointer/side", test_pointer_side);
     qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
+    qtest_add_func("/mcp/pointer/turn", test_pointer_turn);
     qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
     qtest_add_func("/mcp/pointer/first", test_pointer_first);
     qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
@@ -7116,31 +9120,51 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
+    qtest_add_func("/mcp/pointer/curve", test_pointer_curve);
+    qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
+    qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
+    qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
+    qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
+    qtest_add_func("/mcp/pointer/modifiers", test_pointer_modifiers);
+    qtest_add_func("/mcp/pointer/drag-gem", test_pointer_drag_gem);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     qtest_add_func("/mcp/pointer/look-stirred", test_pointer_look_stirred);
     qtest_add_func("/mcp/pointer/told", test_pointer_told);
+    qtest_add_func("/mcp/pointer/label", test_pointer_label);
     qtest_add_func("/mcp/pointer/look-anim", test_pointer_look_anim);
     qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",
                        test_pointer_hw_cursor_clamped);
+        qtest_add_func("/mcp/pointer/hw-cursor-coarse",
+                       test_pointer_hw_cursor_coarse);
+        qtest_add_func("/mcp/pointer/hw-cursor-hidden",
+                       test_pointer_hw_cursor_hidden);
         qtest_add_func("/mcp/pointer/natural-hw", test_pointer_natural_hw);
     }
     qtest_add_func("/mcp/record", test_record);
     qtest_add_func("/mcp/record/calls", test_record_calls);
     qtest_add_func("/mcp/record/pointer", test_record_pointer);
+    qtest_add_func("/mcp/record/skip", test_record_skip);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
+    qtest_add_func("/mcp/vm-window", test_vm_window);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
+    qtest_add_func("/mcp/serial/expect-quiet", test_serial_expect_quiet);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
+    qtest_add_func("/mcp/serial/run-takeover", test_serial_run_takeover);
+    qtest_add_func("/mcp/serial/run-tty", test_serial_run_tty);
     qtest_add_func("/mcp/serial/telnet", test_serial_telnet);
+    qtest_add_func("/mcp/serial/telnet-probe", test_serial_telnet_probe);
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);
     qtest_add_func("/mcp/media/floppy", test_media_floppy);
+    qtest_add_func("/mcp/media/unused-drive", test_media_unused_drive);
+    qtest_add_func("/mcp/media/hfs-disc", test_media_hfs_disc);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/mcp/screen/text", test_screen_text);
         qtest_add_func("/mcp/debug/run", test_debug_run);
@@ -7155,12 +9179,15 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/debug/condition-hits",
                        test_debug_condition_hits);
         qtest_add_func("/mcp/steps/debug", test_steps_debug);
+        qtest_add_func("/mcp/steps/quit", test_steps_quit);
         qtest_add_func("/mcp/debug/retry", test_debug_retry);
         qtest_add_func("/mcp/debug/registers", test_debug_registers);
         qtest_add_func("/mcp/debug/watch", test_debug_watch);
         qtest_add_func("/mcp/debug/dma", test_debug_dma);
         qtest_add_func("/mcp/debug/ports", test_debug_ports);
+        qtest_add_func("/mcp/debug/ports-mapped", test_debug_ports_mapped);
         qtest_add_func("/mcp/debug/mmio", test_debug_mmio);
+        qtest_add_func("/mcp/debug/mmio-order", test_debug_mmio_order);
         qtest_add_func("/mcp/debug/trace", test_debug_trace);
         qtest_add_func("/mcp/debug/history", test_debug_history);
         qtest_add_func("/mcp/debug/mask", test_debug_mask);

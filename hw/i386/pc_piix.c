@@ -649,15 +649,6 @@ static void pc_i440fx_machine_4_2_options(MachineClass *m)
 
 DEFINE_I440FX_MACHINE(4, 2);
 
-static void pc_i440fx_machine_4_1_options(MachineClass *m)
-{
-    pc_i440fx_machine_4_2_options(m);
-    compat_props_add(m->compat_props, hw_compat_4_1, hw_compat_4_1_len);
-    compat_props_add(m->compat_props, pc_compat_4_1, pc_compat_4_1_len);
-}
-
-DEFINE_I440FX_MACHINE(4, 1);
-
 /*
  * An Intel 440BX AGPset board, such as an Asus P2B or an Abit BX6: the
  * 82443BX host bridge with the AGP aperture and its GART, the PCI-to-AGP

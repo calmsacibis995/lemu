@@ -5,7 +5,10 @@
  * way mcp_telnet_rx() does, which vm-wait shares.  What the server sends
  * goes into a CharTap with the telnet commands taken out, like what a
  * guest writes to a serial port.  What is typed gets IAC doubled and a
- * lone CR followed by NUL (RFC 854).
+ * lone CR followed by NUL (RFC 854), until the server takes binary: then
+ * a CR goes alone (RFC 856).  QEMU's -serial telnet server asks for
+ * binary and passes a NUL on to the guest, where A/UX's getty takes it
+ * for a break.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -78,6 +81,11 @@ uint64_t mcp_telnet_received(McpTelnet *t)
     return t->received;
 }
 
+bool mcp_telnet_is_telnet(McpTelnet *t)
+{
+    return t->rx.commands;
+}
+
 static gboolean mcp_telnet_writable(QIOChannel *ioc, GIOCondition cond,
                                     gpointer opaque);
 
@@ -132,6 +140,9 @@ static void mcp_telnet_recv(McpTelnet *t, const uint8_t *buf, size_t len)
     mcp_telnet_flush(t);
     if (n) {
         qemu_chr_tap_append(t->tap, text, n);
+    } else {
+        /* only telnet commands, but the server is there */
+        qemu_chr_tap_notify(t->tap);
     }
 }
 
@@ -142,7 +153,6 @@ static gboolean mcp_telnet_readable(QIOChannel *ioc, GIOCondition cond,
     uint8_t buf[4096];
     Error *err = NULL;
     ssize_t n = qio_channel_read(ioc, (char *)buf, sizeof(buf), &err);
-    bool first;
 
     if (n == QIO_CHANNEL_ERR_BLOCK) {
         return G_SOURCE_CONTINUE;
@@ -157,13 +167,8 @@ static gboolean mcp_telnet_readable(QIOChannel *ioc, GIOCondition cond,
         mcp_telnet_close(t, why);
         return G_SOURCE_REMOVE;
     }
-    first = !t->received;
     t->received += n;
     mcp_telnet_recv(t, buf, n);
-    if (first) {
-        /* even if it was all telnet commands: the server is there */
-        qemu_chr_tap_notify(t->tap);
-    }
     if (t->state != MCP_TELNET_OPEN) {
         return G_SOURCE_REMOVE;
     }
@@ -239,6 +244,18 @@ void mcp_telnet_close(McpTelnet *t, const char *reason)
     qemu_chr_tap_notify(t->tap);
 }
 
+void mcp_telnet_probe(McpTelnet *t)
+{
+    static const uint8_t do_tm[] = {
+        MCP_TELNET_IAC, MCP_TELNET_DO, MCP_TELNET_TM
+    };
+
+    if (t->state == MCP_TELNET_OPEN) {
+        g_byte_array_append(t->out, do_tm, sizeof(do_tm));
+        mcp_telnet_flush(t);
+    }
+}
+
 int mcp_telnet_room(McpTelnet *t)
 {
     switch (t->state) {
@@ -264,7 +281,8 @@ void mcp_telnet_write(McpTelnet *t, const uint8_t *buf, size_t len, int next)
         g_byte_array_append(t->out, &buf[i], 1);
         if (buf[i] == MCP_TELNET_IAC) {
             g_byte_array_append(t->out, &buf[i], 1);
-        } else if (buf[i] == '\r' && after != '\n') {
+        } else if (buf[i] == '\r' && after != '\n' &&
+                   !t->rx.us[MCP_TELNET_BINARY]) {
             g_byte_array_append(t->out, &nul, 1);
         }
     }

@@ -1351,6 +1351,10 @@ struct CPUArchState {
     uint32_t tlb_need_flush; /* Delayed flush needed */
 #define TLB_NEED_LOCAL_FLUSH   0x1
 #define TLB_NEED_GLOBAL_FLUSH  0x2
+#define TLB_NEED_PAGES_FLUSH   0x4 /* the tlbie pages below */
+#define TLBIE_PAGES_MAX        16
+    uint32_t tlbie_pages_nb; /* > TLBIE_PAGES_MAX: too many, flush all */
+    target_ulong tlbie_pages[TLBIE_PAGES_MAX];
 #endif
 
     /* Other registers */
@@ -1507,6 +1511,11 @@ struct CPUArchState {
      * running cycles.
      */
     uint64_t pmu_base_time;
+
+#if !defined(CONFIG_USER_ONLY)
+    /* 32-bit hash MMU: page indexes within a segment the TLB may hold */
+    unsigned long tlb_pidx[BITS_TO_LONGS(1 << 16)];
+#endif
 };
 
 #define THREAD_SIBLING_FOREACH(cs, cs_sibling)                  \
@@ -1556,6 +1565,12 @@ struct ArchCPU {
     bool vhyp_vrma_wrap;
     void *machine_data;
     int32_t node_id; /* NUMA node this CPU belongs to */
+    /*
+     * Pulsed when the CPU takes an external interrupt, so that an
+     * interrupt controller which needs an acknowledge to move the
+     * request out of its pending state gets one, as on real hardware.
+     */
+    qemu_irq ext_int_ack;
     PPCHash64Options *hash64_opts;
     bool rtas_stopped_state;
 
@@ -1668,6 +1683,13 @@ int ppc_cpu_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);
 int ppc_cpu_gdb_write_register(CPUState *cpu, uint8_t *buf, int reg);
 #ifndef CONFIG_USER_ONLY
 hwaddr ppc_cpu_get_phys_addr_debug(CPUState *cpu, vaddr addr);
+/*
+ * Where @addr is in physical memory as the supervisor sees data with
+ * translation on, whatever mode the CPU is in (a board that reads the
+ * guest OS's memory: Mac OS's low memory). true when it is mapped.
+ */
+bool ppc_cpu_translate_supervisor(PowerPCCPU *cpu, vaddr addr, bool is_write,
+                                  hwaddr *phys);
 #endif
 int ppc64_cpu_write_elf64_note(WriteCoreDumpFunction f, CPUState *cs,
                                int cpuid, DumpState *s);
@@ -1703,14 +1725,17 @@ void ppc_set_platform_le(CPUPPCState *env, bool le);
 #define PPC_FETCH_SHADOW 6
 /*
  * The 601's instruction queue holds eight instructions, one 32-byte cache
- * sector, and fills from the cache in a single cycle. When HID0[LM] changes,
- * the instructions already queued still run in the old order; the switch only
- * affects the fetch after them. A branch, sc, rfi or isync refetches and ends
- * the window sooner. Both the PReP firmware and OS/2 pad exactly that distance
- * with instructions encoded in the old order, followed by endian-neutral
- * ones, so the code after the padding must already use the new order.
+ * sector, and fills from the cache in a single cycle. Going big-endian to
+ * little-endian, the queued instructions still run big-endian and OS/2 pads
+ * exactly that distance before code in the new order.
+ *
+ * Going little-endian to big-endian, the 601 keeps fetching in the old order
+ * until the stream is refetched by a branch, sc, rfi or isync. Firmware runs
+ * a little-endian-encoded rfi in that window to make the switch, so bound it
+ * generously and let insn_refetches() end it at that rfi.
  */
 #define PPC_FETCH_SHADOW_601 8
+#define PPC_FETCH_SHADOW_601_LEAVE 32
 void ppc_fetch_order_switched(CPUPPCState *env, bool old_le);
 
 /* Time-base and decrementer management */
@@ -1848,6 +1873,7 @@ void ppc_compat_add_property(Object *obj, const char *name,
 #define SPR_XER               (0x001)
 #define SPR_601_VRTCU         (0x004)
 #define SPR_601_VRTCL         (0x005)
+#define SPR_601_VDECR         (0x006)
 #define SPR_LR                (0x008)
 #define SPR_CTR               (0x009)
 #define SPR_UAMR              (0x00D)

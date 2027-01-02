@@ -131,6 +131,10 @@ imx7_gpr_write(uint64_t offset, uint64_t value) "addr 0x%08" PRIx64 "value 0x%08
 imx7_snvs_read(uint64_t offset, uint64_t value, unsigned size) "i.MX SNVS read: offset 0x%08" PRIx64 " value 0x%08" PRIx64 " size %u"
 imx7_snvs_write(uint64_t offset, uint64_t value, unsigned size) "i.MX SNVS write: offset 0x%08" PRIx64 " value 0x%08" PRIx64 " size %u"
 
+# via6522.c
+via6522_read(const char *name, int reg, uint8_t val) "%s reg %d -> 0x%02x"
+via6522_write(const char *name, int reg, uint64_t val) "%s reg %d <- 0x%02" PRIx64
+
 # mos6522.c
 mos6522_set_counter(int index, unsigned int val) "T%d.counter=%d"
 mos6522_get_next_irq_time(uint16_t latch, int64_t d, int64_t delta) "latch=%d counter=0x%"PRIx64 " delta_next=0x%"PRIx64
@@ -379,8 +383,8 @@ via1_rtc_cmd_seconds_read(int reg, int value) "reg=%d value=0x%02x"
 via1_rtc_cmd_seconds_write(int reg, int value) "reg=%d value=0x%02x"
 via1_rtc_cmd_test_write(int value) "value=0x%02x"
 via1_rtc_cmd_wprotect_write(int value) "value=0x%02x"
-via1_rtc_cmd_pram_read(int addr, int value) "addr=%u value=0x%02x"
-via1_rtc_cmd_pram_write(int addr, int value) "addr=%u value=0x%02x"
+via1_rtc_cmd_pram_read(int addr, int xaddr, int value) "addr=%u xpram=0x%02x value=0x%02x"
+via1_rtc_cmd_pram_write(int addr, int xaddr, int value) "addr=%u xpram=0x%02x value=0x%02x"
 via1_rtc_cmd_pram_sect_read(int sector, int offset, int addr, int value) "sector=%u offset=%u addr=0x%x value=0x%02x"
 via1_rtc_cmd_pram_sect_write(int sector, int offset, int addr, int value) "sector=%u offset=%u addr=0x%x value=0x%02x"
 via1_adb_send(const char *state, uint8_t data, const char *vadbint) "state %s data=0x%02x vADBInt=%s"
@@ -474,3 +478,34 @@ restore_host_x86_igvm(void) ""
 # tt_atlantis_prcm.c
 tt_atlantis_prcm_read(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
 tt_atlantis_prcm_write(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
+
+# sequent_slic.c
+sequent_slic_read(unsigned reg, uint8_t val) "reg %u -> 0x%02x"
+sequent_slic_write(unsigned reg, uint8_t val) "reg %u <- 0x%02x"
+sequent_slic_command(uint8_t cmd, uint8_t dest, uint8_t msg, uint8_t status, uint8_t sdr) "cmd 0x%02x node 0x%02x message 0x%02x: status 0x%02x, sdr 0x%02x"
+
+# sequent_ssm.c
+sequent_ssm_address(const char *what, uint32_t addr) "%s blocks at 0x%08x"
+sequent_ssm_misc(uint32_t addr, uint8_t who, uint8_t cmd, uint8_t stat) "block 0x%08x: service %u command 0x%02x -> 0x%02x"
+sequent_ssm_scan(uint8_t cmd, uint8_t sic, uint8_t tap, uint8_t chain, uint16_t size) "command %u node %u tap %u chain %u size %u"
+sequent_ssm_cons(uint8_t data) "message 0x%02x"
+sequent_ssm_scsi_unit(int id, uint8_t target, uint8_t lun, uint32_t cb, uint8_t bin, uint8_t vec) "unit %d: target %u lun %u, blocks at 0x%08x, bin %u vector 0x%02x"
+sequent_ssm_scsi_command(unsigned unit, unsigned n, uint8_t target, uint8_t lun, uint8_t cmd, uint8_t op, uint32_t addr, uint32_t iovec, uint32_t count) "unit %u.%u target %u lun %u: command %u, SCSI 0x%02x, address 0x%08x pages 0x%08x count %u"
+sequent_ssm_scsi_done(unsigned unit, unsigned n, uint8_t code, uint8_t status, uint32_t residual) "unit %u.%u: code %u status 0x%02x residual %u"
+
+# sequent_vme.c
+sequent_vme_access(const char *what, uint32_t addr, uint8_t am, unsigned size, bool ok) "%s 0x%08x modifier 0x%02x size %u, ok %d"
+sequent_vme_window(uint32_t addr) "at 0x%08x"
+sequent_vme_map(uint8_t level, uint8_t vector, uint8_t dest, uint8_t bin, uint8_t vec) "level %u vector 0x%02x -> node 0x%02x bin %u vector 0x%02x"
+sequent_vme_interrupt(unsigned level, uint8_t vector, bool ok) "level %u vector 0x%02x, mapped %d"
+
+# news_apbus.c
+news_apbus_write(uint64_t addr, uint64_t val) "0x%02"PRIx64" <- 0x%08"PRIx64
+
+# news_pastel.c
+news_pastel_irq(int level, int bit, int on) "INT%d bit %d <- %d"
+news_pastel_write(uint64_t addr, uint64_t val) "0x%02"PRIx64" <- 0x%08"PRIx64
+
+# mc68230.c
+mc68230_read(unsigned reg, uint8_t val) "%u -> 0x%02x"
+mc68230_write(unsigned reg, uint8_t val) "%u <- 0x%02x"

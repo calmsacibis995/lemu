@@ -11,6 +11,7 @@ system_ss.add(when: 'CONFIG_FW_CFG_DMA', if_true: files('ramfb-standalone.c'))
 system_ss.add(when: 'CONFIG_VGA_CIRRUS', if_true: files('cirrus_vga.c'))
 system_ss.add(when: ['CONFIG_VGA_CIRRUS', 'CONFIG_VGA_ISA'], if_true: files('cirrus_vga_isa.c'))
 system_ss.add(when: 'CONFIG_G364FB', if_true: files('g364fb.c'))
+system_ss.add(when: 'CONFIG_G300FB', if_true: files('g300fb.c'))
 system_ss.add(when: 'CONFIG_JAZZ_LED', if_true: files('jazz_led.c'))
 system_ss.add(when: 'CONFIG_PL110', if_true: files('pl110.c'))
 system_ss.add(when: 'CONFIG_IMX6UL_LCDIF', if_true: files('imx6ul_lcdif.c'))
@@ -24,6 +25,7 @@ system_ss.add(when: 'CONFIG_S3_TRIO', if_true: files('s3_trio.c'))
 system_ss.add(when: 'CONFIG_VGA_ISA', if_true: files('vga-isa.c'))
 system_ss.add(when: 'CONFIG_S3_928', if_true: files('s3_928.c'))
 system_ss.add(when: 'CONFIG_ET3000', if_true: files('tseng_et3000.c'))
+system_ss.add(when: 'CONFIG_IBM8514', if_true: files('ibm8514.c'))
 system_ss.add(when: 'CONFIG_LASERVIEW', if_true: files('laserview.c'))
 system_ss.add(when: 'CONFIG_VGA_MMIO', if_true: files('vga-mmio.c'))
 system_ss.add(when: 'CONFIG_VMWARE_VGA', if_true: files('vmware_vga.c'))
@@ -35,12 +37,22 @@ system_ss.add(when: 'CONFIG_FRAMEBUFFER', if_true: files('framebuffer.c'))
 system_ss.add(when: 'CONFIG_RASPI', if_true: files('bcm2835_fb.c'))
 system_ss.add(when: 'CONFIG_SM501', if_true: files('sm501.c'))
 system_ss.add(when: 'CONFIG_TCX', if_true: files('tcx.c'))
+system_ss.add(when: 'CONFIG_SUN386I_FB', if_true: files('sun386i_fb.c'))
 system_ss.add(when: 'CONFIG_CG3', if_true: files('cg3.c'))
 system_ss.add(when: 'CONFIG_P9100', if_true: files('p9100.c'))
+system_ss.add(when: 'CONFIG_P9100_PCI', if_true: files('p9100-pci.c'))
+system_ss.add(when: 'CONFIG_NEWS_P9100', if_true: files('news_p9100.c'))
 system_ss.add(when: 'CONFIG_CG14', if_true: files('cg14.c', 'sun-sx.c'))
 system_ss.add(when: 'CONFIG_CG6', if_true: files('cg6.c'))
-system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c', 'nubus-lemufb.c'))
-system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c'))
+system_ss.add(when: 'CONFIG_SUN_FFB', if_true: files('sun_ffb.c'))
+system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c', 'nubus-lemufb.c', 'nubus-mdc824.c',
+                                                   'nubus-toby.c'))
+system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c',
+                                                      'next-dimension.c',
+                                                      'i860/i860.c'))
+system_ss.add(when: 'CONFIG_ACORN_ARCHIMEDES', if_true: files('acorn_vidc.c'))
+system_ss.add(when: 'CONFIG_ACORN_RISCPC', if_true: files('acorn_vidc20.c'))
+system_ss.add(when: 'CONFIG_LISA', if_true: files('lisa_video.c'))
 
 system_ss.add(when: 'CONFIG_VGA', if_true: files('vga.c'))
 system_ss.add(when: 'CONFIG_VIRTIO', if_true: files('virtio-dmabuf.c'))
@@ -83,7 +95,7 @@ system_ss.add(when: 'CONFIG_RADEON', if_true: [files('radeon.c', 'radeon_2d.c',
                                                     'radeon_cp.c'),
                                               pixman])
 system_ss.add(when: 'CONFIG_ATI_RAGE_PRO', if_true: files('ati_rage_pro.c'))
-system_ss.add(when: 'CONFIG_S3_VGA', if_true: [files('s3_vga.c'), pixman])
+system_ss.add(when: 'CONFIG_S3_VGA', if_true: [files('s3_vga.c', 'bt485.c'), pixman])
 system_ss.add(when: 'CONFIG_NVIDIA_QUADRO2', if_true: files('nvidia_quadro2.c'))
 
 system_ss.add(when: [pvg, 'CONFIG_MAC_PVG_PCI'],     if_true: [files('apple-gfx.m', 'apple-gfx-pci.m')])
@@ -164,6 +176,11 @@ if config_all_devices.has_key('CONFIG_VIRTIO_VGA')
   endif
 endif
 
+subdir('hostgl')
+system_ss.add(when: 'CONFIG_SGI_NEWPORT', if_true: files('sgi_newport.c', 'sgi_newport_disp.c', 'sgi_newport_rex3.c'))
 system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_lcdc.c'))
 
 modules += { 'hw-display': hw_display_modules }
+system_ss.add(when: 'CONFIG_NEWS_DSC32', if_true: files('news_dsc32.c'))
+system_ss.add(when: 'CONFIG_NEWS_LCD', if_true: files('news_lcd.c'))
+system_ss.add(when: 'CONFIG_NEWS_POPC', if_true: files('news_popc.c'))

@@ -145,6 +145,15 @@ static inline uint8_t sr_memory(VGACommonState *s, int idx)
     return s->vbe_keep_legacy_regs ? s->sr[idx] : sr(s, idx);
 }
 
+/* Does a host address step 4 bytes for each byte of a plane? */
+static bool host_doubleword(VGACommonState *s)
+{
+    if (s->host_ignores_dw) {
+        return s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M;
+    }
+    return s->cr[VGA_CRTC_UNDERLINE] & VGA_CR14_DW;
+}
+
 static void vga_update_memory_access(VGACommonState *s)
 {
     hwaddr base, offset, size;
@@ -321,6 +330,13 @@ static uint8_t vga_precise_retrace(VGACommonState *s)
 static uint8_t vga_dumb_retrace(VGACommonState *s)
 {
     return s->st01 ^ (ST01_V_RETRACE | ST01_DISP_ENABLE);
+}
+
+void vga_set_precise_retrace(VGACommonState *s)
+{
+    s->retrace = vga_precise_retrace;
+    s->update_retrace_info = vga_precise_update_retrace_info;
+    s->update_retrace_info(s);
 }
 
 int vga_ioport_invalid(VGACommonState *s, uint32_t addr)
@@ -919,7 +935,7 @@ uint32_t vga_mem_readb(VGACommonState *s, hwaddr addr)
     }
 
     /* Doubleword/word mode.  See comment in vga_mem_writeb */
-    if (s->cr[VGA_CRTC_UNDERLINE] & VGA_CR14_DW) {
+    if (host_doubleword(s)) {
         addr >>= 2;
     } else if ((s->gr[VGA_GFX_MODE] & VGA_GR05_HOST_ODD_EVEN) &&
                (s->cr[VGA_CRTC_MODE] & VGA_CR17_WORD_BYTE) == 0) {
@@ -1023,7 +1039,7 @@ static bool vga_mem_writeb_internal(VGACommonState *s, hwaddr addr,
      * word mode bit.  The odd/even read bit is 0 when reading font data,
      * and the odd/even write bit is 1 when writing it.
      */
-    if (s->cr[VGA_CRTC_UNDERLINE] & VGA_CR14_DW) {
+    if (host_doubleword(s)) {
         addr >>= 2;
     } else if ((sr_memory(s, VGA_SEQ_MEMORY_MODE) & VGA_SR04_SEQ_MODE) == 0 &&
                (s->cr[VGA_CRTC_MODE] & VGA_CR17_WORD_BYTE) == 0) {
@@ -1157,9 +1173,15 @@ static int update_palette16(VGACommonState *s)
             v = ((s->ar[VGA_ATC_COLOR_PAGE] & 0xc) << 4) | (v & 0x3f);
         }
         v = v * 3;
-        col = rgb_to_pixel32(c6_to_8(s->palette[v]),
-                             c6_to_8(s->palette[v + 1]),
-                             c6_to_8(s->palette[v + 2]));
+        if (s->dac_8bit) {
+            col = rgb_to_pixel32(s->palette[v],
+                                 s->palette[v + 1],
+                                 s->palette[v + 2]);
+        } else {
+            col = rgb_to_pixel32(c6_to_8(s->palette[v]),
+                                 c6_to_8(s->palette[v + 1]),
+                                 c6_to_8(s->palette[v + 2]));
+        }
         if (col != palette[i]) {
             full_update = 1;
             palette[i] = col;

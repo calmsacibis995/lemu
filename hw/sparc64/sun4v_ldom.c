@@ -477,12 +477,25 @@ static void sun4v_ldom_load_firmware(Sun4vLdomMachineState *s,
     }
 }
 
+/*
+ * The hwcap-list of the CPU model: what it does in hardware.  UltraSPARC T1
+ * has VIS 1 only (popc and VIS 2 are emulated by the kernel on a real T1),
+ * so Solaris 10 userland keeps to the code paths a T1 guest always used.
+ * UltraSPARC T2 adds popc and VIS 2, which Solaris 11.4 userland needs
+ * (gdb, and the VIS 2 code GCC emits for -mcpu=ultrasparc3, the default).
+ * QEMU executes both on either CPU.
+ */
+static const char *const sun4v_ldom_t1_hwcaps[] = { "vis" };
+static const char *const sun4v_ldom_t2_hwcaps[] = { "popc", "vis", "vis2" };
+
 static void sun4v_ldom_init(MachineState *machine)
 {
     Sun4vLdomMachineState *s = SUN4V_LDOM_MACHINE(machine);
     const char *fw_name = machine->firmware ?: SUN4V_LDOM_FIRMWARE;
     CPUSPARCState *env;
     unsigned int i;
+    bool t2 = !strcmp(machine->cpu_type,
+                      SPARC_CPU_TYPE_NAME("Sun-UltraSparc-T2"));
 
     sun4v_hv_init(&s->hv, serial_hd(0));
     for (i = 0; i < machine->smp.cpus; i++) {
@@ -519,6 +532,9 @@ static void sun4v_ldom_init(MachineState *machine)
         .hostid = SUN4V_LDOM_HOSTID,
         .mac = SUN4V_LDOM_MAC,
         .serial = SUN4V_LDOM_SERIAL,
+        .hwcaps = t2 ? sun4v_ldom_t2_hwcaps : sun4v_ldom_t1_hwcaps,
+        .nhwcaps = t2 ? ARRAY_SIZE(sun4v_ldom_t2_hwcaps)
+                      : ARRAY_SIZE(sun4v_ldom_t1_hwcaps),
         .domaining = !strcmp(s->domaining, "on") ? 1 :
                      !strcmp(s->domaining, "supported") ? 0 : -1,
         .watchdog = s->watchdog,
@@ -682,6 +698,14 @@ static void sun4v_ldom_instance_init(Object *obj)
         "(default off)");
 }
 
+static void sun4v_ldom_instance_finalize(Object *obj)
+{
+    Sun4vLdomMachineState *s = SUN4V_LDOM_MACHINE(obj);
+
+    g_free(s->nvram);
+    g_free(s->domaining);
+}
+
 static void sun4v_ldom_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -706,6 +730,7 @@ static const TypeInfo sun4v_ldom_type = {
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Sun4vLdomMachineState),
     .instance_init = sun4v_ldom_instance_init,
+    .instance_finalize = sun4v_ldom_instance_finalize,
     .class_init = sun4v_ldom_class_init,
     .interfaces = (const InterfaceInfo[]) {
         { TYPE_NMI },
