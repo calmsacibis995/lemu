@@ -889,72 +889,84 @@ system = "NeXTSTEP"
 version = "0.8"
 machine = "NeXT Computer (68030)"
 run = "next/ns08computer"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns08computer-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "0.9"
 machine = "NeXT Computer (68030)"
 run = "next/ns09computer"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns09computer-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "1.0"
 machine = "NeXT Computer (68030)"
 run = "next/ns10computer"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns10computer-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "1.0a"
 machine = "NeXT Computer (68030)"
 run = "next/ns10acomputer"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns10acomputer-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "2.2"
 machine = "NeXT Computer (68030)"
 run = "next/ns22computer"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns22computer-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "2.0"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/ns20cube"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns20cube-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "2.1"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/ns21color"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns21color-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "3.0"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/ns30station"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns30station-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "3.1"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/ns31turbo"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns31turbo-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "3.2"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/ns32cube"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns32cube-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "3.3"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/ns33station"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns33station-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
 version = "3.3, Turbo Color"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/ns33turbocolor"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns33turbocolor-lemu.tar.lz"
 
 [[kit]]
 system = "NeXTSTEP"
@@ -980,12 +992,14 @@ system = "OPENSTEP"
 version = "4.0"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/os40cubeturbo"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/os40cubeturbo-lemu.tar.lz"
 
 [[kit]]
 system = "OPENSTEP"
 version = "4.2"
 machine = "NeXTcube and NeXTstation (68040)"
 run = "next/os42color"
+url = "https://osarchive.dmtr.ru/os/nextopenstep/Qemu/os42color-lemu.tar.lz"
 
 [[kit]]
 system = "OPENSTEP"
@@ -1441,6 +1455,7 @@ system = "UniPlus+"
 version = "1.4"
 machine = "Apple Lisa 2 (68000)"
 run = "lisa/uniplus14"
+url = "https://osarchive.dmtr.ru/os/uniplus/virt/uniplus-1.4-lisa210-lemu.tar.lz"
 
 [[kit]]
 system = "UniStride"
@@ -1587,6 +1602,7 @@ system = "XENIX"
 version = "3.0"
 machine = "Apple Lisa 2 (68000)"
 run = "lisa/xenix30"
+url = "https://osarchive.dmtr.ru/os/xenix/apple-lisa/xenix-3.0-lisa210-lemu.tar.lz"
 
 [[kit]]
 system = "xv6"

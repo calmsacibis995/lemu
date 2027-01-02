@@ -96,7 +96,10 @@ open a pull request.
 | NetBSD | OMRON LUNA-88K (88100) | [3.1](https://osarchive.dmtr.ru/os/netbsd/virt/luna88k-netbsd31-lemu.tar.lz) |
 | NEWS-OS | Sony NEWS (68030) | [3.2](https://osarchive.dmtr.ru/os/newsos/virtual/newsos32-pws1560-lemu.tar.lz), [3.3](https://osarchive.dmtr.ru/os/newsos/virtual/newsos33-nws1580-lemu.tar.lz), [4.1C](https://osarchive.dmtr.ru/os/newsos/virtual/newsos41c-nws1250-lemu.tar.lz) |
 | NEWS-OS | Sony NEWS (MIPS) | [4.1R](https://osarchive.dmtr.ru/os/newsos/virtual/newsos41r-nws3260-lemu.tar.lz), [4.2.1R](https://osarchive.dmtr.ru/os/newsos/virtual/newsos421-nws5000x-lemu.tar.lz), [5.0.1U](https://osarchive.dmtr.ru/os/newsos/virtual/newsos501-nws3260-lemu.tar.lz), [5.0.2U](https://osarchive.dmtr.ru/os/newsos/virtual/newsos502-nws3260-lemu.tar.lz), [6.1.2](https://osarchive.dmtr.ru/os/newsos/virtual/newsos612-nws4000-lemu.tar.lz) |
+| NeXTSTEP | NeXT Computer (68030) | [0.8](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns08computer-lemu.tar.lz), [0.9](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns09computer-lemu.tar.lz), [1.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns10computer-lemu.tar.lz), [1.0a](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns10acomputer-lemu.tar.lz), [2.2](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns22computer-lemu.tar.lz) |
+| NeXTSTEP | NeXTcube and NeXTstation (68040) | [2.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns20cube-lemu.tar.lz), [2.1](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns21color-lemu.tar.lz), [3.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns30station-lemu.tar.lz), [3.1](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns31turbo-lemu.tar.lz), [3.2](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns32cube-lemu.tar.lz), [3.3](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns33station-lemu.tar.lz), [3.3, Turbo Color](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns33turbocolor-lemu.tar.lz) |
 | OpenBSD | OMRON LUNA-88K (88100) | [8.0](https://osarchive.dmtr.ru/os/openbsd/virt/luna88k-openbsd80-lemu.tar.lz) |
+| OPENSTEP | NeXTcube and NeXTstation (68040) | [4.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/os40cubeturbo-lemu.tar.lz), [4.2](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/os42color-lemu.tar.lz) |
 | OpenVMS | DEC Jensen (Alpha) | [1.5-1H1](https://osarchive.dmtr.ru/os/vms/Virtual/vms15axp-lemu.tar.lz) |
 | OpenVMS | AlphaServer ES40 (Alpha) | [8.4](https://osarchive.dmtr.ru/os/vms/Virtual/openvms84es40-lemu.tar.lz) |
 | OpenVMS | HP Integrity rx2660 (Itanium 2) | [8.4](https://osarchive.dmtr.ru/os/vms/Virtual/openvms84rx2660-lemu.tar.lz) |
@@ -123,6 +126,7 @@ open a pull request.
 | SunOS | Sun SPARCstation 5 | [4.1.4](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/SunOS414/sunos414-lemu.tar.lz) |
 | Tru64 UNIX | AlphaServer ES40 (Alpha) | [5.1B](https://osarchive.dmtr.ru/os/decunix/Virtual/tru6451es40-lemu.tar.lz) |
 | UniOS-U | OMRON LUNA-68K (68030) | [1.40](https://osarchive.dmtr.ru/os/unios/virt/luna68k-unios140-lemu.tar.lz) |
+| UniPlus+ | Apple Lisa 2 (68000) | [1.4](https://osarchive.dmtr.ru/os/uniplus/virt/uniplus-1.4-lisa210-lemu.tar.lz) |
 | UniStride | Stride 440 (68010) | [2.1](https://osarchive.dmtr.ru/os/unistride/unistride21-stride440-lemu.tar.lz) |
 | UnixWare | PC (Pentium) | [1.0](https://osarchive.dmtr.ru/os/unixware/virt/unixware10x86-lemu.tar.lz) |
 | Windows NT | MIPS Magnum (Jazz) | [3.1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt31mips-lemu.tar.lz), [3.51](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt351-jazz-lemu.tar.lz), [4.0](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt4-jazz-lemu.tar.lz) |
@@ -132,6 +136,7 @@ open a pull request.
 | Windows NT | PC (x86) | [3.1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt31x86-lemu.tar.lz), [3.51](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt351x86-lemu.tar.lz), [4.0](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt40x86-lemu.tar.lz) |
 | Windows Server | Itanium 2 virtual PC | [2003](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k3ia64-lemu.tar.lz), [2008](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k8ia64-lemu.tar.lz) |
 | Windows XP | ARM64 virtual machine | [PiXP RC1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-arm/pixp-arm64-lemu.tar.lz) |
+| XENIX | Apple Lisa 2 (68000) | [3.0](https://osarchive.dmtr.ru/os/xenix/apple-lisa/xenix-3.0-lisa210-lemu.tar.lz) |
 | xv6 | RISC-V virtual machine | [RISC-V](https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-riscv64-lemu.tar.lz) |
 | xv6 | PC (x86-64) | [x86-64](https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-x86_64-lemu.tar.lz) |
 <!-- kits end -->
@@ -155,11 +160,8 @@ a kit of one, add its link.
 | Lisa Workshop | Apple Lisa 2 (68000) | [2.0 with BASIC-Plus](machines/lisa/basic20/run.sh), [2.0](machines/lisa/lpw20/run.sh), [3.0](machines/lisa/lpw30/run.sh) |
 | MacWorks XL | Apple Macintosh XL (68000) | [3.0](machines/lisa/macxl/run.sh) |
 | MorphOS | Pegasos II (PowerPC G4) | [3.21](machines/pegasos2/morphos/run.sh) |
-| NeXTSTEP | NeXT Computer (68030) | [0.8](machines/next/ns08computer/run.sh), [0.9](machines/next/ns09computer/run.sh), [1.0](machines/next/ns10computer/run.sh), [1.0a](machines/next/ns10acomputer/run.sh), [2.2](machines/next/ns22computer/run.sh) |
-| NeXTSTEP | NeXTcube and NeXTstation (68040) | [2.0](machines/next/ns20cube/run.sh), [2.1](machines/next/ns21color/run.sh), [3.0](machines/next/ns30station/run.sh), [3.1](machines/next/ns31turbo/run.sh), [3.2](machines/next/ns32cube/run.sh), [3.3](machines/next/ns33station/run.sh), [3.3, Turbo Color](machines/next/ns33turbocolor/run.sh) |
 | NeXTSTEP | PC (Pentium) | [3.3](machines/pc/ns33/run.sh) |
 | NeXTSTEP | Sun SPARCstation 20 | [3.3](machines/sun4m/ns33/run.sh) |
-| OPENSTEP | NeXTcube and NeXTstation (68040) | [4.0](machines/next/os40cubeturbo/run.sh), [4.2](machines/next/os42color/run.sh) |
 | OPENSTEP | PC (Pentium II) | [4.2](machines/pc/os42/run.sh) |
 | OPENSTEP | Sun SPARCstation 20 | [4.2](machines/sun4m/os42/run.sh) |
 | OS/2 | IBM 40P (PowerPC) | [PowerPC Beta 1](machines/40p/os2beta1/run.sh) |
@@ -167,8 +169,6 @@ a kit of one, add its link.
 | RISC OS | Acorn A5000 (ARM3) | [3.10](machines/acorn/ro310a5000/run.sh) |
 | RISC OS | Acorn Risc PC (ARM) | [3.50](machines/acorn/ro350rpc600/run.sh), [3.60](machines/acorn/ro360rpc700/run.sh), [3.71](machines/acorn/ro371rpcsa/run.sh) |
 | Solaris | Sun Ultra 2 (UltraSPARC) | [2.6](machines/ultra2/sol26/run.sh), [7](machines/ultra2/sol7/run.sh), [8](machines/ultra2/sol8/run.sh), [9](machines/ultra2/sol9/run.sh), [10](machines/ultra2/sol10/run.sh) |
-| UniPlus+ | Apple Lisa 2 (68000) | [1.4](machines/lisa/uniplus14/run.sh) |
-| XENIX | Apple Lisa 2 (68000) | [3.0](machines/lisa/xenix30/run.sh) |
 <!-- wanted end -->
 
 ## Build
