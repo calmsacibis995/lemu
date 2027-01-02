@@ -111,6 +111,10 @@
 #define POINTER_CHECK_MIN       150     /* ... while checks find it off */
 #define POINTER_CHECK_MAX       4000    /* ... while they find it right */
 #define POINTER_CHECK_LOSES     16      /* px off: moves look too now */
+#define POINTER_LOSES_STEP      2       /* ... and looks nudge, and moves and
+                                           corrections of POINTER_LOSES_NEAR
+                                           counts at most go, in such steps */
+#define POINTER_LOSES_NEAR      64
 #define POINTER_CHECK_ROUNDS    3       /* looks in one check, at most */
 #define POINTER_CHECK_SLACK     1       /* px off that needs no hop */
 #define POINTER_CHECK_CORNER    8       /* ... found by its corner */
@@ -3277,6 +3281,10 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
                                        (flat ? gx : MIN(gx, gy)))));
         wig_counts = QEMU_ALIGN_UP(wig_counts, wig_step);
     }
+    if (p && p->loses) {
+        /* X loses a part of the step that crosses to another window */
+        wig_step = MIN(wig_step, POINTER_LOSES_STEP);
+    }
     /* sideways, where there is room */
     if (flat && near_r && near_x >= w - POINTER_WIGGLE_MAX_BOX) {
         dir = -1;
@@ -5742,6 +5750,10 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         }
         nx = ny = 0;
     }
+    if (p->loses && o->step_auto &&
+        MAX(abs(nx), abs(ny)) <= POINTER_LOSES_NEAR) {
+        step = MIN(step, POINTER_LOSES_STEP);
+    }
     if (corner && nx && ny > 0) {
         /*
          * from the top-left corner: down the left edge first, then
@@ -5981,13 +5993,14 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
     }
     /*
      * a look now may tell whether the gain calibration measured is
-     * right; after a failed calibration, every move looks; on a guest
-     * that loses steps, a move looks as often as a click does
+     * right; after a failed calibration, every move looks, and on a
+     * guest that loses steps, every one that is not short
      */
     gain_unsure = pointer_gain_unsure(p, w, h);
     unsure = gain_unsure || (p->cal_failed && pointer_cal_valid(p, w, h));
-    if (o->check_unsure && p->loses && p->check_travel >= p->check_every) {
-        unsure = true;          /* as before a click */
+    if (p->loses && p->check_travel >= MIN(p->check_every,
+                                           POINTER_LOSES_NEAR)) {
+        unsure = true;
     }
     if (o->check_unsure ? !unsure :
         !unsure && p->check_travel < p->check_every) {
@@ -6093,6 +6106,10 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         }
         nx = (int)lround((x - fx) / gx);
         ny = (int)lround((y - fy) / gy);
+        if (p->loses && o->step_auto &&
+            MAX(abs(nx), abs(ny)) <= POINTER_LOSES_NEAR) {
+            step = MIN(step, POINTER_LOSES_STEP);
+        }
         px = fx;
         py = fy;
         pnx = nx;

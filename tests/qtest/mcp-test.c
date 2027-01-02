@@ -2431,6 +2431,30 @@ static void test_pointer_cross(void)
 }
 
 /*
+ * That guest again: moves of 100 px over the window's edge and onto it,
+ * too short for the usual look after a long way, land on the place all
+ * the same
+ */
+static void test_pointer_cross_edge(void)
+{
+    static const int to[][2] = {
+        { 300, 400 }, { 200, 400 }, { 300, 330 }, { 241, 260 },
+        { 238, 340 }, { 320, 340 }, { 320, 239 }, { 320, 320 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.edge = true;
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    fake_move(&g, 200, 400, 1, NULL);
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        fake_move(&g, to[i][0], to[i][1], 4, NULL);
+    }
+    screen_free(&g.s);
+}
+
+/*
  * When lemu placed the pointer more than 10 s ago, a move looks where
  * it is first, and homes only if the look fails: homing takes 10 s on
  * A/UX.  The guest moved the pointer itself in the meantime.
@@ -9340,6 +9364,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/drag-checkered", test_pointer_drag_checkered);
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
     qtest_add_func("/mcp/pointer/cross", test_pointer_cross);
+    qtest_add_func("/mcp/pointer/cross-edge", test_pointer_cross_edge);
     qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
     qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
