@@ -5602,8 +5602,8 @@ static const uint32_t os2_idle_loop[][2] = {
 
 /* Check that the len words from start match loop, and return them in w */
 static bool idle_loop_match(DisasContext *ctx, CPUPPCState *env,
-                            MemOp mo_endian, target_ulong start,
-                            const uint32_t (*loop)[2], int len, uint32_t *w)
+                            target_ulong start, const uint32_t (*loop)[2],
+                            int len, uint32_t *w)
 {
     int i;
 
@@ -5614,7 +5614,7 @@ static bool idle_loop_match(DisasContext *ctx, CPUPPCState *env,
         return false;
     }
     for (i = 0; i < len; i++) {
-        w[i] = translator_ldl_end(env, &ctx->base, start + 4 * i, mo_endian);
+        w[i] = ppc_code_ldl(ctx, env, start + 4 * i, ppc_code_endian_dc(ctx));
         if ((w[i] & loop[i][1]) != loop[i][0]) {
             return false;
         }
@@ -5623,11 +5623,11 @@ static bool idle_loop_match(DisasContext *ctx, CPUPPCState *env,
 }
 
 /* After the mtmsr that enables interrupts, let helper_nt_idle() halt */
-static void gen_nt_idle(DisasContext *ctx, CPUPPCState *env, MemOp mo_endian)
+static void gen_nt_idle(DisasContext *ctx, CPUPPCState *env)
 {
     uint32_t w[ARRAY_SIZE(nt_idle_loop)];
 
-    if (idle_loop_match(ctx, env, mo_endian, ctx->cia, nt_idle_loop,
+    if (idle_loop_match(ctx, env, ctx->cia, nt_idle_loop,
                         ARRAY_SIZE(nt_idle_loop), w)) {
         gen_helper_nt_idle(tcg_env, tcg_constant_tl(ctx->base.pc_next),
                            tcg_constant_i32(IDLE_D(w[NT_IDLE_NEXT])));
@@ -5638,8 +5638,7 @@ static void gen_nt_idle(DisasContext *ctx, CPUPPCState *env, MemOp mo_endian)
  * At the back branch of the Solaris, OS/2 or NT 3.51 idle loop, let a
  * helper halt
  */
-static void gen_le_idle(DisasContext *ctx, CPUPPCState *env, uint32_t insn,
-                        MemOp mo_endian)
+static void gen_le_idle(DisasContext *ctx, CPUPPCState *env, uint32_t insn)
 {
     const int sol_len = ARRAY_SIZE(sol_idle_loop);
     const int os2_len = ARRAY_SIZE(os2_idle_loop);
@@ -5650,7 +5649,7 @@ static void gen_le_idle(DisasContext *ctx, CPUPPCState *env, uint32_t insn,
 
     if (insn == sol_idle_loop[sol_len - 1][0]) {
         start = ctx->cia - 4 * (sol_len - 1);
-        if (idle_loop_match(ctx, env, mo_endian, start, sol_idle_loop,
+        if (idle_loop_match(ctx, env, start, sol_idle_loop,
                             sol_len, w)) {
             /* The helpers read the clock: end the TB with the branch */
             translator_io_start(&ctx->base);
@@ -5660,7 +5659,7 @@ static void gen_le_idle(DisasContext *ctx, CPUPPCState *env, uint32_t insn,
         }
     } else if (insn == os2_idle_loop[os2_len - 1][0]) {
         start = ctx->cia - 4 * (os2_len - 1);
-        if (idle_loop_match(ctx, env, mo_endian, start, os2_idle_loop,
+        if (idle_loop_match(ctx, env, start, os2_idle_loop,
                             os2_len, w)) {
             translator_io_start(&ctx->base);
             gen_helper_os2_idle(tcg_env, tcg_constant_tl(start),
@@ -5674,7 +5673,7 @@ static void gen_le_idle(DisasContext *ctx, CPUPPCState *env, uint32_t insn,
         }
     } else if (insn == nt351_idle_loop[nt351_len - 1][0]) {
         start = ctx->cia - 4 * (nt351_len - 1);
-        if (idle_loop_match(ctx, env, mo_endian, start, nt351_idle_loop,
+        if (idle_loop_match(ctx, env, start, nt351_idle_loop,
                             nt351_len, w)) {
             translator_io_start(&ctx->base);
             gen_helper_nt_idle(tcg_env, tcg_constant_tl(start),
@@ -5713,7 +5712,7 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
 
 #if !defined(CONFIG_USER_ONLY)
     if (ctx->os_idle && ctx->le_mode) {
-        gen_le_idle(ctx, env, insn, mo_endian);
+        gen_le_idle(ctx, env, insn);
     } else if (ctx->os_idle) {
         gen_aix_idle(ctx, env, insn, mo_endian);
     }
@@ -5743,7 +5742,7 @@ static void ppc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
 #if !defined(CONFIG_USER_ONLY)
     if (ctx->os_idle && ctx->le_mode && insn == nt_idle_loop[0][0] &&
         ctx->base.is_jmp == DISAS_EXIT_UPDATE) {
-        gen_nt_idle(ctx, env, mo_endian);
+        gen_nt_idle(ctx, env);
     }
 #endif
 

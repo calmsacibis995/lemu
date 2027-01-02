@@ -553,7 +553,13 @@ static bool os_idle_read(CPUPPCState *env, target_ulong va, uint32_t *val)
     }
     /* ppc_xlate() gives the page; the word does not cross it */
     pa = (pa & TARGET_PAGE_MASK) | (va & ~TARGET_PAGE_MASK);
-    *val = address_space_ldl_le(cs->as, pa, MEMTXATTRS_UNSPECIFIED, &res);
+    if (env->hflags & (1 << HFLAGS_MUNGE)) {
+        /* RAM has the image that the 60x BIU munged */
+        *val = address_space_ldl_be(cs->as, pa ^ 4, MEMTXATTRS_UNSPECIFIED,
+                                    &res);
+    } else {
+        *val = address_space_ldl_le(cs->as, pa, MEMTXATTRS_UNSPECIFIED, &res);
+    }
     return res == MEMTX_OK;
 }
 
