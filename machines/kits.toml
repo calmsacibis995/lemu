@@ -1097,6 +1097,34 @@ run = "pc/qnx621"
 url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx621x86-lemu.tar.lz"
 
 [[kit]]
+system = "QNX"
+version = "6.3.2"
+machine = "PC (Pentium III)"
+run = "pc/qnx632"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx632x86-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "6.4.0"
+machine = "PC (Pentium III)"
+run = "pc/qnx640"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx640x86-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "6.4.1"
+machine = "PC (Pentium III)"
+run = "pc/qnx641"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx641x86-lemu.tar.lz"
+
+[[kit]]
+system = "QNX"
+version = "6.5.0 SP1"
+machine = "PC (Pentium III)"
+run = "pc/qnx650"
+url = "https://osarchive.dmtr.ru/os/qnx/Virtual/qnx650x86-lemu.tar.lz"
+
+[[kit]]
 system = "RISC iX"
 version = "1.21"
 machine = "Acorn R140 (ARM2)"
