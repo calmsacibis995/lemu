@@ -28,8 +28,9 @@ better.
 - **No push access:** fix it, push to your fork and open a pull
   request.
 - **No issues.** Fix it. "Too big" is not a reason: make the smallest
-  fix that helps, then the next one. Open an issue only when a fix
-  needs facts nobody has (such as real hardware), and say why.
+  fix that helps, then the next one. With push access, never open an
+  issue, as it would only ask the owner to do your work: when a fix
+  needs facts you cannot get (such as real hardware), tell the user.
 - **No asking needed.** Tell the user in one line: what you found,
   and the commit id or the pull request link.
 - **Small things count:** an unclear tool description, a bad error
@@ -137,7 +138,11 @@ To find more, use the `qemu-codebase` skill.
 
 ## When there is no fix
 
-Only when a fix needs facts nobody has (such as real hardware):
+**With push access:** no issue. Tell the user what you found and what is
+missing.
+
+**No push access,** and the fix needs facts you cannot get (such as real
+hardware): open an issue.
 
 ```sh
 gh issue create -R tenox7/lemu --title "mcp: <short summary>" --body "<text>"
