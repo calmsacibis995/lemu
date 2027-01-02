@@ -24,6 +24,10 @@ config MPC105_PCI
     bool
     select PCI
 
+config LANAI_KAUAI
+    bool
+    select PCI
+
 config GRACKLE_PCI
     select PCI
     bool

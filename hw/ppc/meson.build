@@ -81,6 +81,7 @@ ppc_ss.add(when: 'CONFIG_MVMEPPC', if_true: files('mvmeppc.c',
                                                    'mvmeppc_panel.c'))
 ppc_ss.add(when: 'CONFIG_RS6K', if_true: files('rs6k.c', 'rs6k_iocc.c', 'rs6k_sio.c', 'rs6k_scsi.c', 'rs6k_ent.c', 'rs6k_gxt.c', 'rs6k_kbd.c', 'rs6k_mse.c', 'rs6k_panel.c'))
 ppc_ss.add(when: 'CONFIG_RS6000_MC', if_true: files('rs6000_mc.c'))
+ppc_ss.add(when: 'CONFIG_RIOC406X', if_true: files('rioc406x.c', 'rioc406x_sic.c'))
 # OldWorld PowerMac
 ppc_ss.add(when: 'CONFIG_MAC_OLDWORLD', if_true: files('mac_oldworld.c'))
 # NewWorld PowerMac
