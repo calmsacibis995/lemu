@@ -1445,6 +1445,8 @@ static void next_machine_init(MachineState *machine)
                             &error_fatal);
     qdev_realize_and_unref(DEVICE(cpu), NULL, &error_fatal);
     cpu->env.nextstep_idle = m->nextstep_idle;
+    /* the ROM and the boot programs count the time a disk may take */
+    cpu->delay_loop_hz = nc->turbo ? 33000000 : 25000000;
     qemu_register_reset(next_cpu_reset, cpu);
 
     /* Device space */

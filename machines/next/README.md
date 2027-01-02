@@ -201,6 +201,14 @@ at ID 6:
   boots only from disks.
 - 3.3 then restarts into the first-boot setup, 2.2 into the Workspace.
 
+## Delay loops
+
+- The ROMs and the boot program of NeXTSTEP 1.0 and 1.0a count the time a
+  disk may take to answer with empty loops: 1000 times 10000 rounds, 4
+  seconds on the 68030. TCG ran that in 11 ms, and with a slow or busy
+  disk on the host 1.0 stopped at `sc: Didn't complete`. Such loops now
+  take as long as on the real machine (`target/m68k/delay_loop.c`).
+
 ## Idle
 
 - Mach on the NeXT never stops the CPU: its idle loop spins over the run
