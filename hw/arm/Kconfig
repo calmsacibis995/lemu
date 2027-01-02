@@ -39,6 +39,22 @@ config ARM_VIRT
     select ACPI_HMAT
     select WDT_SBSA
 
+config AM335X
+    bool
+    select AT24C
+    select EDID
+    select I2C
+    select LAN9118_PHY
+    select SDHCI
+    select SERIAL
+    select UNIMP
+
+config BEAGLEBONE
+    bool
+    default y
+    depends on TCG && ARM
+    select AM335X
+
 config CUBIEBOARD
     bool
     default y

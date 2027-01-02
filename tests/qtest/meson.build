@@ -402,6 +402,7 @@ qtests_exynos4210 = \
 
 qtests_arm = \
   (config_all_devices.has_key('CONFIG_ACORN_ARCHIMEDES') ? ['wd33c93-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_BEAGLEBONE') ? ['am335x-test'] : []) + \
   (config_all_devices.has_key('CONFIG_OLIMEX_STM32_H405') ? \
    ['stm32f405-timer-test', 'stm32f405-rcc-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NETDUINO2') and
