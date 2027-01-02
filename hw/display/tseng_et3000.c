@@ -235,10 +235,8 @@ static void et4000_update_linear(ET3000State *s)
 }
 
 /*
- * The linear map goes through the core one 64K map at a time. The ET4000
- * keeps chain 4 pixels in byte order and takes CRTC 14h double word mode
- * as byte mode: the core gets that from double word on with chain 4 and
- * off without it. The caller puts back GR06, CRTC 14h and the bank.
+ * The linear map goes through the core one 64K map at a time. The caller
+ * puts back GR06 and the bank.
  * Without chain 4 an address holds a byte in each plane, so the planes
  * take a quarter of the addresses and the map repeats above that, as on
  * the card: NetBSD's et4k probe checks the pattern it wrote at 1 MB - 4.
@@ -248,10 +246,8 @@ static hwaddr et4000_linear_enter(VGACommonState *vga, hwaddr addr)
 {
     vga->gr[VGA_GFX_MISC] = (vga->gr[VGA_GFX_MISC] & ~0x0c) | 0x04;
     if (vga->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
-        vga->cr[VGA_CRTC_UNDERLINE] |= VGA_CR14_DW;
         addr &= vga->vram_size - 1;
     } else {
-        vga->cr[VGA_CRTC_UNDERLINE] &= ~VGA_CR14_DW;
         addr &= vga->vram_size / 4 - 1;
     }
     vga->bank_offset = addr & ~0xffff;
@@ -263,14 +259,12 @@ static uint64_t et4000_linear_read(void *opaque, hwaddr addr, unsigned size)
     ET3000State *s = opaque;
     VGACommonState *vga = &s->vga;
     uint8_t misc = vga->gr[VGA_GFX_MISC];
-    uint8_t ul = vga->cr[VGA_CRTC_UNDERLINE];
     int32_t bank = vga->bank_offset;
     uint64_t val;
 
     addr = et4000_linear_enter(vga, addr);
     val = vga_mem_readb(vga, addr & 0xffff);
     vga->gr[VGA_GFX_MISC] = misc;
-    vga->cr[VGA_CRTC_UNDERLINE] = ul;
     vga->bank_offset = bank;
     return val;
 }
@@ -281,13 +275,11 @@ static void et4000_linear_write(void *opaque, hwaddr addr, uint64_t val,
     ET3000State *s = opaque;
     VGACommonState *vga = &s->vga;
     uint8_t misc = vga->gr[VGA_GFX_MISC];
-    uint8_t ul = vga->cr[VGA_CRTC_UNDERLINE];
     int32_t bank = vga->bank_offset;
 
     addr = et4000_linear_enter(vga, addr);
     vga_mem_writeb(vga, addr & 0xffff, val);
     vga->gr[VGA_GFX_MISC] = misc;
-    vga->cr[VGA_CRTC_UNDERLINE] = ul;
     vga->bank_offset = bank;
 }
 
@@ -554,6 +546,11 @@ static void et3000_realize(DeviceState *dev, Error **errp)
     if (s->et4000) {
         /* 256K a plane with 1 MB; packed pixels reach all of it. */
         vga->plane_addr_mask = vga->vram_size - 1;
+        /*
+         * Without chain 4 a host address is a byte in each plane, also while
+         * CRTC 14h says double word: XFree86 fills and puts the font back so.
+         */
+        vga->host_ignores_dw = true;
         vga->get_bpp = et4000_get_bpp;
     } else {
         /* 17 CRTC address bits: 128K a plane, 1024x768 in 16 colours. */
