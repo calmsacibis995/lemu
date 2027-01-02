@@ -141,8 +141,15 @@
  */
 #define POINTER_GLIDE_FAST_MS   (1000.0 / 120)
 #define POINTER_GLIDE_SLOW_MS   (1000.0 / 60)   /* when the guest loses
-                                                   motion, or a button is
+                                                   motion or speeds up fast
+                                                   steps, or a button is
                                                    held */
+#define POINTER_PACE_MIN_STEP   4       /* counts: smaller ones are for guests
+                                           that speed up all that is bigger */
+#define POINTER_PACE_STEPS      8       /* calibration sends this many at the
+                                           fast pace ... */
+#define POINTER_PACE_SPED       1.25    /* ... which the guest speeds up if
+                                           they go this much further */
 
 /* Closed loop: the hotspot of a cursor image, from its top-left corner */
 typedef struct PointerHot {
@@ -275,6 +282,12 @@ typedef struct QemuPointer {
      */
     int step_cap, cap_clean;
     bool tick_slow;
+    /*
+     * the guest speeds up steps that come as fast as those of a natural
+     * move, as X on the Atari TT does with packets less than 12 ms
+     * apart: natural moves go at the slow tick
+     */
+    bool tick_sped;
     /*
      * natural moves in the open loop: how far the guest takes a long
      * fast part for each px lemu meant, and how much that varies, at
@@ -3572,6 +3585,52 @@ static bool coroutine_fn pointer_co_cal_line(QemuPointer *p,
                            NULL, &how, errp);
 }
 
+/* Do natural moves go at the slow tick? */
+static bool pointer_slow(QemuPointer *p)
+{
+    return p->tick_slow || p->tick_sped;
+}
+
+/*
+ * The last move of the calibration, which left the pointer at @x, @y:
+ * up and left in steps of @step counts, as fast as a natural move sends
+ * them.  Does the guest take them much further than slower ones?  False
+ * if cancelled.
+ */
+static bool coroutine_fn pointer_co_cal_pace(QemuPointer *p,
+                                             QemuInputCtx *ctx, int step,
+                                             int x, int y, Error **errp)
+{
+    QemuInputBatch *b = qemu_input_batch_new(p->con);
+    double dx = POINTER_PACE_STEPS * step * p->gain_x;
+    double dy = POINTER_PACE_STEPS * step * p->gain_y, went;
+    Error *local_err = NULL;
+    const char *how;
+    int i, fx, fy;
+
+    for (i = 0; i < POINTER_PACE_STEPS; i++) {
+        pointer_add_step(b, -step, -step);
+        qemu_input_batch_delay(b, (int)POINTER_GLIDE_FAST_MS);
+    }
+    qemu_input_batch_delay(b, POINTER_SETTLE_MS);
+    if (!qemu_input_co_run(ctx, b, errp)) {
+        return false;
+    }
+    if (!pointer_co_find(p->con, ctx, false, p->gain_x, p->gain_y, 0, 0, 0,
+                         NULL, &fx, &fy, NULL, &how, &local_err)) {
+        if (ctx->cancelled) {
+            error_propagate(errp, local_err);
+            return false;
+        }
+        error_free(local_err);  /* the looks of natural moves may tell */
+        return true;
+    }
+    went = hypot(x - fx, y - fy) / hypot(dx, dy);
+    p->tick_sped = went > POINTER_PACE_SPED;
+    trace_pointer_cal_pace((int)lround(went * 1000), p->tick_sped);
+    return true;
+}
+
 /*
  * Did @px over @n counts go about as far per count as @d1 px over
  * POINTER_CAL_DIST?  If not, the pointer found was not the pointer, or
@@ -3666,7 +3725,7 @@ typedef struct PointerCalSaved {
     int w, h, step, fast_n, fast_step[POINTER_FAST_SIZES];
     double gain_x, gain_y, err_x, err_y, fast_k[POINTER_FAST_SIZES];
     double way_ratio[3], way_spread[3], lose;
-    bool gain_sure;
+    bool gain_sure, tick_sped;
     int gain_looks;
 } PointerCalSaved;
 
@@ -3689,6 +3748,7 @@ static void pointer_cal_save(QemuPointer *p, PointerCalSaved *c)
     memcpy(c->way_spread, p->way_spread, sizeof(c->way_spread));
     c->lose = p->lose;
     c->gain_sure = p->gain_sure;
+    c->tick_sped = p->tick_sped;
     c->gain_looks = p->gain_looks;
 }
 
@@ -3712,6 +3772,7 @@ static bool pointer_cal_restore(QemuPointer *p, const PointerCalSaved *c,
     memcpy(p->way_spread, c->way_spread, sizeof(c->way_spread));
     p->lose = c->lose;
     p->gain_sure = c->gain_sure;
+    p->tick_sped = c->tick_sped;
     p->gain_looks = c->gain_looks;
     return true;
 }
@@ -3753,6 +3814,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     const char *how;
     int since_a = POINTER_CAL_DIST;         /* counts from A to B */
     bool sped = false;                      /* 4 counts were sped up */
+    bool seen = false;                      /* the pointer is at x, y */
 
     *kept = false;
     pointer_cal_save(p, &saved);
@@ -3767,7 +3829,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->ones_apart = false;
     p->fast_n = 0;
     p->step_cap = p->cap_clean = 0;
-    p->tick_slow = false;
+    p->tick_slow = p->tick_sped = false;
     p->way_ratio[0] = p->way_ratio[1] = p->way_ratio[2] = 1;
     p->way_spread[0] = p->way_spread[1] = p->way_spread[2] =
         POINTER_WAY_SPREAD;
@@ -3951,6 +4013,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
                 p->gain_y = MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, ky));
                 p->err_x = 2.0 / (x - bx);
                 p->err_y = 2.0 / (y - by);
+                seen = true;
                 goto out;
             }
             if (pointer_cal_agrees(x - bx, n, d1x) &&
@@ -3958,6 +4021,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
                 since_a += n;
                 bx = x;
                 by = y;
+                seen = true;
             }
         } else if (ctx->cancelled) {
             goto out;
@@ -3971,6 +4035,10 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
                                  &p->err_y);
 
 out:
+    if (!local_err && seen && p->cal_step >= POINTER_PACE_MIN_STEP &&
+        !pointer_co_cal_pace(p, ctx, p->cal_step, x, y, errp)) {
+        return false;
+    }
     trace_pointer_calibrate(qemu_console_get_index(p->con), p->cal_step,
                             (int)lround(p->gain_x * 1000),
                             (int)lround(p->gain_y * 1000),
@@ -4018,7 +4086,7 @@ typedef struct PointerGlide {
  */
 static double pointer_fast_tick(QemuPointer *p)
 {
-    return p->tick_slow ? POINTER_GLIDE_SLOW_MS : POINTER_GLIDE_FAST_MS;
+    return pointer_slow(p) ? POINTER_GLIDE_SLOW_MS : POINTER_GLIDE_FAST_MS;
 }
 
 static void pointer_glide_init(PointerGlide *g, QemuInputBatch *b, int fx,
@@ -4762,6 +4830,10 @@ static void pointer_way_learn(QemuPointer *p, int k, int fx, int fy, int tx,
     }
     /* of what it meant, along the way */
     got = ((lx - fx) * px + (ly - fy) * py) / n;
+    if (k == 0 && got > POINTER_PACE_SPED) {
+        p->tick_sped = true;    /* how much varies: go slower instead */
+        return;
+    }
     p->way_spread[k] = MAX(0.05, MIN(0.4, 0.7 * p->way_spread[k] +
                                           0.3 * fabs(got - 1)));
     p->way_ratio[k] = MAX(0.5, MIN(2.5, p->way_ratio[k] *
@@ -4851,7 +4923,7 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
      * target, not past it, and the correction goes on the same way.
      */
     d = hypot(x - fx, y - fy);
-    k = p->tick_slow;
+    k = pointer_slow(p);
     ratio = p->way_ratio[k];
     aim = MIN(d / 2, POINTER_LOOK_NUDGE + d * p->way_spread[k]);
     tx = (int)lround(x - (x - fx) / d * aim);
@@ -5056,7 +5128,7 @@ static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
      * further, but a move that does not look aims as far as it needs
      */
     double lose = MAX(MAX(p->lose, POINTER_LOSE_FLOOR),
-                      1 - p->way_ratio[held ? 2 : p->tick_slow]);
+                      1 - p->way_ratio[held ? 2 : pointer_slow(p)]);
 
     if (leg < POINTER_LOOK_MIN_LEG) {
         return false;

@@ -620,6 +620,8 @@ static void test_input_quit(gconstpointer cmd)
 #define CARET_Y         40
 #define CARET_H         16
 
+#define PACE_NS         (12 * SCALE_MS)
+
 typedef struct FakeGuest {
     Screen s;
     double gain;
@@ -649,6 +651,9 @@ typedef struct FakeGuest {
                                    comes to or leaves the window right of
                                    and below EDGE_XY */
     bool edge_in, edge_lose;
+    bool pace;                  /* packets less than PACE_NS apart go
+                                   half as far again */
+    int64_t now, pkt_at;        /* ... ns: the clock, and the last one */
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool title;                 /* a GEM menu title near the top-left */
     int title_hits;             /* ... packets that left the pointer on it */
@@ -1229,6 +1234,12 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
     }
+    if (g->pace && (dx || dy)) {
+        if (g->now - g->pkt_at < PACE_NS) {
+            k *= 1.5;
+        }
+        g->pkt_at = g->now;
+    }
     if (g->edge_lose) {
         g->edge_lose = false;
         return;
@@ -1424,7 +1435,7 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
             g->show_at = 0;
         }
         if (!fake_poll(g)) {
-            qtest_clock_step(g->s.qts, SCALE_MS);
+            g->now = qtest_clock_step(g->s.qts, SCALE_MS);
         }
         if (g->press_us && !g->press_taken &&
             g_get_monotonic_time() - g->press_us >= g->dclick_us) {
@@ -2450,6 +2461,38 @@ static void test_pointer_cross_edge(void)
     fake_move(&g, 200, 400, 1, NULL);
     for (i = 0; i < ARRAY_SIZE(to); i++) {
         fake_move(&g, to[i][0], to[i][1], 4, NULL);
+    }
+    screen_free(&g.s);
+}
+
+/*
+ * X on the Atari TT also speeds up packets that come less than 12 ms
+ * apart, whatever their size.  Calibration must see that, and natural
+ * moves then go slower and not past the place.
+ */
+static void test_pointer_pace(void)
+{
+    static const int to[][2] = {
+        { 560, 90 }, { 560, 420 }, { 100, 420 }, { 100, 100 },
+        { 600, 400 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.pace = true;
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g.track = true;
+        g.lx0 = g.fx;
+        g.ly0 = g.fy;
+        g.lx1 = to[i][0];
+        g.ly1 = to[i][1];
+        g.off_max = g.past_max = 0;
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 4,
+                       NULL);
+        g_test_message("at most %.0f px past it", g.past_max);
+        g_assert_cmpfloat(g.past_max, <, 25);
     }
     screen_free(&g.s);
 }
@@ -9365,6 +9408,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
     qtest_add_func("/mcp/pointer/cross", test_pointer_cross);
     qtest_add_func("/mcp/pointer/cross-edge", test_pointer_cross_edge);
+    qtest_add_func("/mcp/pointer/pace", test_pointer_pace);
     qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
     qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
