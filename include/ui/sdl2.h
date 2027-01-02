@@ -58,6 +58,9 @@ struct sdl2_console {
     bool mouse_set_pending;
     int mouse_set_x, mouse_set_y;
     bool mouse_set_on;
+    /* where the last mouse event went on the guest's screen, if sent */
+    bool sent;
+    int sent_x, sent_y;
     /* the guest's cursor, drawn in the window, see sdl2_draw_cursor() */
     SDL_Texture *cursor_texture;
     unsigned cursor_gen;

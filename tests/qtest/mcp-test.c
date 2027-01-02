@@ -3190,6 +3190,91 @@ static void test_vm_window(void)
     qtest_quit(qts);
 }
 
+#ifdef CONFIG_SDL
+/* vm-window with @args: where on the guest's screen the mouse is, or -1 */
+static void window_mouse(QTestState *qts, const char *args, double scale,
+                         int gx, int gy)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'vm-window',"
+                                           " 'arguments': {%s}}", args);
+    QDict *rsp, *ret;
+
+    qtest_qmp_send_raw(qts, "%s", cmd);
+    rsp = wait_reply(qts);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_test_message("%s: %s", args, qdict_get_str(ret, "summary"));
+    g_assert(qdict_get_bool(ret, "resizable"));
+    g_assert(!qdict_get_bool(ret, "full-screen"));
+    g_assert_cmpfloat(fabs(qdict_get_double(ret, "scale") - scale), <, 0.001);
+    g_assert_cmpint(qdict_haskey(ret, "guest-x"), ==, gx >= 0);
+    if (gx >= 0) {
+        g_assert_cmpint(abs((int)qdict_get_int(ret, "guest-x") - gx), <=, 1);
+        g_assert_cmpint(abs((int)qdict_get_int(ret, "guest-y") - gy), <=, 1);
+    }
+    qobject_unref(rsp);
+}
+
+/*
+ * SDL's own mouse path, in a window that SDL draws nowhere: a place in
+ * the window is the same place on the guest's screen when the window is
+ * bigger, smaller or of another shape, with bars beside the picture
+ */
+static void test_vm_window_mouse(void)
+{
+    QTestState *qts;
+    QDict *rsp, *ret;
+    int w, h;
+
+    g_setenv("SDL_VIDEODRIVER", "dummy", true);
+    qts = qtest_init("-machine pc,i8042=off -device piix3-usb-uhci"
+                     " -device usb-tablet -vga std"
+                     " -display sdl,zoom-to-fit=on");
+    g_unsetenv("SDL_VIDEODRIVER");
+
+    rsp = qtest_qmp(qts, "{'execute': 'vm-window'}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+
+    rsp = qtest_qmp(qts, "{'execute': 'vm-window', 'arguments':"
+                    " {'x': 0, 'y': 0}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    w = qdict_get_int(ret, "w");
+    h = qdict_get_int(ret, "h");
+    g_assert_cmpfloat(qdict_get_double(ret, "scale"), ==, 1);
+    qobject_unref(rsp);
+
+    {
+        g_autofree char *same = g_strdup_printf("'x': %d, 'y': %d",
+                                                w - 1, h - 1);
+        g_autofree char *twice = g_strdup_printf("'w': %d, 'h': %d,"
+                                                 " 'x': %d, 'y': %d",
+                                                 w * 2, h * 2, w, h / 2);
+        g_autofree char *wide = g_strdup_printf("'w': %d, 'h': %d, 'x': %d,"
+                                                " 'y': %d, 'click': true",
+                                                w * 2, h, w / 2 + 100, 50);
+        g_autofree char *bar = g_strdup_printf("'x': %d, 'y': %d", 10, 50);
+        g_autofree char *half = g_strdup_printf("'w': %d, 'h': %d,"
+                                                " 'x': %d, 'y': %d",
+                                                w / 2, h / 2, 100, 150);
+
+        window_mouse(qts, same, 1, w - 1, h - 1);
+        window_mouse(qts, twice, 2, w / 2, h / 4);
+        window_mouse(qts, wide, 1, 100, 50);
+        window_mouse(qts, bar, 1, 0, 50);
+        window_mouse(qts, half, 0.5, 200, 300);
+    }
+
+    rsp = qtest_qmp(qts, "{'execute': 'vm-window', 'arguments':"
+                    " {'x': 5000, 'y': 0}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "is not in the window"));
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+#endif
+
 /* vm-stats measures for the time asked, at least 100 ms, every vCPU */
 static void test_vm_stats(void)
 {
@@ -9444,6 +9529,11 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/record/skip", test_record_skip);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/vm-window", test_vm_window);
+#ifdef CONFIG_SDL
+    if (qtest_has_device("usb-tablet")) {
+        qtest_add_func("/mcp/vm-window/mouse", test_vm_window_mouse);
+    }
+#endif
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/expect-quiet", test_serial_expect_quiet);
     qtest_add_func("/mcp/serial/run", test_serial_run);

@@ -1192,12 +1192,24 @@
 #
 # @focused: it is in front and has the host's keyboard
 #
+# @resizable: the person can resize it, which scales the picture
+#
+# @full-screen: it covers the whole screen
+#
+# @scale: its size for each pixel of the guest
+#
+# @guest-x: where on the guest's screen the display put the pointer
+#
+# @guest-y: see @guest-x
+#
 # Since: 11.2
 ##
 { 'struct': 'McpWindowResult',
   'base': 'McpResult',
   'data': { 'title': 'str', 'x': 'int', 'y': 'int', 'w': 'int', 'h': 'int',
-            'hidden': 'bool', 'minimized': 'bool', 'focused': 'bool' },
+            'hidden': 'bool', 'minimized': 'bool', 'focused': 'bool',
+            'resizable': 'bool', 'full-screen': 'bool', 'scale': 'number',
+            '*guest-x': 'int', '*guest-y': 'int' },
   'if': 'CONFIG_PIXMAN' }
 
 ##
@@ -1210,8 +1222,27 @@
 #     they work in the guest, whatever covers the window.  A VM that
 #     runs offscreen or with no display has no window.
 #
+#     To test lemu's own display code, it also resizes the window (@w
+#     and @h) and moves the mouse in it (@x and @y), the way a
+#     person's mouse goes: the display turns the place in the window
+#     into one on the guest's screen.  The host's pointer stays where
+#     it is.  To work in the guest, use the mouse tools.
+#
 # @raise: bring it to the front; false only says where it is and
-#     whether it is hidden or minimized (default: true)
+#     whether it is hidden or minimized (default: true, or false with
+#     @w or @x)
+#
+# @w: make it this wide, without the frame; needs @h and a window the
+#     person can resize (-display sdl,zoom-to-fit=on)
+#
+# @h: make it this high
+#
+# @x: move the mouse to this place in the window, from its left edge;
+#     needs @y
+#
+# @y: ... from its top edge, without the frame
+#
+# @click: click the left button there (default: false)
 #
 # @console: console index (a number) or device id (a string)
 #     (default: the default console)
@@ -1223,7 +1254,8 @@
 # Since: 11.2
 ##
 { 'command': 'vm-window',
-  'data': { '*raise': 'bool', '*console': 'any' },
+  'data': { '*raise': 'bool', '*w': 'int', '*h': 'int', '*x': 'int',
+            '*y': 'int', '*click': 'bool', '*console': 'any' },
   'returns': 'McpWindowResult',
   'features': [ 'mcp' ],
   'coroutine': true,

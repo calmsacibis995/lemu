@@ -290,8 +290,84 @@ McpResult *coroutine_fn qmp_screenshot(QObject *console, bool has_head,
 /* The window on the host */
 
 #define MCP_RAISE_MS    1000
+#define MCP_WINDOW_MAX  16384
+#define MCP_WINDOW_CLICK_MS 100
+
+/* Resize the window of @con, and wait until the host has done so */
+static bool coroutine_fn mcp_co_window_size(QemuConsole *con,
+                                            QemuInputCtx *ctx, int64_t w,
+                                            int64_t h, QemuConsoleWindow *win,
+                                            Error **errp)
+{
+    int64_t start = mcp_now_ms();
+
+    if (w < 1 || h < 1 || w > MCP_WINDOW_MAX || h > MCP_WINDOW_MAX) {
+        error_setg(errp, "w and h must be from 1 to %d", MCP_WINDOW_MAX);
+        return false;
+    }
+    if (win->full_screen || !win->resizable) {
+        error_setg(errp, win->full_screen ? "the window is full screen" :
+                   "the window has a fixed size: start the VM with "
+                   "zoom-to-fit=on in its -display option");
+        return false;
+    }
+    if (!qemu_console_window_size(con, w, h)) {
+        error_setg(errp, "this display cannot resize its window");
+        return false;
+    }
+    while (win->w != w || win->h != h) {
+        if (mcp_now_ms() - start >= MCP_RAISE_MS) {
+            error_setg(errp, "the host made the window %dx%d, not %" PRId64
+                       "x%" PRId64, win->w, win->h, w, h);
+            return false;
+        }
+        if (!mcp_co_sleep(ctx, 50) ||
+            !qemu_console_window(con, false, win)) {
+            error_setg(errp, "the window of console %d has closed",
+                       qemu_console_get_index(con));
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Move the mouse to @x, @y in that window, and click there with @click */
+static bool coroutine_fn mcp_co_window_pointer(QemuConsole *con,
+                                               QemuInputCtx *ctx, int64_t x,
+                                               int64_t y, bool click,
+                                               const QemuConsoleWindow *win,
+                                               int *gx, int *gy, Error **errp)
+{
+    if (x < 0 || y < 0 || x >= win->w || y >= win->h) {
+        error_setg(errp, "%" PRId64 ",%" PRId64 " is not in the window, "
+                   "which is %dx%d", x, y, win->w, win->h);
+        return false;
+    }
+    if (!qemu_console_window_pointer(con, x, y, QEMU_WINDOW_POINTER_MOVE, gx,
+                                     gy)) {
+        error_setg(errp, "the display sent the guest nothing: a relative "
+                   "mouse moves the guest's pointer only while the window "
+                   "has grabbed the mouse; give the guest an absolute "
+                   "pointer, such as a USB tablet");
+        return false;
+    }
+    if (click) {
+        mcp_co_sleep(ctx, MCP_WINDOW_CLICK_MS);
+        qemu_console_window_pointer(con, x, y, QEMU_WINDOW_POINTER_PRESS, gx,
+                                    gy);
+        mcp_co_sleep(ctx, MCP_WINDOW_CLICK_MS);
+        qemu_console_window_pointer(con, x, y, QEMU_WINDOW_POINTER_RELEASE,
+                                    gx, gy);
+    }
+    return true;
+}
 
 McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
+                                            bool has_w, int64_t w,
+                                            bool has_h, int64_t h,
+                                            bool has_x, int64_t x,
+                                            bool has_y, int64_t y,
+                                            bool has_click, bool click,
                                             QObject *console, Error **errp)
 {
     QemuConsole *con = mcp_console(console, 0, errp);
@@ -301,12 +377,25 @@ McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
     QemuConsoleWindow win = { 0 };
     McpWindowResult *res;
     const char *state;
+    g_autofree char *sent = NULL;
+    int gw, gh, gx = 0, gy = 0;
 
     if (!con) {
         return NULL;
     }
-    raise = !has_raise || raise;
-    if (!qemu_console_window(con, raise, &win)) {
+    if (has_w != has_h || has_x != has_y) {
+        error_setg(errp, "w and h, and x and y, go together");
+        return NULL;
+    }
+    click = has_click && click;
+    if (click && !has_x) {
+        error_setg(errp, "click needs x and y");
+        return NULL;
+    }
+    raise = has_raise ? raise : !has_w && !has_x;
+    /* a window drawn nowhere is good for tests only */
+    if (!qemu_console_window(con, raise, &win) ||
+        (win.offscreen && (raise || (!has_w && !has_x)))) {
         error_setg(errp, "console %d has no window on this host that lemu can "
                    "find: the VM may run offscreen, with no display, or over "
                    "VNC; screenshot shows its screen",
@@ -322,8 +411,37 @@ McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
             return NULL;
         }
     }
+    if (has_w && !mcp_co_window_size(con, ctx, w, h, &win, errp)) {
+        return NULL;
+    }
+    if (has_x) {
+        if (!mcp_co_window_pointer(con, ctx, x, y, click, &win, &gx, &gy,
+                                   errp)) {
+            return NULL;
+        }
+        sent = g_strdup_printf("; %s %" PRId64 ",%" PRId64 " in the window "
+                               "is %d,%d on the guest's screen",
+                               click ? "a click at" : "the mouse at", x, y,
+                               gx, gy);
+    }
 
+    /* again: its title changes when it grabs the mouse, for one */
+    if (!qemu_console_window(con, false, &win)) {
+        error_setg(errp, "the window of console %d has closed",
+                   qemu_console_get_index(con));
+        return NULL;
+    }
+    gw = qemu_console_get_width(con, 0);
+    gh = qemu_console_get_height(con, 0);
     res = g_new0(McpWindowResult, 1);
+    res->resizable = win.resizable;
+    res->full_screen = win.full_screen;
+    /* the picture keeps its shape, with bars beside or above it */
+    res->scale = gw > 0 && gh > 0 ?
+                 MIN((double)win.w / gw, (double)win.h / gh) : 1;
+    res->has_guest_x = res->has_guest_y = has_x;
+    res->guest_x = gx;
+    res->guest_y = gy;
     res->title = g_strdup(win.title);
     res->x = win.x;
     res->y = win.y;
@@ -332,7 +450,9 @@ McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
     res->hidden = win.hidden;
     res->minimized = win.minimized;
     res->focused = win.focused;
-    if (win.focused) {
+    if (win.offscreen) {
+        state = "offscreen";
+    } else if (win.focused) {
         state = "in front, with the keyboard";
     } else if (win.hidden) {
         state = "hidden";
@@ -344,9 +464,12 @@ McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
     } else {
         state = "open; another window has the keyboard";
     }
-    res->summary = g_strdup_printf("window \"%s\", %dx%d at %d,%d: %s",
-                                   win.title, win.w, win.h, win.x, win.y,
-                                   state);
+    res->summary = g_strdup_printf("window \"%s\", %dx%d at %d,%d, %s, scale "
+                                   "%.3g: %s%s", win.title, win.w, win.h,
+                                   win.x, win.y,
+                                   win.full_screen ? "full screen" :
+                                   win.resizable ? "resizable" : "fixed size",
+                                   res->scale, state, sent ?: "");
     return res;
 }
 
