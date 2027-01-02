@@ -1,3 +1,19 @@
+diff --git a/LICENSE b/LICENSE
+index 1c22538..b69b860 100644
+--- a/LICENSE
++++ b/LICENSE
+@@ -22,6 +22,11 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
++The TCP/IP in kernel/net is microps (https://github.com/pandax381/microps),
++with the same permission notice:
++
++Copyright (c) 2012-2026 YAMAMOTO Masaya
++
+ Code originating from MIT JOS is:
+  - kern/error.h
+  - kern/printfmt.c
 diff --git a/Makefile b/Makefile
 index 8d317a3..ab95d58 100644
 --- a/Makefile
@@ -1227,7 +1243,7 @@ index 384f657..d32ffb8 100644
      ip_addr_t spa, tpa;
      char addr[128];
 diff --git a/kernel/net/ether.c b/kernel/net/ether.c
-index 05af430..28b415c 100644
+index 05af430..b90b7fc 100644
 --- a/kernel/net/ether.c
 +++ b/kernel/net/ether.c
 @@ -50,6 +50,9 @@ ether_addr_ntop(const uint8_t *n, char *p, size_t size)
@@ -1239,6 +1255,24 @@ index 05af430..28b415c 100644
 +    }
      struct ether_hdr *hdr;
      char addr[ETHER_ADDR_STR_LEN];
+ 
+@@ -88,6 +91,7 @@ ether_transmit_helper(struct net_device *dev, uint16_t type, const uint8_t *data
+     debugf("dev=%s, type=0x%04x, len=%zu", dev->name, type, flen);
+     ether_dump(frame, flen);
+     ret = callback(dev, frame, flen) == (ssize_t)flen ? 0 : -1;
++    memory_free(frame);
+     return ret;
+ }
+ 
+@@ -121,7 +125,8 @@ ether_input_helper(struct net_device *dev, ether_input_func_t callback)
+     type = ntoh16(hdr->type);
+     debugf("dev=%s, type=0x%04x, len=%zd", dev->name, type, flen);
+     ether_dump(frame, flen);
+-    ret = net_input_handler(type, (uint8_t *)(hdr+1), flen - sizeof(*hdr), dev);
++    ret = net_input_handler(type, (uint8_t *)(hdr+1), flen - sizeof(*hdr), dev); /* it makes a copy */
++    memory_free(frame);
+     return ret;
+ }
  
 diff --git a/kernel/net/icmp.c b/kernel/net/icmp.c
 index bb3c776..707c8e0 100644
@@ -1346,10 +1380,22 @@ index 2c11f9c..c894ed9 100644
  }
  
 diff --git a/kernel/net/socket.c b/kernel/net/socket.c
-index ecf43ac..d26baa2 100644
+index ecf43ac..2a1f94d 100644
 --- a/kernel/net/socket.c
 +++ b/kernel/net/socket.c
-@@ -330,6 +330,16 @@ socket_ioctl(struct socket *s, int req, void *arg)
+@@ -45,6 +45,11 @@ socket_alloc(int domain, int type, int protocol)
+         memory_free(s);
+         return NULL;
+     }
++    if (s->desc == -1) {
++        fileclose(f);
++        memory_free(s);
++        return NULL;
++    }
+     f->type = FD_SOCKET;
+     f->readable = 1;
+     f->writable = 1;
+@@ -330,6 +335,16 @@ socket_ioctl(struct socket *s, int req, void *arg)
              return -1;
          }
          break;
@@ -1366,7 +1412,7 @@ index ecf43ac..d26baa2 100644
      case SIOCGIFBRDADDR:
          dev = net_device_by_name(ifreq->ifr_name);
          if (!dev) {
-@@ -364,3 +374,9 @@ socket_ioctl(struct socket *s, int req, void *arg)
+@@ -364,3 +379,9 @@ socket_ioctl(struct socket *s, int req, void *arg)
      }
      return 0;
  }
@@ -1386,7 +1432,7 @@ index 9224c9f..5a03d2a 100644
  #define SIOCSIFMTU      _IOW('i', 14, struct ifreq)
 +#define SIOCSIFGATEWAY  _IOW('i', 15, struct ifreq) /* ifr_addr: the default gateway */
 diff --git a/kernel/net/tcp.c b/kernel/net/tcp.c
-index 149276c..91818e8 100644
+index 149276c..05ef539 100644
 --- a/kernel/net/tcp.c
 +++ b/kernel/net/tcp.c
 @@ -34,6 +34,7 @@
@@ -1431,7 +1477,46 @@ index 149276c..91818e8 100644
      struct tcp_hdr *hdr;
  
      flockfile(stderr);
-@@ -348,7 +362,7 @@ tcp_retransmit_queue_emit(void *arg, void *data)
+@@ -151,19 +165,33 @@ tcp_dump(const uint8_t *data, size_t len)
+  * NOTE: TCP PCB functions must be called after mutex locked
+  */
+ 
++static void
++tcp_pcb_release(struct tcp_pcb *pcb);
++
+ static struct tcp_pcb *
+ tcp_pcb_alloc(void)
+ {
+-    struct tcp_pcb *pcb;
++    struct tcp_pcb *pcb, *old = NULL;
+ 
+     for (pcb = pcbs; pcb < tailof(pcbs); pcb++) {
+         if (pcb->state == TCP_PCB_STATE_FREE) {
+-            pcb->state = TCP_PCB_STATE_CLOSED;
+-            sched_ctx_init(&pcb->ctx);
+-            return pcb;
++            break;
++        }
++        if (pcb->state == TCP_PCB_STATE_TIME_WAIT && pcb->closed && (!old || timercmp(&pcb->since, &old->since, <))) {
++            old = pcb;
+         }
+     }
+-    return NULL;
++    if (pcb == tailof(pcbs)) {
++        /* none is free: the one that waits longest for its end */
++        if (!old) {
++            return NULL;
++        }
++        pcb = old;
++        tcp_pcb_release(pcb);
++    }
++    pcb->state = TCP_PCB_STATE_CLOSED;
++    sched_ctx_init(&pcb->ctx);
++    return pcb;
+ }
+ 
+ static void
+@@ -348,7 +376,7 @@ tcp_retransmit_queue_emit(void *arg, void *data)
      timersub(&now, &entry->first, &diff);
      if (diff.tv_sec >= TCP_RETRANSMIT_DEADLINE) {
          pcb->state = TCP_PCB_STATE_CLOSED;
@@ -1440,7 +1525,7 @@ index 149276c..91818e8 100644
          return;
      }
      timeout = entry->last;
-@@ -462,6 +476,13 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+@@ -462,6 +490,13 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
          /*
           * 2nd check the RST bit
           */
@@ -1454,7 +1539,7 @@ index 149276c..91818e8 100644
  
          /*
           * 3rd check security and precedence (ignore)
-@@ -484,7 +505,7 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+@@ -484,7 +519,7 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
                  pcb->snd.wnd = seg->wnd;
                  pcb->snd.wl1 = seg->seq;
                  pcb->snd.wl2 = seg->ack;
@@ -1463,7 +1548,7 @@ index 149276c..91818e8 100644
                  /* ignore: continue processing at the sixth step below where the URG bit is checked */
                  return;
              } else {
-@@ -550,10 +571,25 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+@@ -550,10 +585,25 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
           * begins at RCV.NXT.  Segments with higher begining sequence
           * numbers may be held for later processing.
           */
@@ -1489,7 +1574,7 @@ index 149276c..91818e8 100644
  
      /*
       * 3rd check security and precedence (ignore)
-@@ -574,7 +610,7 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+@@ -574,7 +624,7 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
      case TCP_PCB_STATE_SYN_RECEIVED:
          if (pcb->snd.una <= seg->ack && seg->ack <= pcb->snd.nxt) {
              pcb->state = TCP_PCB_STATE_ESTABLISHED;
@@ -1498,7 +1583,7 @@ index 149276c..91818e8 100644
              if (pcb->parent) {
                  queue_push(&pcb->parent->backlog, pcb);
                  sched_wakeup(&pcb->parent->ctx);
-@@ -636,12 +672,15 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+@@ -636,12 +686,15 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
      case TCP_PCB_STATE_ESTABLISHED:
      case TCP_PCB_STATE_FIN_WAIT1:
      case TCP_PCB_STATE_FIN_WAIT2:
@@ -1517,7 +1602,7 @@ index 149276c..91818e8 100644
          }
          break;
      case TCP_PCB_STATE_CLOSE_WAIT:
-@@ -659,25 +698,25 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
+@@ -659,25 +712,25 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data,
              /* drop segment */
              return;
          }
@@ -1547,7 +1632,7 @@ index 149276c..91818e8 100644
              break;
          case TCP_PCB_STATE_CLOSE_WAIT:
              /* Remain in the CLOSE-WAIT state */
-@@ -754,6 +793,7 @@ static void
+@@ -754,6 +807,7 @@ static void
  tcp_timer(void)
  {
      struct tcp_pcb *pcb;
@@ -1555,7 +1640,7 @@ index 149276c..91818e8 100644
  
      mutex_lock(&mutex);
      for (pcb = pcbs; pcb < tailof(pcbs); pcb++) {
-@@ -761,6 +801,16 @@ tcp_timer(void)
+@@ -761,6 +815,16 @@ tcp_timer(void)
              continue;
          }
          queue_foreach(&pcb->queue, tcp_retransmit_queue_emit, pcb);
@@ -1572,7 +1657,7 @@ index 149276c..91818e8 100644
      }
      mutex_unlock(&mutex);
  
-@@ -884,6 +934,8 @@ tcp_close(int id)
+@@ -884,6 +948,8 @@ tcp_close(int id)
          return -1;
      }
      switch (pcb->state) {
@@ -1581,7 +1666,7 @@ index 149276c..91818e8 100644
      case TCP_PCB_STATE_LISTEN:
          pcb->state =TCP_PCB_STATE_CLOSED;
          break;
-@@ -902,10 +954,14 @@ tcp_close(int id)
+@@ -902,10 +968,14 @@ tcp_close(int id)
          mutex_unlock(&mutex);
          return -1;
      }
@@ -1597,7 +1682,7 @@ index 149276c..91818e8 100644
      }
      mutex_unlock(&mutex);
      return 0;
-@@ -942,7 +998,8 @@ tcp_connect(int id, struct ip_endpoint *foreign)
+@@ -942,7 +1012,8 @@ tcp_connect(int id, struct ip_endpoint *foreign)
      struct ip_endpoint local;
      struct ip_iface *iface;
      char addr[IP_ADDR_STR_LEN];
@@ -1607,7 +1692,7 @@ index 149276c..91818e8 100644
      int state;
  
      mutex_lock(&mutex);
-@@ -970,13 +1027,18 @@ tcp_connect(int id, struct ip_endpoint *foreign)
+@@ -970,13 +1041,18 @@ tcp_connect(int id, struct ip_endpoint *foreign)
          local.addr = iface->unicast;
      }
      if (!local.port) {
@@ -1628,7 +1713,7 @@ index 149276c..91818e8 100644
          }
          if (!local.port) {
              debugf("failed to dynamic assign source port");
-@@ -993,7 +1055,6 @@ tcp_connect(int id, struct ip_endpoint *foreign)
+@@ -993,7 +1069,6 @@ tcp_connect(int id, struct ip_endpoint *foreign)
      if (tcp_output(pcb, TCP_FLG_SYN, NULL, 0) == -1) {
          errorf("tcp_output() failure");
          pcb->state = TCP_PCB_STATE_CLOSED;
@@ -1636,7 +1721,7 @@ index 149276c..91818e8 100644
          mutex_unlock(&mutex);
          return -1;
      }
-@@ -1007,7 +1068,6 @@ AGAIN:
+@@ -1007,7 +1082,6 @@ AGAIN:
          if (sched_sleep(&pcb->ctx, &mutex, NULL) == -1) {
              debugf("interrupted");
              pcb->state = TCP_PCB_STATE_CLOSED;
@@ -1644,7 +1729,7 @@ index 149276c..91818e8 100644
              mutex_unlock(&mutex);
              errno = EINTR;
              return -1;
-@@ -1017,9 +1077,8 @@ AGAIN:
+@@ -1017,9 +1091,8 @@ AGAIN:
          if (pcb->state == TCP_PCB_STATE_SYN_RECEIVED) {
              goto AGAIN;
          }
@@ -1655,7 +1740,7 @@ index 149276c..91818e8 100644
          mutex_unlock(&mutex);
          return -1;
      }
-@@ -1195,7 +1254,7 @@ ssize_t
+@@ -1195,7 +1268,7 @@ ssize_t
  tcp_receive(int id, uint8_t *buf, size_t size)
  {
      struct tcp_pcb *pcb;
@@ -1664,7 +1749,7 @@ index 149276c..91818e8 100644
  
      mutex_lock(&mutex);
      pcb = tcp_pcb_get(id);
-@@ -1234,7 +1293,26 @@ RETRY:
+@@ -1234,7 +1307,26 @@ RETRY:
      len = MIN(size, remain);
      memcpy(buf, pcb->buf, len);
      memmove(pcb->buf, pcb->buf + len, remain - len);

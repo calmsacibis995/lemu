@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# xv6 for x86-64 (MIT's teaching Unix, 64-bit port) on a PC: 2 CPUs, 512 MB, VGA text
-# screen, two IDE disks: xv6.img (boot block and kernel) and fs.img (the files).
+# xv6 for x86-64 (MIT's teaching Unix, 64-bit port) on a PC: 2 CPUs, 512 MB, VGA,
+# an e1000 network card on NAT (127.0.0.1:10908 is xv6's port 7, for tcpecho) and two
+# IDE disks: xv6.img (boot block and kernel) and fs.img (the files).
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) q=bin/macos-arm64/qemu-system-x86_64 ;;
@@ -21,7 +22,7 @@ exec "$q" \
  -drive file=xv6.img,index=0,media=disk,format=raw \
  -drive file=fs.img,index=1,media=disk,format=raw \
  -vga std \
- -nic none \
+ -nic user,model=e1000,hostfwd=tcp:127.0.0.1:10908-:7 \
  -serial mon:stdio \
  -chardev "bbs,id=gateway,dir=$dir" -serial chardev:gateway \
  "$@"
