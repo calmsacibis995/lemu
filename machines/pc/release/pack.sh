@@ -36,7 +36,7 @@
 # isc40 makes isc40x86-lemu (INTERACTIVE UNIX 4.0, isapc),
 # isc41 makes isc41x86-lemu (INTERACTIVE UNIX 4.1, isapc),
 # icldrsnx makes icldrsnx77x86-lemu (ICL DRS/NX V7L7, SVR4.2, isapc),
-# qnx215 makes qnx215x86-lemu (QNX 2.15C),
+# qnx215 makes qnx215x86-lemu (QNX 2.15C with QNX Windows, 8514/A),
 # qnx221 makes qnx221x86-lemu (QNX 2.21 with QNX Windows, 8514/A),
 # qnx425 makes qnx425x86-lemu (QNX 4.25 with Photon 1.14, VMware SVGA),
 # qnx60, qnx61, qnx621, qnx632, qnx640, qnx641 and qnx650 make qnx60x86-lemu to
@@ -90,7 +90,7 @@ isc40) k=isc40x86-lemu disks=isc40 fw= roms="bios.bin vgabios.bin" ;;
 isc41) k=isc41x86-lemu disks=isc41 fw= roms="bios.bin vgabios.bin" ;;
 # isapc loads bios.bin, the ET4000 vgabios.bin; aha154x and wd8003 have no ROM
 icldrsnx) k=icldrsnx77x86-lemu disks=icldrsnx fw= roms="bios.bin vgabios.bin" ;;
-qnx215) k=qnx215x86-lemu disks=qnx215 fw= roms="bios-256k.bin vgabios-stdvga.bin" ;;
+qnx215) k=qnx215x86-lemu disks=qnx215 fw= roms="bios-256k.bin vgabios.bin" ;;
 # ibm8514 loads vgabios.bin
 qnx221) k=qnx221x86-lemu disks=qnx221 fw= roms="bios-256k.bin vgabios.bin" ;;
 # the VMware SVGA loads vgabios-vmware.bin, the PCnet efi-pcnet.rom

@@ -33,7 +33,8 @@ done
  -drive "if=none,id=cd0,media=cdrom,readonly=on${CD:+,file=$CD}" \
  -device ide-cd,drive=cd0,bus=ide.1,unit=0 "$@" &
 pids=$!
-sleep 1
+# node 1 first: it must get 10.0.2.15, where telnet goes
+sleep 6
 for n in 2 3 4; do
 	"$q" -name "QNX 4.25 node $n" $pc \
 	 -drive file=node$n.qcow2,if=none,id=hd0,format=qcow2,snapshot=on \

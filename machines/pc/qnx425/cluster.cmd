@@ -21,7 +21,8 @@ start "" %q% -name "QNX 4.25 node 1" %pc% ^
  -netdev hubport,id=h3,hubid=0,netdev=s3 ^
  -netdev stream,id=s4,server=on,addr.type=inet,addr.host=127.0.0.1,addr.port=22444 ^
  -netdev hubport,id=h4,hubid=0,netdev=s4 %*
-timeout /t 1 /nobreak >nul
+rem node 1 first: it must get 10.0.2.15, where telnet goes
+timeout /t 6 /nobreak >nul
 for %%n in (2 3 4) do start "" %q% -name "QNX 4.25 node %%n" %pc% ^
  -drive file=node%%n.qcow2,if=none,id=hd0,format=qcow2,snapshot=on ^
  -netdev stream,id=s,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=2244%%n,reconnect-ms=1000 ^

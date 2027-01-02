@@ -16,6 +16,6 @@ bin\windows-%arch%\qemu-system-i386.exe ^
  -drive if=none,id=cd0,media=cdrom,readonly=on ^
  -device ide-cd,drive=cd0,bus=ide.1,unit=0 ^
  -global pcnet.bios-bus-master=on ^
- -nic user,model=pcnet,hostfwd=tcp:127.0.0.1:22425-:23 ^
+ -nic user,model=pcnet,mac=52:54:00:04:25:11,hostfwd=tcp:127.0.0.1:22425-:23 ^
  -monitor stdio ^
  %*
