@@ -1378,10 +1378,24 @@ url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol11-ldom-lemu.t
 
 [[kit]]
 system = "Solaris"
+version = "2.4"
+machine = "PC (x86)"
+run = "pc/sol24"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol24-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
 version = "2.5.1"
 machine = "PC (x86)"
 run = "pc/sol251"
 url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol251-x86-lemu.tar.lz"
+
+[[kit]]
+system = "Solaris"
+version = "2.6"
+machine = "PC (x86)"
+run = "pc/sol26"
+url = "https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol26-x86-lemu.tar.lz"
 
 [[kit]]
 system = "Solaris"
