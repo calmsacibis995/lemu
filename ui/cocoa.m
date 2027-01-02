@@ -85,6 +85,11 @@ static void cocoa_switch(DisplayChangeListener *dcl,
 static void cocoa_refresh(DisplayChangeListener *dcl);
 static void cocoa_mouse_set(DisplayChangeListener *dcl, int x, int y, bool on);
 static void cocoa_cursor_define(DisplayChangeListener *dcl, QEMUCursor *cursor);
+static bool cocoa_window(DisplayChangeListener *dcl, bool raise,
+                         QemuConsoleWindow *win);
+static bool cocoa_window_size(DisplayChangeListener *dcl, int w, int h);
+static bool cocoa_window_pointer(DisplayChangeListener *dcl, int x, int y,
+                                 QemuWindowPointer what, int *gx, int *gy);
 
 static const DisplayChangeListenerOps dcl_ops = {
     .dpy_name          = "cocoa",
@@ -93,6 +98,9 @@ static const DisplayChangeListenerOps dcl_ops = {
     .dpy_refresh = cocoa_refresh,
     .dpy_mouse_set = cocoa_mouse_set,
     .dpy_cursor_define = cocoa_cursor_define,
+    .dpy_window = cocoa_window,
+    .dpy_window_size = cocoa_window_size,
+    .dpy_window_pointer = cocoa_window_pointer,
 };
 static DisplayChangeListener dcl;
 static QKbdState *kbd;
@@ -207,6 +215,7 @@ static void handleAnyDeviceErrors(Error * err)
 - (void) notifyMouseModeChange;
 - (BOOL) isMouseGrabbed;
 - (QEMUScreen) gscreen;
+- (bool) windowPointer:(NSEvent *)event what:(QemuWindowPointer)what at:(QEMUScreen *)at;
 - (void) raiseAllKeys;
 @end
 
@@ -984,27 +993,38 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
     [self handleMouseEvent:event];
 }
 
+/*
+ * The guest pixel where @event is.  The view's bounds are the guest's screen
+ * (updateBounds), so this is right however the window scales the picture,
+ * also when full screen stretches it more one way than the other.
+ */
+- (QEMUScreen) guestPixel:(NSEvent *)event
+{
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    QEMUScreen at;
+
+    at.width = MIN(MAX(p.x, 0), screen.width - 1);
+    /* Note that the origin for Cocoa mouse coords is bottom left, not top left. */
+    at.height = MIN(MAX(screen.height - p.y, 0), screen.height - 1);
+    return at;
+}
+
 - (void) handleMouseEvent:(NSEvent *)event
 {
     if (!isMouseGrabbed) {
         return;
     }
+    [self sendMouseEvent:event];
+}
 
+- (void) sendMouseEvent:(NSEvent *)event
+{
     with_bql(^{
         if (isAbsoluteEnabled) {
-            /*
-             * The view's bounds are the guest's screen (updateBounds), so
-             * this is a guest pixel however the window scales the picture,
-             * also when full screen stretches it more one way than the
-             * other.
-             */
-            NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-            int x = MIN(MAX(p.x, 0), screen.width - 1);
-            /* Note that the origin for Cocoa mouse coords is bottom left, not top left. */
-            int y = MIN(MAX(screen.height - p.y, 0), screen.height - 1);
+            QEMUScreen at = [self guestPixel:event];
 
-            qemu_input_queue_abs(dcl.con, INPUT_AXIS_X, x, 0, screen.width);
-            qemu_input_queue_abs(dcl.con, INPUT_AXIS_Y, y, 0, screen.height);
+            qemu_input_queue_abs(dcl.con, INPUT_AXIS_X, at.width, 0, screen.width);
+            qemu_input_queue_abs(dcl.con, INPUT_AXIS_Y, at.height, 0, screen.height);
         } else {
             qemu_input_queue_rel(dcl.con, INPUT_AXIS_X, [event deltaX]);
             qemu_input_queue_rel(dcl.con, INPUT_AXIS_Y, [event deltaY]);
@@ -1012,6 +1032,26 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 
         qemu_input_event_sync();
     });
+}
+
+/*
+ * vm-window's mouse event.  With an absolute pointer it needs no grab, which
+ * would hide the host's pointer while the user works in another window.
+ */
+- (bool) windowPointer:(NSEvent *)event what:(QemuWindowPointer)what at:(QEMUScreen *)at
+{
+    if (!isMouseGrabbed && !isAbsoluteEnabled) {
+        return false;
+    }
+    *at = [self guestPixel:event];
+    if (what != QEMU_WINDOW_POINTER_MOVE) {
+        with_bql(^{
+            qemu_input_queue_btn(dcl.con, INPUT_BUTTON_LEFT,
+                                 what == QEMU_WINDOW_POINTER_PRESS);
+        });
+    }
+    [self sendMouseEvent:event];
+    return true;
 }
 
 - (void) mouseExited:(NSEvent *)event
@@ -2005,6 +2045,100 @@ static void cocoa_cursor_define(DisplayChangeListener *dcl, QEMUCursor *cursor)
         BQL_LOCK_GUARD();
         [cocoaView setCursor:qemu_console_get_cursor(dcl->con)];
     });
+}
+
+/*
+ * Run @block on the main thread, where AppKit wants it, and wait for it.
+ * The main thread may be waiting for the BQL itself, so let go of it.
+ */
+static void cocoa_run_on_main(CodeBlock block)
+{
+    bql_unlock();
+    dispatch_sync(dispatch_get_main_queue(), block);
+    bql_lock();
+}
+
+static bool cocoa_window(DisplayChangeListener *dcl, bool raise,
+                         QemuConsoleWindow *win)
+{
+    static char title[256];
+    __block bool ok = false;
+
+    cocoa_run_on_main(^{
+        NSWindow *window = [cocoaView window];
+        NSRect r;
+
+        if (!window) {
+            return;
+        }
+        if (raise) {
+            [NSApp unhide:nil];
+            if ([window isMiniaturized]) {
+                [window deminiaturize:nil];
+            }
+            /* -activate asks the program in front, which may not give way */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+            [window makeKeyAndOrderFront:nil];
+            [window orderFrontRegardless];
+        }
+        r = [window contentRectForFrameRect:[window frame]];
+        g_strlcpy(title, [[window title] UTF8String], sizeof(title));
+        win->title = title;
+        win->x = NSMinX(r);
+        /* from the top of the first screen, not from its bottom */
+        win->y = NSMaxY([[NSScreen screens][0] frame]) - NSMaxY(r);
+        win->w = NSWidth(r);
+        win->h = NSHeight(r);
+        win->minimized = [window isMiniaturized];
+        win->hidden = !win->minimized && ![window isVisible];
+        win->focused = [NSApp isActive] && [window isKeyWindow];
+        win->resizable = [window styleMask] & NSWindowStyleMaskResizable;
+        win->full_screen = [window styleMask] & NSWindowStyleMaskFullScreen;
+        ok = true;
+    });
+    return ok;
+}
+
+static bool cocoa_window_size(DisplayChangeListener *dcl, int w, int h)
+{
+    cocoa_run_on_main(^{
+        [[cocoaView window] setContentSize:NSMakeSize(w, h)];
+    });
+    return true;
+}
+
+static bool cocoa_window_pointer(DisplayChangeListener *dcl, int x, int y,
+                                 QemuWindowPointer what, int *gx, int *gy)
+{
+    __block QEMUScreen at = { 0, 0 };
+    __block bool ok = false;
+
+    cocoa_run_on_main(^{
+        NSWindow *window = [cocoaView window];
+        CGFloat h = NSHeight([window contentRectForFrameRect:[window frame]]);
+        NSEventType type = what == QEMU_WINDOW_POINTER_MOVE ?
+                           NSEventTypeMouseMoved :
+                           what == QEMU_WINDOW_POINTER_PRESS ?
+                           NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp;
+        NSEvent *event;
+
+        event = [NSEvent mouseEventWithType:type
+                                   location:NSMakePoint(x, h - y)
+                              modifierFlags:0
+                                  timestamp:[[NSProcessInfo processInfo] systemUptime]
+                               windowNumber:[window windowNumber]
+                                    context:nil
+                                eventNumber:0
+                                 clickCount:1
+                                   pressure:0];
+        ok = [cocoaView windowPointer:event what:what at:&at];
+    });
+    *gx = at.width;
+    *gy = at.height;
+    return ok;
 }
 
 static void cocoa_display_init(DisplayState *ds, DisplayOptions *opts)

@@ -46,7 +46,9 @@ used by AI agents, so AI-written code is welcome here.
   in plain English. No `Signed-off-by` lines. `Co-Authored-By` lines
   are fine.
 - **Ask first** before you push to `master`, delete branches or change
-  GitHub settings. MCP fixes need no asking: push them to `master`.
+  GitHub settings. Two things need no asking, push them to `master`: MCP
+  fixes, and commits that change only `machines/kits.toml` and the kit
+  tables in README.md.
 - **Before you push a change to shared code** (`accel/`, `include/`,
   `hw/core/`, `system/`, `util/`), build all 16 targets of
   `machines/release/build-mac.sh`, not only your own. Many VMs and every

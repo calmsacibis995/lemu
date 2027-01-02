@@ -60,6 +60,7 @@ open a pull request.
 | DEC OSF/1 | DEC Jensen (Alpha) | [2.0](https://osarchive.dmtr.ru/os/decunix/Virtual/osf20axp-lemu.tar.lz), [3.0](https://osarchive.dmtr.ru/os/decunix/Virtual/osf30axp-lemu.tar.lz), [3.2B](https://osarchive.dmtr.ru/os/decunix/Virtual/osf32baxp-lemu.tar.lz) |
 | Dell UNIX | PC (Pentium) | [2.2](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix22-lemu.tar.lz), [2.2.1](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-vanilla-lemu.tar.lz), [2.2.1 with apps](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-apps-lemu.tar.lz) |
 | Dell UNIX | PC (Atom N270) | [2.2.1 Ultimate](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-ultimate-lemu.tar.lz) |
+| DG/UX | Data General AViiON 530 (88100) | [5.4R3.00](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300-88k-lemu.tar.lz), [5.4R3.00T, C2 Trusted](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300t-88k-lemu.tar.lz), [5.4R3.10](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r310-88k-lemu.tar.lz), [R4.11MU03](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux411-88k-lemu.tar.lz), [R4.11MU06](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux411mu06-88k-lemu.tar.lz) |
 | DG/UX | PC (Pentium) | [R4.20](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux420x86-lemu.tar.lz) |
 | Digital UNIX | DEC Jensen (Alpha) | [3.2C](https://osarchive.dmtr.ru/os/decunix/Virtual/osf32caxp-lemu.tar.lz), [3.2G](https://osarchive.dmtr.ru/os/decunix/Virtual/osf32gaxp-lemu.tar.lz) |
 | Digital UNIX | AlphaServer ES40 (Alpha) | [4.0G](https://osarchive.dmtr.ru/os/decunix/Virtual/decunix40es40-lemu.tar.lz) |
@@ -82,11 +83,14 @@ open a pull request.
 | MacMinix | Apple Quadra 800 (68040) | [1.5](https://osarchive.dmtr.ru/os/minix/mac/macminix15q800-lemu.tar.lz) |
 | Minix | IBM PC XT (8088) | [1.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minix11xt-lemu.tar.lz), [1.2](https://osarchive.dmtr.ru/os/minix/ibmpc/minix12xt-lemu.tar.lz), [1.3](https://osarchive.dmtr.ru/os/minix/ibmpc/minix13xt-lemu.tar.lz) |
 | Minix | PC AT (486) | [1.5](https://osarchive.dmtr.ru/os/minix/ibmpc/minix15at-lemu.tar.lz) |
-| Minix | PC (486) | [1.7.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix170x86-lemu.tar.lz), [1.7.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minix171x86-lemu.tar.lz), [1.7.2](https://osarchive.dmtr.ru/os/minix/ibmpc/minix172x86-lemu.tar.lz), [1.7.4](https://osarchive.dmtr.ru/os/minix/ibmpc/minix174x86-lemu.tar.lz), [1.7.5](https://osarchive.dmtr.ru/os/minix/ibmpc/minix175x86-lemu.tar.lz), [2.0.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix200x86-lemu.tar.lz), [2.0.2](https://osarchive.dmtr.ru/os/minix/ibmpc/minix202x86-lemu.tar.lz), [2.0.3](https://osarchive.dmtr.ru/os/minix/ibmpc/minix203x86-lemu.tar.lz), [2.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minix21x86-lemu.tar.lz), [2.0.4](https://osarchive.dmtr.ru/os/minix/ibmpc/minix204x86-lemu.tar.lz) |
+| Minix | PC (486) | [1.6.25](https://osarchive.dmtr.ru/os/minix/ibmpc/minix1625x86-lemu.tar.lz), [1.7.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix170x86-lemu.tar.lz), [1.7.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minix171x86-lemu.tar.lz), [1.7.2](https://osarchive.dmtr.ru/os/minix/ibmpc/minix172x86-lemu.tar.lz), [1.7.4](https://osarchive.dmtr.ru/os/minix/ibmpc/minix174x86-lemu.tar.lz), [1.7.5](https://osarchive.dmtr.ru/os/minix/ibmpc/minix175x86-lemu.tar.lz), [2.0.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix200x86-lemu.tar.lz), [2.0.2](https://osarchive.dmtr.ru/os/minix/ibmpc/minix202x86-lemu.tar.lz), [2.0.3](https://osarchive.dmtr.ru/os/minix/ibmpc/minix203x86-lemu.tar.lz), [2.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minix21x86-lemu.tar.lz), [2.0.4](https://osarchive.dmtr.ru/os/minix/ibmpc/minix204x86-lemu.tar.lz) |
 | Minix | PC (2 Pentiums) | [2.0.0 SMP](https://osarchive.dmtr.ru/os/minix/ibmpc/minix200smpx86-lemu.tar.lz) |
 | Minix | PC (Pentium III) | [3.1.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix310x86-lemu.tar.lz), [3.1.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minix311x86-lemu.tar.lz), [3.1.2](https://osarchive.dmtr.ru/os/minix/ibmpc/minix312x86-lemu.tar.lz), [3.1.3](https://osarchive.dmtr.ru/os/minix/ibmpc/minix313x86-lemu.tar.lz), [3.1.5](https://osarchive.dmtr.ru/os/minix/ibmpc/minix315x86-lemu.tar.lz), [3.1.6](https://osarchive.dmtr.ru/os/minix/ibmpc/minix316x86-lemu.tar.lz), [3.1.7](https://osarchive.dmtr.ru/os/minix/ibmpc/minix317x86-lemu.tar.lz), [3.1.8](https://osarchive.dmtr.ru/os/minix/ibmpc/minix318x86-lemu.tar.lz), [3.2.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix320x86-lemu.tar.lz), [3.2.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minix321x86-lemu.tar.lz), [3.3.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix330x86-lemu.tar.lz), [3.4.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minix340x86-lemu.tar.lz) |
 | Minix | Acorn Archimedes 420 (ARM2) | [1.5.10](https://osarchive.dmtr.ru/os/minix/acorn/minix15a420-lemu.tar.lz) |
-| Minix-vmd | PC (486) | [1.7.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minixvmd170x86-lemu.tar.lz) |
+| Minix | Sun SPARCstation 20 | [2.0.0 (SMX)](https://osarchive.dmtr.ru/os/minix/sun/minix200smx-ss20-lemu.tar.lz) |
+| Minix | Apple Power Mac G4 | [3.1.3](https://osarchive.dmtr.ru/os/minix/minix3/ppc/minix313mac99-lemu.tar.lz) |
+| Minix | BeagleBone Black (ARM Cortex-A8) | [3.3.0](https://osarchive.dmtr.ru/os/minix/minix3/arm/minix330arm-lemu.tar.lz) |
+| Minix-vmd | PC (486) | [1.7.0](https://osarchive.dmtr.ru/os/minix/ibmpc/minixvmd170x86-lemu.tar.lz), [2.0.1](https://osarchive.dmtr.ru/os/minix/ibmpc/minixvmd201x86-lemu.tar.lz) |
 | NCR UNIX | NCR Tower 1632 (68010) | [3.01](https://osarchive.dmtr.ru/os/mpras/ncrunix301-tower1632-lemu.tar.lz) |
 | NCR UNIX | NCR Tower 32/200 (68020) | [System V.3](https://osarchive.dmtr.ru/os/mpras/ncrunixv3-tower32-lemu.tar.lz) |
 | NCR UNIX | PC (Pentium III) | [MP-RAS 3.02.05](https://osarchive.dmtr.ru/os/mpras/mpras30205x86-lemu.tar.lz) |
@@ -94,7 +98,10 @@ open a pull request.
 | NetBSD | OMRON LUNA-88K (88100) | [3.1](https://osarchive.dmtr.ru/os/netbsd/virt/luna88k-netbsd31-lemu.tar.lz) |
 | NEWS-OS | Sony NEWS (68030) | [3.2](https://osarchive.dmtr.ru/os/newsos/virtual/newsos32-pws1560-lemu.tar.lz), [3.3](https://osarchive.dmtr.ru/os/newsos/virtual/newsos33-nws1580-lemu.tar.lz), [4.1C](https://osarchive.dmtr.ru/os/newsos/virtual/newsos41c-nws1250-lemu.tar.lz) |
 | NEWS-OS | Sony NEWS (MIPS) | [4.1R](https://osarchive.dmtr.ru/os/newsos/virtual/newsos41r-nws3260-lemu.tar.lz), [4.2.1R](https://osarchive.dmtr.ru/os/newsos/virtual/newsos421-nws5000x-lemu.tar.lz), [5.0.1U](https://osarchive.dmtr.ru/os/newsos/virtual/newsos501-nws3260-lemu.tar.lz), [5.0.2U](https://osarchive.dmtr.ru/os/newsos/virtual/newsos502-nws3260-lemu.tar.lz), [6.1.2](https://osarchive.dmtr.ru/os/newsos/virtual/newsos612-nws4000-lemu.tar.lz) |
+| NeXTSTEP | NeXT Computer (68030) | [0.8](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns08computer-lemu.tar.lz), [0.9](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns09computer-lemu.tar.lz), [1.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns10computer-lemu.tar.lz), [1.0a](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns10acomputer-lemu.tar.lz), [2.2](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns22computer-lemu.tar.lz) |
+| NeXTSTEP | NeXTcube and NeXTstation (68040) | [2.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns20cube-lemu.tar.lz), [2.1](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns21color-lemu.tar.lz), [3.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns30station-lemu.tar.lz), [3.1](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns31turbo-lemu.tar.lz), [3.2](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns32cube-lemu.tar.lz), [3.3](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns33station-lemu.tar.lz), [3.3, Turbo Color](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/ns33turbocolor-lemu.tar.lz) |
 | OpenBSD | OMRON LUNA-88K (88100) | [8.0](https://osarchive.dmtr.ru/os/openbsd/virt/luna88k-openbsd80-lemu.tar.lz) |
+| OPENSTEP | NeXTcube and NeXTstation (68040) | [4.0](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/os40cubeturbo-lemu.tar.lz), [4.2](https://osarchive.dmtr.ru/os/nextopenstep/Qemu/os42color-lemu.tar.lz) |
 | OpenVMS | DEC Jensen (Alpha) | [1.5-1H1](https://osarchive.dmtr.ru/os/vms/Virtual/vms15axp-lemu.tar.lz) |
 | OpenVMS | AlphaServer ES40 (Alpha) | [8.4](https://osarchive.dmtr.ru/os/vms/Virtual/openvms84es40-lemu.tar.lz) |
 | OpenVMS | HP Integrity rx2660 (Itanium 2) | [8.4](https://osarchive.dmtr.ru/os/vms/Virtual/openvms84rx2660-lemu.tar.lz) |
@@ -102,7 +109,9 @@ open a pull request.
 | PC/IX | IBM PC XT (8088) | [1.0](https://osarchive.dmtr.ru/os/interactiveunix/1.x/pcix10xt-lemu.tar.lz) |
 | QNX | IBM PC XT (8088) | [1.1 demo](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx11xt-lemu.tar.lz), [1.2](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx12xt-lemu.tar.lz) |
 | QNX | PC (486) | [2.15](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx215x86-lemu.tar.lz), [2.21](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx221x86-lemu.tar.lz) |
-| QNX | PC (Pentium III) | [4.25](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx425x86-lemu.tar.lz) |
+| QNX | PC (Pentium III) | [4.25](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx425x86-lemu.tar.lz), [6.0](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx60x86-lemu.tar.lz), [6.1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx61x86-lemu.tar.lz), [6.2.1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx621x86-lemu.tar.lz), [6.3.2](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx632x86-lemu.tar.lz), [6.4.0](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx640x86-lemu.tar.lz), [6.4.1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx641x86-lemu.tar.lz), [6.5.0 SP1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx650x86-lemu.tar.lz) |
+| RISC iX | Acorn R140 (ARM2) | [1.21](https://osarchive.dmtr.ru/os/riscix/virt/riscix121r140-lemu.tar.lz) |
+| RISC iX | Acorn A540 (ARM3) | [1.21](https://osarchive.dmtr.ru/os/riscix/virt/riscix121a540-lemu.tar.lz) |
 | RISC/os | MIPS RS2030 (R2000A) | [4.52](https://osarchive.dmtr.ru/os/risc_os/VM/riscos452rs2030-lemu.tar.lz) |
 | SCO XENIX 386 | PC AT (486) | [2.3.4](https://osarchive.dmtr.ru/os/xenix/sco/VMs/xenix234x86-lemu.tar.lz) |
 | SerenityOS | PC (x86-64) | [December 2026](https://osarchive.dmtr.ru/os/serenityos/serenityos-x86_64-lemu.tar.lz) |
@@ -111,12 +120,15 @@ open a pull request.
 | Solaris | Sun SPARCstation 20 | [2.1](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol21-ss20-lemu.tar.lz), [2.2](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol22-ss20-lemu.tar.lz), [2.3](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol23-ss20-lemu.tar.lz), [2.4](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol24-ss20-lemu.tar.lz), [2.5](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol25-ss20-lemu.tar.lz), [2.5.1](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol251-ss20-lemu.tar.lz), [2.6](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol26-ss20-lemu.tar.lz), [7](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol7-ss20-lemu.tar.lz), [8](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol8-ss20-lemu.tar.lz), [9](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sol9-ss20-lemu.tar.lz) |
 | Solaris | Sun Ultra 5 (UltraSPARC-IIi) | [7](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol7-ultra-lemu.tar.lz), [8](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol8-ultra-lemu.tar.lz), [9](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol9-ultra-lemu.tar.lz), [10](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol10-ultra-lemu.tar.lz) |
 | Solaris | Sun sun4v logical domain (UltraSPARC T2) | [11.4](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc64/sol11-ldom-lemu.tar.lz) |
-| Solaris | PC (x86) | [7](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol7-x86-lemu.tar.lz), [8](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol8-x86-lemu.tar.lz), [9](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol9-x86-lemu.tar.lz), [10](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol10-x86-lemu.tar.lz), [11.4](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol11-x86-lemu.tar.lz) |
+| Solaris | PC (x86) | [2.4](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol24-x86-lemu.tar.lz), [2.5.1](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol251-x86-lemu.tar.lz), [2.6](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol26-x86-lemu.tar.lz), [7](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol7-x86-lemu.tar.lz), [8](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol8-x86-lemu.tar.lz), [9](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol9-x86-lemu.tar.lz), [10](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol10-x86-lemu.tar.lz), [11.4](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/x86/sol11-x86-lemu.tar.lz) |
 | Solaris | IBM 40P (PowerPC) | [2.5.1](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/powerpc/sol251powerpc-lemu.tar.lz) |
 | SunOS | Sun386i (386) | [4.0.2](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sun386i/sunos402-sun386i-lemu.tar.lz) |
+| SunOS | Sun SPARCserver 600MP | [4.1.2](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sunos412-lemu.tar.lz) |
+| SunOS | Sun SPARCstation 10 | [4.1.3](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sunos413-lemu.tar.lz), [4.1.3_U1](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/sparc32/sunos413u1-lemu.tar.lz) |
 | SunOS | Sun SPARCstation 5 | [4.1.4](https://osarchive.dmtr.ru/os/sunos/Virtual/qemu/SunOS414/sunos414-lemu.tar.lz) |
 | Tru64 UNIX | AlphaServer ES40 (Alpha) | [5.1B](https://osarchive.dmtr.ru/os/decunix/Virtual/tru6451es40-lemu.tar.lz) |
 | UniOS-U | OMRON LUNA-68K (68030) | [1.40](https://osarchive.dmtr.ru/os/unios/virt/luna68k-unios140-lemu.tar.lz) |
+| UniPlus+ | Apple Lisa 2 (68000) | [1.4](https://osarchive.dmtr.ru/os/uniplus/virt/uniplus-1.4-lisa210-lemu.tar.lz) |
 | UniStride | Stride 440 (68010) | [2.1](https://osarchive.dmtr.ru/os/unistride/unistride21-stride440-lemu.tar.lz) |
 | UnixWare | PC (Pentium) | [1.0](https://osarchive.dmtr.ru/os/unixware/virt/unixware10x86-lemu.tar.lz) |
 | Windows NT | MIPS Magnum (Jazz) | [3.1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt31mips-lemu.tar.lz), [3.51](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt351-jazz-lemu.tar.lz), [4.0](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-mips/nt4-jazz-lemu.tar.lz) |
@@ -126,6 +138,7 @@ open a pull request.
 | Windows NT | PC (x86) | [3.1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt31x86-lemu.tar.lz), [3.51](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt351x86-lemu.tar.lz), [4.0](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-x86/nt40x86-lemu.tar.lz) |
 | Windows Server | Itanium 2 virtual PC | [2003](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k3ia64-lemu.tar.lz), [2008](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-ia64/w2k8ia64-lemu.tar.lz) |
 | Windows XP | ARM64 virtual machine | [PiXP RC1](https://osarchive.dmtr.ru/os/winnt/VMs/qemu-arm/pixp-arm64-lemu.tar.lz) |
+| XENIX | Apple Lisa 2 (68000) | [3.0](https://osarchive.dmtr.ru/os/xenix/apple-lisa/xenix-3.0-lisa210-lemu.tar.lz) |
 | xv6 | RISC-V virtual machine | [RISC-V](https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-riscv64-lemu.tar.lz) |
 | xv6 | PC (x86-64) | [x86-64](https://osarchive.dmtr.ru/os/xv6/Virtual/xv6-x86_64-lemu.tar.lz) |
 <!-- kits end -->
@@ -143,29 +156,21 @@ a kit of one, add its link.
 | AmigaOS | Pegasos II (PowerPC G4) | [4.1 Final Edition Update 1](machines/pegasos2/aos41feu1/run.sh) |
 | Arthur | Acorn Archimedes 420 (ARM2) | [1.20](machines/acorn/ar120a420/run.sh) |
 | BeOS | BeBox (2 PowerPC 603e) | [1.1d7](machines/bebox/1.1d7/run.sh), [1.1d7.1](machines/bebox/1.1d7.1/run.sh), [DR8](machines/bebox/dr8/run.sh), [Preview Release](machines/bebox/pr/run.sh), [Preview Release 2](machines/bebox/pr2/run.sh), [R3](machines/bebox/r3/run.sh), [R4](machines/bebox/r4/run.sh), [R4.5](machines/bebox/r45/run.sh), [R5](machines/bebox/r5/run.sh) |
-| DG/UX | Data General AViiON 4600 (88100) | [R4.11MU03](machines/aviion/dgux411/run.sh) |
 | HP-UX | HP C3700 (64-bit PA-RISC) | [11i v1](machines/hppa/hpux64/run.sh) |
 | Lisa Office System | Apple Lisa (68000) | [1.0](machines/lisa/los10/run.sh), [1.2](machines/lisa/los12/run.sh) |
 | Lisa Office System | Apple Lisa 2 (68000) | [2.0](machines/lisa/los20/run.sh), [3.0](machines/lisa/los30/run.sh), [3.1](machines/lisa/los31/run.sh) |
 | Lisa Workshop | Apple Lisa 2 (68000) | [2.0 with BASIC-Plus](machines/lisa/basic20/run.sh), [2.0](machines/lisa/lpw20/run.sh), [3.0](machines/lisa/lpw30/run.sh) |
 | MacWorks XL | Apple Macintosh XL (68000) | [3.0](machines/lisa/macxl/run.sh) |
 | MorphOS | Pegasos II (PowerPC G4) | [3.21](machines/pegasos2/morphos/run.sh) |
-| NeXTSTEP | NeXT Computer (68030) | [0.8](machines/next/ns08computer/run.sh), [0.9](machines/next/ns09computer/run.sh), [1.0](machines/next/ns10computer/run.sh), [1.0a](machines/next/ns10acomputer/run.sh), [2.2](machines/next/ns22computer/run.sh) |
-| NeXTSTEP | NeXTcube and NeXTstation (68040) | [2.0](machines/next/ns20cube/run.sh), [2.1](machines/next/ns21color/run.sh), [3.0](machines/next/ns30station/run.sh), [3.1](machines/next/ns31turbo/run.sh), [3.2](machines/next/ns32cube/run.sh), [3.3](machines/next/ns33station/run.sh), [3.3, Turbo Color](machines/next/ns33turbocolor/run.sh) |
 | NeXTSTEP | PC (Pentium) | [3.3](machines/pc/ns33/run.sh) |
 | NeXTSTEP | Sun SPARCstation 20 | [3.3](machines/sun4m/ns33/run.sh) |
-| OPENSTEP | NeXTcube and NeXTstation (68040) | [4.0](machines/next/os40cubeturbo/run.sh), [4.2](machines/next/os42color/run.sh) |
 | OPENSTEP | PC (Pentium II) | [4.2](machines/pc/os42/run.sh) |
 | OPENSTEP | Sun SPARCstation 20 | [4.2](machines/sun4m/os42/run.sh) |
 | OS/2 | IBM 40P (PowerPC) | [PowerPC Beta 1](machines/40p/os2beta1/run.sh) |
-| RISC iX | Acorn R140 (ARM2) | [1.21](machines/acorn/riscix121r140/run.sh) |
-| RISC iX | Acorn A540 (ARM3) | [1.21](machines/acorn/riscix121a540/run.sh) |
 | RISC OS | Acorn A3000 (ARM2) | [2.00](machines/acorn/ro200a3000/run.sh) |
 | RISC OS | Acorn A5000 (ARM3) | [3.10](machines/acorn/ro310a5000/run.sh) |
 | RISC OS | Acorn Risc PC (ARM) | [3.50](machines/acorn/ro350rpc600/run.sh), [3.60](machines/acorn/ro360rpc700/run.sh), [3.71](machines/acorn/ro371rpcsa/run.sh) |
 | Solaris | Sun Ultra 2 (UltraSPARC) | [2.6](machines/ultra2/sol26/run.sh), [7](machines/ultra2/sol7/run.sh), [8](machines/ultra2/sol8/run.sh), [9](machines/ultra2/sol9/run.sh), [10](machines/ultra2/sol10/run.sh) |
-| UniPlus+ | Apple Lisa 2 (68000) | [1.4](machines/lisa/uniplus14/run.sh) |
-| XENIX | Apple Lisa 2 (68000) | [3.0](machines/lisa/xenix30/run.sh) |
 <!-- wanted end -->
 
 ## Build

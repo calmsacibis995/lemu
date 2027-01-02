@@ -149,6 +149,7 @@ void m88k_cpu_do_interrupt(CPUState *cs)
     fip = nip + 4;
 
     memset(&cr[CR_DMT0], 0, sizeof(uint32_t) * (CR_DMA2 - CR_DMT0 + 1));
+    env->idle_count = 0;
 
     switch (trap ? -1 : vector) {
     case EXCP_IRQ:
@@ -205,6 +206,7 @@ bool m88k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
     if ((interrupt_request & CPU_INTERRUPT_HARD) &&
         m88k_irq_pending(cpu_env(cs))) {
         cs->exception_index = EXCP_IRQ;
+        cs->interrupt_taken = EXCP_IRQ;
         m88k_cpu_do_interrupt(cs);
         return true;
     }
@@ -266,11 +268,10 @@ void m88k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
     m88k_raise(cpu_env(cs), EXCP_MISALIGNED, retaddr);
 }
 
-bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
-                                  TranslateForDebugResult *result)
+static bool m88k_translate_debug(CPUState *cs, vaddr addr, bool super,
+                                 TranslateForDebugResult *result)
 {
     M88KCPU *cpu = M88K_CPU(cs);
-    bool super = m88k_is_super(&cpu->env);
     MC88200Result res;
 
     if (!mc88200_translate(cpu->cmmu_data, addr, super, false, true, &res) &&
@@ -283,6 +284,19 @@ bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
         .attrs.debug = 1,
     };
     return true;
+}
+
+bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
+                                  TranslateForDebugResult *result)
+{
+    return m88k_translate_debug(cs, addr, m88k_is_super(&M88K_CPU(cs)->env),
+                                result);
+}
+
+bool m88k_cpu_translate_for_debug_user(CPUState *cs, vaddr addr,
+                                       TranslateForDebugResult *result)
+{
+    return m88k_translate_debug(cs, addr, false, result);
 }
 
 /* -------- instructions -------- */
@@ -423,27 +437,86 @@ void HELPER(idle)(CPUM88KState *env, uint32_t addr, uint32_t loads)
 }
 
 /*
- * The idle loop of DG/UX looks 10000 times at the flag which says that there
- * is work, and then once at the lists of the threads. The translator calls
- * this from its branch back, with the PC at the start of the loop. Let the
- * host sleep until an interrupt, or for as long as an MC88100 needs for the
- * loop, and then end it.
+ * The idle loops of DG/UX. Those with a counter look 10000 times at the flag
+ * which says that there is work, and then once at the lists of the threads.
+ * The older one looks at the list all the time.
+ */
+static const struct {
+    int count, limit;               /* the registers of the counter, if any */
+    int len;
+    uint32_t code[11];
+} dgux_idle_loops[] = {
+    {   /* R4.11 */
+        11, 12, 7, {
+            0x15bb0810,             /* ld     r13,r27,0x810 (the CPU number) */
+            0xf1ada007,             /* mak    r13,r13,0<7> */
+            0xf5ad0c07,             /* ld.bu  r13,r13,r7 */
+            0xedad0004,             /* bcnd.n ne0,r13,.+16 */
+            0x616b0001,             /* addu   r11,r11,1 */
+            0xf5ab7c0c,             /* cmp    r13,r11,r12 */
+            M88K_DGUX_IDLE_BB1_24,  /* bb1    lo,r13,.-24 */
+        }
+    }, {  /* 5.4R3.10 */
+        12, 11, 5, {
+            0xf5a80c0a,             /* ld.bu  r13,r8,r10 */
+            0xe9ad0004,             /* bcnd   ne0,r13,.+16 */
+            0x618c0001,             /* addu   r12,r12,1 */
+            0xf5ac7c0b,             /* cmp    r13,r12,r11 */
+            M88K_DGUX_IDLE_BB1_16,  /* bb1    lo,r13,.-16 */
+        }
+    }, {  /* 5.4R3.00 */
+        0, 0, 11, {
+            0xec490009,             /* bcnd.n eq0,r9,.+36 */
+            0x59800000,             /* or     r12,r0,0 */
+            0xf708160c,             /* ld     r24,r8[r12] */
+            0x15b80048,             /* ld     r13,r24,0x48 */
+            0xf5b7400d,             /* and    r13,r23,r13 */
+            0xedad0012,             /* bcnd.n ne0,r13,.+72 */
+            0x618c0001,             /* addu   r12,r12,1 */
+            0xf5ac7c09,             /* cmp    r13,r12,r9 */
+            0xd94dfffa,             /* bb1    lo,r13,.-24 */
+            0xec4afff7,             /* bcnd.n eq0,r10,.-36 */
+            M88K_DGUX_IDLE_SLOT,    /* or     r12,r0,0 */
+        }
+    },
+};
+
+static int find_dgux_idle_loop(CPUM88KState *env)
+{
+    uint32_t left = (TARGET_PAGE_SIZE - (env->pc & ~TARGET_PAGE_MASK)) / 4;
+    const uint8_t *code = tlb_vaddr_to_host(env, env->pc, MMU_INST_FETCH,
+                                            MMU_CODE_SUPER_IDX);
+
+    for (int i = 0; code && i < ARRAY_SIZE(dgux_idle_loops); i++) {
+        int len = dgux_idle_loops[i].len, n = 0;
+
+        while (len <= left && n < len &&
+               ldl_be_p(code + 4 * n) == dgux_idle_loops[i].code[n]) {
+            n++;
+        }
+        if (n == len) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/*
+ * The translator calls this from a branch back that may be the one of such a
+ * loop, with the PC at the start of the loop. Let the host sleep until an
+ * interrupt, or for as long as an MC88100 needs for the loop with a counter,
+ * and then end it. An interrupt may have brought work after the loop looked
+ * for it, so idle_count starts again after each.
  */
 void HELPER(dgux_idle)(CPUM88KState *env)
 {
-    static const uint32_t loop[] = {
-        0x15bb0810,             /* ld     r13,r27,0x810 (the number of the CPU) */
-        0xf1ada007,             /* mak    r13,r13,0<7> */
-        0xf5ad0c07,             /* ld.bu  r13,r13,r7 */
-        0xedad0004,             /* bcnd.n ne0,r13,.+16 */
-        0x616b0001,             /* addu   r11,r11,1 */
-        0xf5ab7c0c,             /* cmp    r13,r11,r12 */
-        M88K_DGUX_IDLE_BRANCH,  /* bb1    lo,r13,.-24 */
-    };
     M88KCPU *cpu = env_archcpu(env);
     CPUState *cs = CPU(cpu);
-    const uint8_t *code;
+    int loop = find_dgux_idle_loop(env);
 
+    if (loop < 0) {
+        return;
+    }
     if (env->idle_pc != env->pc) {
         env->idle_pc = env->pc;
         env->idle_count = 0;
@@ -452,19 +525,10 @@ void HELPER(dgux_idle)(CPUM88KState *env)
         return;
     }
     env->idle_count = 0;
-    if ((env->pc & ~TARGET_PAGE_MASK) + sizeof(loop) > TARGET_PAGE_SIZE) {
-        return;
+    if (dgux_idle_loops[loop].count) {
+        env->r[dgux_idle_loops[loop].count] =
+            env->r[dgux_idle_loops[loop].limit] - 1;
     }
-    code = tlb_vaddr_to_host(env, env->pc, MMU_INST_FETCH, MMU_CODE_SUPER_IDX);
-    if (!code) {
-        return;
-    }
-    for (int i = 0; i < ARRAY_SIZE(loop); i++) {
-        if (ldl_be_p(code + 4 * i) != loop[i]) {
-            return;
-        }
-    }
-    env->r[11] = env->r[12] - 1;
     env->idle = true;
     timer_mod(cpu->idle_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                                IDLE_DGUX_NS);

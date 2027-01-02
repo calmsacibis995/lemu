@@ -768,6 +768,19 @@ int qemu_timeout_ns_to_ms(int64_t ns);
 int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout);
 
 /**
+ * qemu_poll_ns_aio:
+ * @fds: Array of file descriptors
+ * @nfds: number of file descriptors
+ * @timeout: timeout in nanoseconds
+ *
+ * qemu_poll_ns() for aio_poll(), which can wait for the same file
+ * descriptors as the main loop in another thread.
+ *
+ * Returns: number of fds ready
+ */
+int qemu_poll_ns_aio(GPollFD *fds, guint nfds, int64_t timeout);
+
+/**
  * qemu_soonest_timeout:
  * @timeout1: first timeout in nanoseconds (or -1 for infinite)
  * @timeout2: second timeout in nanoseconds (or -1 for infinite)

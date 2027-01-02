@@ -68,7 +68,7 @@ only when exactly one VM is running and you started it.
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
 | `media` | List, insert or eject CDs and floppies; put host files on a new one, or copy the files off a floppy |
 | `vm-power` | Pause, resume, reset, power down or quit |
-| `vm-window` | Bring the VM's window to the front on the host, for the person at the computer, or say where it is |
+| `vm-window` | Bring the VM's window to the front on the host, for the person at the computer, or say where and how big it is; for tests of LEMU's display code, resize it or move the mouse in it |
 | `vm-snapshot` | Save, load, list or delete whole-VM snapshots (needs qcow2 disks) |
 | `debug-run` | Run until a CPU gets to an address (a breakpoint), a CPU or a device touches watched memory, or a CPU takes an exception, then show the instruction, the registers and memory |
 | `debug-trace` | Log each arrival at an address, access to watched memory (by CPUs or devices) or exception, with registers and memory, while the guest runs on |
@@ -330,7 +330,12 @@ Use these:
   `exception: {}` counts the ones the guest takes, by number and by
   instruction. Then stop at a rare one with `numbers`, or at anything
   but the everyday ones (page faults, TLB misses, system calls) with
-  `skip`. Interrupts from devices are not exceptions.
+  `skip`. Interrupts from devices are left out, unless you give their
+  `numbers` or `interrupts: true`.
+- **Memory of the process:** in a system call or a trap handler, some
+  CPUs (m68k, m88k, hppa) see another address space than the process.
+  Read the process's with `user: true` in `memory`, or `uu32[...]` in a
+  `condition`.
 - **Only when something holds:** `debug-run` and `debug-trace` take a
   `condition`, such as `eax == 5` or `cr3 == 0x1f000 && u32[esp+4] !=
   0`, to stop in one process or for one device. It takes numbers,

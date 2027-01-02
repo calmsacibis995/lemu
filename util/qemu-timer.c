@@ -45,6 +45,7 @@
 #endif
 
 #ifdef CONFIG_DARWIN
+#include <poll.h>
 #include <sys/event.h>
 #include "qemu/thread.h"
 #endif
@@ -344,7 +345,7 @@ static void poll_kq_close(Notifier *n, void *unused)
  * Returns false if there is no such timer to be had.
  */
 static bool qemu_poll_kqueue(GPollFD *fds, guint nfds, int64_t timeout,
-                             int *ret)
+                             GPollFunc func, int *ret)
 {
     g_autofree GPollFD *heap = NULL;
     GPollFD stack[64];
@@ -377,7 +378,7 @@ static bool qemu_poll_kqueue(GPollFD *fds, guint nfds, int64_t timeout,
     }
     all[nfds] = (GPollFD) { .fd = poll_kq, .events = G_IO_IN };
 
-    *ret = g_poll(all, nfds + 1, -1);
+    *ret = func(all, nfds + 1, -1);
     if (*ret > 0) {
         for (guint i = 0; i < nfds; i++) {
             fds[i].revents = all[i].revents;
@@ -387,6 +388,48 @@ static bool qemu_poll_kqueue(GPollFD *fds, guint nfds, int64_t timeout,
         }
     }
     return true;
+}
+
+static int qemu_poll_darwin(GPollFD *fds, guint nfds, int64_t timeout,
+                            GPollFunc func)
+{
+    int ret;
+
+    if (timeout > 0 && qemu_poll_kqueue(fds, nfds, timeout, func, &ret)) {
+        return ret;
+    }
+    return func(fds, nfds, qemu_timeout_ns_to_ms(timeout));
+}
+
+/* poll() on macOS does not know some devices, /dev/null is one, and says so */
+static gint poll_or_g_poll(GPollFD *fds, guint nfds, gint timeout)
+{
+    int ret = poll((struct pollfd *)fds, nfds, timeout);
+
+    for (guint i = 0; ret > 0 && i < nfds; i++) {
+        if (fds[i].revents & G_IO_NVAL) {
+            return g_poll(fds, nfds, timeout);
+        }
+    }
+    return ret;
+}
+
+/*
+ * g_poll() is select() on macOS. When two threads are in select() for the
+ * same descriptor, one of them can miss its wake-up and sleep on with the
+ * data there. The main loop and a vCPU thread in aio_poll() both wait for
+ * the main AioContext's notifier: a vCPU that reads or writes a disk from a
+ * timer or a register then stops for good, with the BQL held. Have them wait
+ * in two ways, as poll() does not share what select() loses.
+ */
+int qemu_poll_ns_aio(GPollFD *fds, guint nfds, int64_t timeout)
+{
+    return qemu_poll_darwin(fds, nfds, timeout, poll_or_g_poll);
+}
+#else
+int qemu_poll_ns_aio(GPollFD *fds, guint nfds, int64_t timeout)
+{
+    return qemu_poll_ns(fds, nfds, timeout);
 }
 #endif
 
@@ -411,14 +454,9 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
         ts.tv_nsec = timeout % 1000000000LL;
         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
     }
+#elif defined(CONFIG_DARWIN)
+    return qemu_poll_darwin(fds, nfds, timeout, g_poll);
 #else
-#ifdef CONFIG_DARWIN
-    int ret;
-
-    if (timeout > 0 && qemu_poll_kqueue(fds, nfds, timeout, &ret)) {
-        return ret;
-    }
-#endif
     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
 #endif
 }

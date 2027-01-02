@@ -8,7 +8,8 @@
  * one bit at a time as the ROM does, copies memory with the
  * memory-to-memory DMA channels, chained, and records sound into small
  * chained buffers. It also runs the hardclock against the event counter,
- * and gives the SCSI chip a command that it does not have. A small ROM of its
+ * and gives the SCSI chip a command that it does not have. Packets come in
+ * faster than a slow driver takes them. A small ROM of its
  * own times the two loops the ROM and the boot programs wait in. On the Turbo
  * machines it talks to the ADB mouse: with two bytes as at the start, and
  * with the Extended Mouse Protocol, where the wheel is clicks of the
@@ -25,6 +26,7 @@
 #define NEXT_IO         0x02000000
 #define DMA_CSR         (NEXT_IO + 0x0000)
 #define DMA_REGS        (NEXT_IO + 0x4000)
+#define ENET            (NEXT_IO + 0x6000)
 #define INT_STATUS      (NEXT_IO + 0x7000)
 #define INT_MASK        (NEXT_IO + 0x7800)
 #define SCR1            (NEXT_IO + 0xc000)
@@ -55,6 +57,7 @@
 #define DMA_CLRCOMPLETE 0x00080000
 #define DMA_RESET       0x00100000
 #define DMA_SOUNDIN     0x080
+#define DMA_EN_RX       0x150
 #define DMA_R2M         0x1c0
 #define DMA_M2R         0x1d0
 
@@ -591,6 +594,82 @@ static void test_adb_wheel(const void *data)
     qtest_quit(qts);
 }
 
+static void enet_send(int fd, uint8_t fill)
+{
+    struct {
+        uint32_t len;
+        uint8_t data[100];
+    } QEMU_PACKED pkt = { .len = cpu_to_be32(100) };
+
+    memset(pkt.data, fill, sizeof(pkt.data));
+    memset(pkt.data, 0xff, 6);
+    g_assert_cmpint(send(fd, &pkt, sizeof(pkt), 0), ==, sizeof(pkt));
+}
+
+/* Until a packet ended (true), or for 15 ms of virtual time */
+static bool enet_wait(QTestState *qts, uint32_t mask, uint32_t val)
+{
+    for (int i = 0; i < 30; i++) {
+        if ((qtest_readl(qts, DMA_CSR + DMA_EN_RX) & mask) == val) {
+            return true;
+        }
+        g_usleep(5000);
+        qtest_clock_step(qts, 500 * 1000);
+    }
+    return false;
+}
+
+/*
+ * Three packets in a row, and a driver that is slow to look at them. The
+ * channel has one register for the end of a packet: the second one waits
+ * until the driver has taken the first, but not forever.
+ */
+static void test_enet_burst(const void *data)
+{
+    const NeXTModel *m = data;
+    const uint32_t csr = DMA_CSR + DMA_EN_RX, saved = DMA_REGS + 0x140;
+    const uint32_t buf = RAM + 0x10000, mask = DMA_COMPLETE | DMA_ENABLE;
+    QTestState *qts;
+    int fd[2];
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, fd), ==, 0);
+    qts = qtest_initf("-M %s -audio none -nic socket,fd=%d", m->machine,
+                      fd[1]);
+    qtest_writeb(qts, ENET + 4, m->turbo ? 0x84 : 0x02);
+    qtest_writeb(qts, ENET + 5, m->turbo ? 0x81 : 0x03);
+    qtest_writeb(qts, ENET + 6, 0);
+    qtest_writel(qts, csr, DMA_RESET);
+    dma_set(qts, DMA_EN_RX, buf, buf + 0x600, buf + 0x1000, buf + 0x1600);
+    qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_SETENABLE);
+
+    enet_send(fd[0], 0xa1);
+    enet_send(fd[0], 0xb2);
+    g_assert_true(enet_wait(qts, DMA_COMPLETE, DMA_COMPLETE));
+    g_assert_false(enet_wait(qts, mask, DMA_COMPLETE));
+    g_assert_cmphex(qtest_readb(qts, buf + 99), ==, 0xa1);
+    g_assert_cmphex(qtest_readb(qts, buf + 0x1000 + 99), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, saved + 4), ==, buf + 104);
+
+    /* the driver takes it and chains the next buffer: here is the second */
+    qtest_writel(qts, DMA_REGS + DMA_EN_RX + 0x8, buf + 0x2000);
+    qtest_writel(qts, DMA_REGS + DMA_EN_RX + 0xc, buf + 0x2600);
+    qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_CLRCOMPLETE);
+    g_assert_true(enet_wait(qts, DMA_COMPLETE, DMA_COMPLETE));
+    g_assert_cmphex(qtest_readb(qts, buf + 0x1000 + 99), ==, 0xb2);
+    g_assert_cmphex(qtest_readl(qts, saved + 4), ==, buf + 0x1000 + 104);
+
+    /* it does not look any more: the third comes all the same */
+    enet_send(fd[0], 0xc3);
+    if (!enet_wait(qts, mask, DMA_COMPLETE)) {
+        g_assert_true(enet_wait(qts, mask, DMA_COMPLETE));
+    }
+    g_assert_cmphex(qtest_readb(qts, buf + 0x2000 + 99), ==, 0xc3);
+
+    qtest_quit(qts);
+    close(fd[0]);
+    close(fd[1]);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -611,6 +690,8 @@ int main(int argc, char **argv)
                                                m->machine);
         g_autofree char *dly = g_strdup_printf("next/%s/delay-loop",
                                                m->machine);
+        g_autofree char *net = g_strdup_printf("next/%s/enet-burst",
+                                               m->machine);
 
         if (!qtest_has_machine(m->machine)) {
             continue;
@@ -623,6 +704,7 @@ int main(int argc, char **argv)
         qtest_add_data_func(evc, m, test_eventc_settle);
         qtest_add_data_func(ill, m, test_scsi_illegal);
         qtest_add_data_func(dly, m, test_delay_loop);
+        qtest_add_data_func(net, m, test_enet_burst);
         if (m->turbo) {
             g_autofree char *adb = g_strdup_printf("next/%s/adb-wheel",
                                                    m->machine);

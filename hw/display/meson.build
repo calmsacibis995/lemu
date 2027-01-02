@@ -184,3 +184,4 @@ modules += { 'hw-display': hw_display_modules }
 system_ss.add(when: 'CONFIG_NEWS_DSC32', if_true: files('news_dsc32.c'))
 system_ss.add(when: 'CONFIG_NEWS_LCD', if_true: files('news_lcd.c'))
 system_ss.add(when: 'CONFIG_NEWS_POPC', if_true: files('news_popc.c'))
+system_ss.add(when: 'CONFIG_AM335X', if_true: files('tda19988.c'))

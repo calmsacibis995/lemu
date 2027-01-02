@@ -64,9 +64,18 @@
 #define DISK_ID         6
 
 #define FRAME_BUFFER    0xe0000000ULL
+#define HOST_PLANES     0xe1000000ULL
 #define GPU_COMMAND     0xe1e00000ULL
+#define GPU_OPERATION   0xe1e00320ULL
 #define GPU_SHARED_RAM  0xe1f00000ULL
+#define WRITE_DATA      0x01000000
 #define WRITE_PLANES    0x01020000
+#define READ_PLANE      0x01040000
+#define MASK_HIGH       0x02020000
+#define MASK_LOW        0x02040000
+#define ROP_COLOUR      0x00
+#define ROP_COPY        0x33
+#define ROP_XOR         0x36
 
 #define BUFFER          0x10000
 
@@ -125,6 +134,47 @@ static void test_frame_buffer(void)
     qtest_writel(qts, GPU_COMMAND, WRITE_PLANES | 0x0f);
     qtest_writeb(qts, FRAME_BUFFER + 2048, 0xfe);
     g_assert_cmphex(qtest_readl(qts, FRAME_BUFFER + 2048), ==, 0x0e020304);
+    qtest_quit(qts);
+}
+
+/* 32 pixels in a longword, as the window system GMW draws */
+static void test_host_planes(void)
+{
+    QTestState *qts = qtest_init("-machine luna68k");
+
+    qtest_writel(qts, GPU_COMMAND, MASK_HIGH | 0xffff);
+    qtest_writel(qts, GPU_COMMAND, MASK_LOW | 0xffff);
+    qtest_writel(qts, GPU_COMMAND, WRITE_PLANES | 0xff);
+    qtest_writel(qts, GPU_COMMAND, WRITE_DATA | 0x05);
+
+    /* Line 1 from the top.  A copy goes to all planes, in no colour */
+    qtest_writel(qts, GPU_OPERATION, ROP_COPY);
+    qtest_writel(qts, HOST_PLANES + 256, 0x90000001);
+    g_assert_cmphex(qtest_readl(qts, FRAME_BUFFER + 2048), ==, 0xff0000ff);
+    g_assert_cmphex(qtest_readl(qts, FRAME_BUFFER + 2048 + 28), ==, 0xff);
+    g_assert_cmphex(qtest_readl(qts, FRAME_BUFFER), ==, 0);
+    qtest_writel(qts, GPU_OPERATION, ROP_COLOUR);
+    qtest_writel(qts, HOST_PLANES + 256, 0x90000001);
+    g_assert_cmphex(qtest_readl(qts, FRAME_BUFFER + 2048), ==, 0x05000005);
+
+    qtest_writel(qts, GPU_COMMAND, READ_PLANE | 1);
+    g_assert_cmphex(qtest_readl(qts, HOST_PLANES + 256), ==, 0);
+    qtest_writel(qts, GPU_COMMAND, READ_PLANE | 2);
+    g_assert_cmphex(qtest_readl(qts, HOST_PLANES + 256), ==, 0x90000001);
+
+    qtest_writel(qts, GPU_COMMAND, WRITE_PLANES | 0x06);
+    qtest_writel(qts, GPU_OPERATION, ROP_XOR);
+    qtest_writel(qts, HOST_PLANES + 256, 0xc0000000);
+    g_assert_cmphex(qtest_readl(qts, FRAME_BUFFER + 2048), ==, 0x03060005);
+
+    /* A word has the high half of the mask, in both halves of a longword */
+    qtest_writel(qts, GPU_COMMAND, MASK_HIGH | 0x000f);
+    qtest_writel(qts, GPU_COMMAND, WRITE_PLANES | 0xff);
+    qtest_writel(qts, GPU_OPERATION, ROP_COPY);
+    qtest_writew(qts, HOST_PLANES + 512 + 2, 0xffff);
+    g_assert_cmphex(qtest_readl(qts, HOST_PLANES + 512), ==, 0x0000000f);
+    qtest_writel(qts, HOST_PLANES + 512, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, HOST_PLANES + 512), ==, 0x000fffff);
     qtest_quit(qts);
 }
 
@@ -288,6 +338,7 @@ int main(int argc, char **argv)
     qtest_add_func("/luna68k/registers", test_registers);
     qtest_add_func("/luna68k/ethernet", test_ethernet);
     qtest_add_func("/luna68k/frame-buffer", test_frame_buffer);
+    qtest_add_func("/luna68k/host-planes", test_host_planes);
     qtest_add_func("/luna68k/scsi", test_scsi);
     qtest_add_func("/luna68k/power-off", test_power_off);
     return g_test_run();

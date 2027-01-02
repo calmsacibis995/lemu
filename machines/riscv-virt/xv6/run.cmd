@@ -6,6 +6,7 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set arch=arm64
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set arch=arm64
 rem xv6 with TCP/IP and a screen on a RISC-V virt machine: see run.sh and README.txt.
 rem Ctrl-A c = QEMU monitor, Ctrl-A x = quit.
+if not exist files mkdir files
 bin\windows-%arch%\qemu-system-riscv64.exe ^
  -name "xv6 RISC-V VIRT" ^
  -M virt -bios none -kernel kernel -m 128M -smp 3 ^
@@ -17,4 +18,5 @@ bin\windows-%arch%\qemu-system-riscv64.exe ^
  -device virtio-keyboard-device,bus=virtio-mmio-bus.2 ^
  -device virtio-tablet-device,bus=virtio-mmio-bus.3 ^
  -serial mon:stdio ^
+ -chardev bbs,id=gateway,dir=files -serial chardev:gateway ^
  %*

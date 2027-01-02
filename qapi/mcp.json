@@ -780,8 +780,10 @@
 #     steps of 4 counts (Mac OS, A/UX, X) goes in parts of bigger
 #     steps, each along the line from where a look found the pointer,
 #     then in small steps (see step-px of @mouse-move); so does a
-#     mouse-move with a button held, as down a menu (not a
-#     mouse-drag), never homing or measuring there.  On such a guest
+#     mouse-move with a button held, as down a menu, and a
+#     mouse-drag, never homing or measuring there.  A drag looks for
+#     the pointer's image, known from the move before it, and nudges
+#     nothing, so what is dragged is not shaken.  On such a guest
 #     a look nudges the mouse in steps the guest does not speed up,
 #     so the pointer ends where it was; with a button held it nudges
 #     sideways only, so the pointer stays on its menu row.  Where a
@@ -1011,7 +1013,9 @@
 #     double-click time and then takes the pointer's position for the
 #     press; 150 before releasing)
 #
-# @step-px: largest step while dragging (default: as for mouse-move)
+# @step-px: largest step while dragging (default: as for mouse-move).
+#     Give it to draw an exact line on a guest that speeds up big
+#     steps: then lemu does not look on the way.
 #
 # @step-delay-ms: pause between steps (default: 20)
 #
@@ -1188,12 +1192,24 @@
 #
 # @focused: it is in front and has the host's keyboard
 #
+# @resizable: the person can resize it, which scales the picture
+#
+# @full-screen: it covers the whole screen
+#
+# @scale: its size for each pixel of the guest
+#
+# @guest-x: where on the guest's screen the display put the pointer
+#
+# @guest-y: see @guest-x
+#
 # Since: 11.2
 ##
 { 'struct': 'McpWindowResult',
   'base': 'McpResult',
   'data': { 'title': 'str', 'x': 'int', 'y': 'int', 'w': 'int', 'h': 'int',
-            'hidden': 'bool', 'minimized': 'bool', 'focused': 'bool' },
+            'hidden': 'bool', 'minimized': 'bool', 'focused': 'bool',
+            'resizable': 'bool', 'full-screen': 'bool', 'scale': 'number',
+            '*guest-x': 'int', '*guest-y': 'int' },
   'if': 'CONFIG_PIXMAN' }
 
 ##
@@ -1206,8 +1222,27 @@
 #     they work in the guest, whatever covers the window.  A VM that
 #     runs offscreen or with no display has no window.
 #
+#     To test lemu's own display code, it also resizes the window (@w
+#     and @h) and moves the mouse in it (@x and @y), the way a
+#     person's mouse goes: the display turns the place in the window
+#     into one on the guest's screen.  The host's pointer stays where
+#     it is.  To work in the guest, use the mouse tools.
+#
 # @raise: bring it to the front; false only says where it is and
-#     whether it is hidden or minimized (default: true)
+#     whether it is hidden or minimized (default: true, or false with
+#     @w or @x)
+#
+# @w: make it this wide, without the frame; needs @h and a window the
+#     person can resize (-display sdl,zoom-to-fit=on)
+#
+# @h: make it this high
+#
+# @x: move the mouse to this place in the window, from its left edge;
+#     needs @y
+#
+# @y: ... from its top edge, without the frame
+#
+# @click: click the left button there (default: false)
 #
 # @console: console index (a number) or device id (a string)
 #     (default: the default console)
@@ -1219,7 +1254,8 @@
 # Since: 11.2
 ##
 { 'command': 'vm-window',
-  'data': { '*raise': 'bool', '*console': 'any' },
+  'data': { '*raise': 'bool', '*w': 'int', '*h': 'int', '*x': 'int',
+            '*y': 'int', '*click': 'bool', '*console': 'any' },
   'returns': 'McpWindowResult',
   'features': [ 'mcp' ],
   'coroutine': true,
@@ -2146,12 +2182,20 @@
 #     string: the C string a char * argument points to),
 #     u32[fp+8]+0x10 a field of what it points to; u8[...] to
 #     u64[...], u32(...), * / % & | ^ ~ << >> work too.  The reads go
-#     through the MMU of the CPU that stopped.
+#     through the MMU of the CPU that stopped; uu8[...] to uu64[...]
+#     read what user mode sees there, as with @user.
 #
 # @words: how many 32-bit words, up to 256 (default: 8)
 #
 # @physical: a physical address; otherwise a virtual one, through the
 #     MMU of the CPU that stopped (default: false)
+#
+# @user: the address is one of the process: read what user mode sees
+#     there, also when the CPU stopped in the kernel or in a trap
+#     handler, such as the user's stack at a system call.  It counts
+#     on CPUs where the kernel has a translation of its own or runs
+#     handlers with the MMU off (m68k, m88k, hppa); on others both see
+#     the same (default: false)
 #
 # @string: show a C string there instead, up to its zero byte or 256
 #     bytes; @words does not count then (default: false)
@@ -2160,7 +2204,7 @@
 ##
 { 'struct': 'McpDebugMemory',
   'data': { 'address': 'str', '*words': 'int', '*physical': 'bool',
-            '*string': 'bool' },
+            '*user': 'bool', '*string': 'bool' },
   'if': 'CONFIG_TCG' }
 
 ##
@@ -2310,20 +2354,26 @@
 #     trap or a fault that a CPU takes: it notes where it was and goes
 #     to the guest's handler for it, as for a page fault, a TLB miss,
 #     an illegal instruction, a divide by zero, a breakpoint
-#     instruction or a system call.  Interrupts from devices are not
-#     exceptions.  The numbers are QEMU's for the CPU, not names:
-#     debug-trace with @exception {} shows which ones a guest takes,
-#     and how often.
+#     instruction or a system call.  An interrupt is the same, but a
+#     device raised it, such as a timer: see @interrupts.  The numbers
+#     are QEMU's for the CPU, not names: debug-trace with @exception
+#     {} shows which ones a guest takes, and how often.
 #
 # @numbers: only these, up to 32 (default: all)
 #
 # @skip: all but these, up to 32, such as the ones a guest takes all
 #     the time (default: none)
 #
+# @interrupts: the interrupts from devices too, by their vectors on
+#     x86 and m68k (the 68000's levels 1 to 7 are 25 to 31), and as
+#     one number on most others (default: true with @numbers, else
+#     false)
+#
 # Since: 11.2
 ##
 { 'struct': 'McpExceptions',
-  'data': { '*numbers': [ 'int' ], '*skip': [ 'int' ] },
+  'data': { '*numbers': [ 'int' ], '*skip': [ 'int' ],
+            '*interrupts': 'bool' },
   'if': 'CONFIG_TCG' }
 
 ##
@@ -2332,7 +2382,10 @@
 #
 # @number: QEMU's number for it
 #
-# @pc: the instruction that took it, in hex
+# @interrupt: true when a device raised it: an interrupt
+#
+# @pc: the instruction that took it, in hex; for an interrupt, the one
+#     that comes next after it
 #
 # @handler: where the CPU went, in hex: the first instruction of the
 #     guest's handler
@@ -2340,7 +2393,8 @@
 # Since: 11.2
 ##
 { 'struct': 'McpExceptionHit',
-  'data': { 'number': 'int', 'pc': 'str', 'handler': 'str' },
+  'data': { 'number': 'int', '*interrupt': 'bool', 'pc': 'str',
+            'handler': 'str' },
   'if': 'CONFIG_TCG' }
 
 ##
@@ -2349,6 +2403,8 @@
 #
 # @number: QEMU's number for it
 #
+# @interrupt: true when a device raised it: an interrupt
+#
 # @count: how often
 #
 # @handler: where the CPU went the first time, in hex
@@ -2356,7 +2412,8 @@
 # Since: 11.2
 ##
 { 'struct': 'McpExceptionCount',
-  'data': { 'number': 'int', 'count': 'int', 'handler': 'str' },
+  'data': { 'number': 'int', '*interrupt': 'bool', 'count': 'int',
+            'handler': 'str' },
   'if': 'CONFIG_TCG' }
 
 ##
@@ -2477,8 +2534,9 @@
 #     numbers (hex with 0x, or decimal), registers (named as in a
 #     @memory address), symbols from @debug-symbols (their
 #     addresses), memory as the CPU sees it with u8[...], u16[...],
-#     u32[...] or u64[...], the low bits of a value with u8(...) to
-#     u64(...), and C's operators, on 64-bit numbers.  They are
+#     u32[...] or u64[...] (or as user mode sees it, with uu8[...] to
+#     uu64[...]), the low bits of a value with u8(...) to u64(...),
+#     and C's operators, on 64-bit numbers.  They are
 #     unsigned; s8 to s64 in place of u8 to u64 extend the sign and
 #     make them signed, as in "s32(eax) < 0", and a comparison, /, %
 #     or >> with a signed side works signed.  The CPU works it out

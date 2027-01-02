@@ -169,6 +169,48 @@ static void test_display(const void *args)
     qtest_end();
 }
 
+/* Start a 4x4 blit that expands colours from system memory */
+static void start_expand(const char *args)
+{
+    start(args);
+    sr(0x07, 0x01);
+    gr(0x20, 3);
+    gr(0x21, 0);
+    gr(0x22, 3);
+    gr(0x23, 0);
+    gr(0x24, 0x00);
+    gr(0x25, 0x05);
+    gr(0x28, 0);
+    gr(0x29, 0);
+    gr(0x2a, 0);
+    gr(0x30, 0x84);
+    gr(0x32, 0x0d);
+    gr(0x33, 0x01);
+    gr(0x31, 0x02);
+}
+
+static bool busy(void)
+{
+    outb(0x3ce, 0x31);
+    return inb(0x3cf) & 1;
+}
+
+/* GR33 makes each line start on a dword, but the GD5434 has no GR33 */
+static void test_expand(const void *args)
+{
+    unsigned dwords = GPOINTER_TO_UINT(args);
+
+    start_expand(dwords == 1 ?
+                 "-machine pc -vga none -device cirrus-vga-gd5434" :
+                 "-machine pc -vga none -device cirrus-vga");
+    for (unsigned i = 0; i < dwords; i++) {
+        g_assert_true(busy());
+        writel(WINDOW, 0);
+    }
+    g_assert_false(busy());
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     static const char pci[] = "-machine pc -vga none -device cirrus-vga";
@@ -181,5 +223,9 @@ int main(int argc, char **argv)
     qtest_add_data_func("/cirrus-vga/bank/text", pci, test_text);
     qtest_add_data_func("/cirrus-vga/bank/gd5434", gd5434, test_single);
     qtest_add_data_func("/cirrus-vga/display", pci, test_display);
+    qtest_add_data_func("/cirrus-vga/expand/gd5434", GUINT_TO_POINTER(1),
+                        test_expand);
+    qtest_add_data_func("/cirrus-vga/expand/gd5446", GUINT_TO_POINTER(4),
+                        test_expand);
     return g_test_run();
 }

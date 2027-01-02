@@ -15,8 +15,10 @@
 # - machten414: Power MachTen 4.1.4 on Mac OS 9.2.2, on QEMU's VGA with
 #   openbios-ppc, vgabios-stdvga.bin and qemu_vga.ndrv. VMDIR holds the
 #   disk disk.qcow2; the kit gets it as machten414.qcow2.
-# VMDIR is only read. The pack converts the disk again, which leaves out
-# the zeroed free space.
+# - minix313: MINIX 3.1.3 for the PowerPC, with no ATI card. VMDIR holds
+#   minixppc.bin and minix313.img, which go in as they are.
+# VMDIR is only read. The pack converts the qcow2 disks again, which
+# leaves out the zeroed free space.
 # BINDIR is STAGE/ppc from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
 # usage: mkrelease.sh OS VMDIR BINDIR OUT.tar.lz
@@ -32,6 +34,13 @@ machten414)
     disk=$os.qcow2
     src=$vm/disk.qcow2
     fw="openbios-ppc qemu_vga.ndrv vgabios-stdvga.bin"
+    ;;
+minix313)
+    ati=
+    disk=minix313.img
+    src=$vm/$disk
+    fw="openbios-ppc vgabios-stdvga.bin"
+    [ -f "$vm/minixppc.bin" ] || { echo "$0: no $vm/minixppc.bin" >&2; exit 1; }
     ;;
 *)
     ati=1
@@ -68,8 +77,13 @@ trap 'rm -rf "$t"' EXIT
 r=$t/$name
 mkdir -p "$r/bin/share/qemu/keymaps"
 
-# a fresh copy leaves out the space the guest freed
-qemu-img convert -O qcow2 "$src" "$r/$disk"
+if [ "$os" = minix313 ]; then
+    cp "$vm/minixppc.bin" "$src" "$r/"
+    chmod 644 "$r/minixppc.bin"
+else
+    # a fresh copy leaves out the space the guest freed
+    qemu-img convert -O qcow2 "$src" "$r/$disk"
+fi
 cp "$here/../$os/run.sh" "$here/../$os/README.txt" "$r/"
 sed 's/$/\r/' "$here/../$os/run.cmd" > "$r/run.cmd"
 cp "$top/COPYING" "$top/COPYING.LIB" "$r/bin/"

@@ -3,14 +3,14 @@
 # Pack a PC kit: the disks and firmware from VMDIR, run.sh, run.cmd and
 # README.txt from ../GUEST (ptx413: ../../sequent/ptx413), the binaries from
 # BINDIR
-# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|qnx60|qnx61|qnx621|qnx632|qnx640|qnx641|qnx650|vms923|sol24|sol251|sol26|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds disk/DISK.qcow2 for each disk of the guest (GUEST.qcow2;
 #           aix13tcf: site1.qcow2 and site2.qcow2) and fw/928-n9.bin, for
 #           nt351 also fw/bios-nt351.bin (dellunix: fw/s3t64vp.bin only, the
 #           S3 Trio64V+ video BIOS; nt31: fw/bios-nt31.bin too; nt40: no fw/;
 #           dgux: fw/NCR307-810.BIN only, and the DG/UX install CD's .iso;
 #           sinixz, ns33: fw/aha1540b320_330.bin only; os42, unixware10, xenix234, ix20,
-#           isc22, isc30, isc40, isc41, icldrsnx, qnx215, qnx221, qnx425, ptx413 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
+#           isc22, isc30, isc40, isc41, icldrsnx, qnx215, qnx221, qnx425, qnx6*, ptx413, sol24, sol251, sol26 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
 #           serenity: no fw/ (OVMF keeps no settings), xv6: no disk/ and no fw/,
 #           but xv6.img, fs.img and LICENSE-xv6,
 #           qnx425: also disk/node2.qcow2 to node4.qcow2, overlays of qnx425.qcow2,
@@ -39,8 +39,12 @@
 # qnx215 makes qnx215x86-lemu (QNX 2.15C),
 # qnx221 makes qnx221x86-lemu (QNX 2.21 with QNX Windows, 8514/A),
 # qnx425 makes qnx425x86-lemu (QNX 4.25 with Photon 1.14, VMware SVGA),
+# qnx60, qnx61, qnx621, qnx632, qnx640, qnx641 and qnx650 make qnx60x86-lemu to
+# qnx650x86-lemu (QNX 6.0, 6.1, 6.2.1, 6.3.2, 6.4.0, 6.4.1 and 6.5.0 SP1),
 # vms923 makes vms923x86-lemu (OpenVMS x86-64 V9.2-3, q35, UEFI; a private
 # kit, not for osarchive: VSI software and community licences),
+# sol24, sol251 and sol26 make sol24-x86-lemu, sol251-x86-lemu and sol26-x86-lemu
+# (Solaris 2.4, 2.5.1 and 2.6 for x86),
 # sol7, sol8, sol9 make sol7-x86-lemu, sol8-x86-lemu, sol9-x86-lemu (Solaris 7,
 # 8, 9 for x86, 32-bit), sol10 makes sol10-x86-lemu (Solaris 10, 64-bit),
 # sol11 makes sol11-x86-lemu (Solaris 11.4, q35),
@@ -50,7 +54,7 @@
 # (NeXTSTEP 3.3 for Intel).
 # xv6 makes xv6-x86_64-lemu (MIT's teaching Unix, the 64-bit PC port).
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|qnx60|qnx61|qnx621|qnx632|qnx640|qnx641|qnx650|vms923|sol24|sol251|sol26|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3 files= bz2= src=$here/../$1 more=
@@ -93,10 +97,17 @@ qnx221) k=qnx221x86-lemu disks=qnx221 fw= roms="bios-256k.bin vgabios.bin" ;;
 # ovl: overlays of the first disk, copied as they are (backing file qnx425.qcow2)
 qnx425) k=qnx425x86-lemu disks=qnx425 fw= roms="bios-256k.bin vgabios-vmware.bin efi-pcnet.rom"
     ovl="node2 node3 node4" more=cluster.sh cmds=cluster.cmd ;;
+# the NE2000 PCI loads efi-ne2k_pci.rom; -option-rom pcibios-edi.bin
+qnx60|qnx61|qnx621|qnx632|qnx640|qnx641|qnx650) k=${g}x86-lemu disks=$g fw=
+    roms="bios-256k.bin vgabios-stdvga.bin pcibios-edi.bin efi-ne2k_pci.rom" ;;
 # q35 with OVMF: the e1000 loads efi-e1000.rom, the standard VGA
 # vgabios-stdvga.bin; bz2: firmware unpacked from pc-bios/NAME.bz2
 vms923) k=vms923x86-lemu disks=vms923 fw= roms="efi-e1000.rom vgabios-stdvga.bin"
     bz2=edk2-x86_64-code.fd files=nvram.fd ;;
+# the wd8003 has no ROM
+sol24) k=sol24-x86-lemu disks=sol24 fw= roms="bios-256k.bin vgabios-cirrus.bin" ;;
+# the PCnet loads efi-pcnet.rom
+sol251|sol26) k=$g-x86-lemu disks=$g fw= roms="bios-256k.bin vgabios-cirrus.bin efi-pcnet.rom" ;;
 # the 82557 (i82557b) loads pxe-eepro100.rom
 sol7|sol8|sol9) k=$g-x86-lemu disks=$g fw= roms="bios-256k.bin vgabios-cirrus.bin pxe-eepro100.rom" ;;
 sol10) k=sol10-x86-lemu disks=sol10 fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom" ;;
@@ -134,6 +145,7 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 r=$t/$k
 mkdir -p "$r/bin/share/qemu/keymaps"
+[ $g != xv6 ] || mkdir "$r/files"      # for the serial gateway
 
 for x in $disks; do
     qemu-img convert -O qcow2 "$vm/disk/$x.qcow2" "$r/$x.qcow2"

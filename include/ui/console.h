@@ -183,7 +183,17 @@ typedef struct QemuConsoleWindow {
     bool hidden;
     bool minimized;
     bool focused;               /* it has the host's keyboard */
+    bool resizable;             /* the user can resize it */
+    bool full_screen;
+    bool offscreen;             /* it is drawn nowhere on the desktop */
 } QemuConsoleWindow;
+
+/* What a person's mouse does in that window, for tests of the display */
+typedef enum QemuWindowPointer {
+    QEMU_WINDOW_POINTER_MOVE,
+    QEMU_WINDOW_POINTER_PRESS,  /* the left button */
+    QEMU_WINDOW_POINTER_RELEASE,
+} QemuWindowPointer;
 
 typedef struct DisplayChangeListenerOps {
     const char *dpy_name;
@@ -220,6 +230,11 @@ typedef struct DisplayChangeListenerOps {
     /* optional: see qemu_console_window(); false if it has no window */
     bool (*dpy_window)(DisplayChangeListener *dcl, bool raise,
                        QemuConsoleWindow *win);
+    /* optional: see qemu_console_window_size() */
+    bool (*dpy_window_size)(DisplayChangeListener *dcl, int w, int h);
+    /* optional: see qemu_console_window_pointer() */
+    bool (*dpy_window_pointer)(DisplayChangeListener *dcl, int x, int y,
+                               QemuWindowPointer what, int *gx, int *gy);
 
     /* required if GL */
     void (*dpy_gl_scanout_disable)(DisplayChangeListener *dcl);
@@ -441,6 +456,20 @@ char *qemu_console_get_label(QemuConsole *con);
  * that. Returns false if no display has a window for @con.
  */
 bool qemu_console_window(QemuConsole *con, bool raise, QemuConsoleWindow *win);
+/*
+ * Resize that window, as the user may do by hand. The host may take a
+ * moment to do that. Returns false if the display cannot.
+ */
+bool qemu_console_window_size(QemuConsole *con, int w, int h);
+/*
+ * Give the display a mouse event at @x, @y in that window, in the units of
+ * QemuConsoleWindow's @w and @h, as if the host had sent it: it takes the
+ * display's own way from there to the guest. The host's pointer does not
+ * move. @gx, @gy: where on the guest's screen the display put it. Returns
+ * false if the display sent the guest nothing.
+ */
+bool qemu_console_window_pointer(QemuConsole *con, int x, int y,
+                                 QemuWindowPointer what, int *gx, int *gy);
 /*
  * The start of a display window's title: "LEMU/<ui> <width>x<height>
  * <target>", such as "LEMU/SDL 1024x768 alpha". A size of 0 leaves the

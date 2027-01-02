@@ -20,7 +20,7 @@ esac
 # internal Widget, an AaruFormat image that keeps the 20-byte header of every block.
 # UniPlus drives the Widget as a ProFile, which sends each block's tag first:
 # tags-first keeps UniPlus's data and tag in their places in the image.
-# Serial A (/dev/tty0) is the LEMU serial gateway (-chardev bbs): cu -s 9600 -l /dev/tty0
+# Serial A (/dev/tty0) is the LEMU serial gateway (-chardev bbs): cu -l /dev/tty0
 # dir gives a "lemu>" prompt with telnet to the Internet and the folder files (BBS_DIR).
 # Serial B (/dev/tty1, a login at 9600 baud) is a terminal in the QEMU window (View menu).
 # Notes: machines/lisa in the QEMU source.

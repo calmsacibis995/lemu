@@ -3105,6 +3105,7 @@ bool alpha_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
 
 found:
     cs->exception_index = excp_idx;
+    cs->interrupt_taken = excp_idx;
     (*cc->tcg_ops->do_interrupt)(cs);
     return true;
 }

@@ -81,7 +81,7 @@ static int fdmon_poll_wait(AioContext *ctx, AioHandlerList *ready_list,
         return ctx->fdmon_ops->wait(ctx, ready_list, timeout);
     }
 
-    ret = qemu_poll_ns(pollfds, npfd, timeout);
+    ret = qemu_poll_ns_aio(pollfds, npfd, timeout);
     if (ret > 0) {
         int i;
 

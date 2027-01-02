@@ -98,6 +98,7 @@ static bool sparc_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
 
             if (type != TT_EXTINT || cpu_pil_allowed(env, pil)) {
                 cs->exception_index = env->interrupt_index;
+                cs->interrupt_taken = env->interrupt_index;
                 sparc_cpu_do_interrupt(cs);
                 return true;
             }

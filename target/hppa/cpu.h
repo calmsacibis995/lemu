@@ -430,6 +430,8 @@ void hppa_cpu_dump_state(CPUState *cs, FILE *f, int);
 void hppa_ptlbe(CPUHPPAState *env);
 bool hppa_cpu_translate_for_debug(CPUState *cs, vaddr addr,
                                   TranslateForDebugResult *result);
+bool hppa_cpu_translate_for_debug_user(CPUState *cs, vaddr addr,
+                                       TranslateForDebugResult *result);
 void hppa_set_ior_and_isr(CPUHPPAState *env, vaddr addr, bool mmu_disabled);
 bool hppa_cpu_tlb_fill_align(CPUState *cs, CPUTLBEntryFull *out, vaddr addr,
                              MMUAccessType access_type, int mmu_idx,

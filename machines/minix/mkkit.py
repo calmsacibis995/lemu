@@ -311,6 +311,34 @@ three('340', '3.4.0', 'MINIX 3.4.0 rc6 (2017), the last MINIX',
              'first start.'])
 
 
+# Minix-386vm, the first MINIX with virtual memory: its only network driver is
+# for the WD8003, and its XFree86 2.0 knows the ET4000. WDETH0 in the boot
+# monitor turns the card on.
+args, card = pc('wd8003', mem=32, vga='none')
+args = [x.replace('-serial null', '-serial msmouse') for x in args]
+args.insert(3, '-device et4000')
+guest('1625', 'minix1625x86-lemu', '1.6.25', args, card, cpu='486',
+      name='Minix-386vm', roms='bios-256k.bin vgabios.bin',
+      head='Minix-386vm 1.6.25.1 (Philip Homburg and Kees J. Bot, 1994), the '
+           'first MINIX with virtual memory',
+      where='a 486 PC: 32 MB, a Tseng ET4000 with 1 MB, a 512 MB IDE disk, a '
+            'serial mouse and a WD8003E',
+      login='The boot monitor waits for =; it goes on by itself after a few '
+            'seconds.\nLog in as root. ' + PW,
+      use=['C: cc -o hello hello.c, then ./hello. gcc is here too. Editors: '
+           'elvis (vi), elle (Emacs), mined. Also perl, screen and man NAME.',
+           'The source is in /usr/src: the kernel in /usr/src/sys, the '
+           'programs in /usr/src/cmd. Most files are diffs to MINIX 1.5: '
+           'patchtree makes the files again (man usage).',
+           'X11: startx gives XFree86 2.0 with vtwm (1024x768) after about '
+           '10 seconds. The buttons on the background have the menus. '
+           'Ctrl-Alt-Backspace ends X. All the programs of X11R5 are here, '
+           'and xv, xfig and xloadimage.'],
+      net=FIX + ' telnet, ftp, rlogin and rsh are here, but no telnet server.',
+      stop=HALT.format(cmd='shutdown -h now'), notes=[
+          '/ is /dev/hd1a, /tmp is /dev/hd1b with the swap space, /usr is '
+          '/dev/hd1c.'])
+
 # Minix-vmd, the MINIX with virtual memory: the same PC with more memory, and
 # a Cirrus for its XFree86 3.1.1
 args, card = pc(NE, mem=32, vga='cirrus')
@@ -335,6 +363,34 @@ guest('vmd', 'minixvmd170x86-lemu', '1.7.0', args, card, cpu='486',
       stop=HALT.format(cmd='shutdown -h now'), notes=[
           '/ is /dev/hd1a, /tmp is /dev/hd1b with the swap space, /usr is '
           '/dev/hd1c.'])
+
+# The newest Minix-vmd, a snapshot of 2023. Its IDE driver and the busmaster
+# DMA of the PIIX3 do not agree ("DMA still active"), so this is an ISA PC.
+args, card = pc(NE, mem=64, vga='cirrus')
+args = [x.replace('-M pc ', '-M isapc ') for x in args]
+guest('vmd201', 'minixvmd201x86-lemu', '2.0.1', args, card, cpu='486',
+      name='Minix-vmd', roms='bios.bin vgabios-cirrus.bin',
+      head='Minix-vmd 2.0.1 (Philip Homburg, snapshot of 24 March 2023), the '
+           'newest MINIX with virtual memory',
+      where='a 486 PC with an ISA bus: 64 MB, a Cirrus GD5446, a 512 MB IDE '
+            'disk and an NE2000',
+      login=OLD.format(pw=PW),
+      use=['C: cc -o hello hello.c, then ./hello. This is the ACK compiler; '
+           'the snapshot has no gcc. Editors: vi (nvi), joe. Manual: man '
+           'NAME.',
+           'The source of all of it is in /usr/src: the kernel in '
+           '/usr/src/sys, the programs in /usr/src/cmd, bsd44, gnu, vmd and '
+           'pkg. amake in the folders of /usr/conf/minix/i386.ack compiles '
+           'it.',
+           'Also here: screen, openssl, the name server BIND (named, host), '
+           'tcpdump, traceroute, httpget. There is no X11.'],
+      port=24201, net=FIX + ' IPv6 works too. MINIX has telnet as client and '
+      'as server (/etc/inetd.conf, /etc/serv.access).',
+      stop=HALT.format(cmd='shutdown -h now'), notes=[
+          'The snapshot is a live CD with no installer. This kit has it on a '
+          'hard disk: / is /dev/c0d0p0s0, /tmp is /dev/c0d0p0s1 with the swap '
+          'space, /usr is /dev/c0d0p0s2.',
+          'The C library and the manual pages were made here from /usr/src.'])
 
 
 def lines(g, disk, fmt, nic, cont):

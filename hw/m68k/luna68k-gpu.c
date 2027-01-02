@@ -14,6 +14,8 @@
  *
  *   e0000000  the frame buffer, a byte for each pixel, 2048 in a line, the
  *             top line first
+ *   e1000000  the same, 32 pixels in a longword as for the 68020, but the
+ *             top line first: the window systems GMW and MMW draw here
  *   e1e00000  the registers, as below
  *   e1f00000  64 KiB of RAM that both CPUs have.  A longword of the first
  *             four that is 0 pulls a line of the 68020's MC68901 up; the one
@@ -43,7 +45,10 @@
  *   108..1af  the box and the point of the hit test
  *   132       state: bit 13 is the vertical blanking
  *   300       Bt458: colours, in the low byte of each longword
- *   312       blank, 316 planes on display, 322 raster operation
+ *   312       blank, 316 planes on display
+ *   322       raster operation for the planes: with 30, the low four bits are
+ *             the function, with the numbers of X11 (33 copies, 36 is xor),
+ *             and the colour does not count; 0 and 15 copy in the colour
  *
  * Written from MAME's luna_68k_gpu.cpp, which is Copyright (c) Patrick
  * Mackinlay and Olivier Galibert, BSD-3-Clause.
@@ -80,6 +85,7 @@
 #define FB_WIDTH            2048
 #define FB_LINES            4096
 #define FB_PIXELS           (FB_WIDTH * FB_LINES)
+#define HOST_PLANES_FLIP    ((SCREEN_HEIGHT - 1) * FB_WIDTH / 8)
 
 /* 108 MHz, 1728 pixels and 1056 lines with the blanking */
 #define FRAME_NS            (1728LL * 1056 * 1000 / 108)
@@ -95,8 +101,7 @@
 #define MFP_GPIP_BLANKING   0
 #define MFP_GPIP_REQUEST    3
 
-#define ROP_CLEAR           0x30
-#define ROP_INVERT          0x3a
+#define ROP_FUNCTION        0x30
 
 #define OVERLAY_PLANE       0x8000
 #define OVERLAY_PEN         (256 + 3)
@@ -120,6 +125,7 @@ struct Luna68kGPUState {
     MemoryRegion led_io;
 
     MemoryRegion fb_bytes;          /* the host's side */
+    MemoryRegion fb_host_planes;
     MemoryRegion regs;
     MemoryRegion regs_gpu;
     MemoryRegion shared;            /* RAM, and its first bytes over it */
@@ -263,6 +269,22 @@ static void gpu_put(Luna68kGPUState *s, uint32_t offset, uint16_t data,
     s->fb[offset] = (s->fb[offset] & ~planes) | (data & planes);
 }
 
+/* What a data bit makes of a pixel */
+static uint16_t gpu_rop(Luna68kGPUState *s, bool bit, uint16_t dst)
+{
+    uint16_t src = bit ? UINT16_MAX : 0;
+    uint16_t val = 0;
+
+    if ((s->rop & ROP_FUNCTION) != ROP_FUNCTION) {
+        return src & s->write_data;
+    }
+    val |= s->rop & 1 ? src & dst : 0;
+    val |= s->rop & 2 ? src & ~dst : 0;
+    val |= s->rop & 4 ? ~src & dst : 0;
+    val |= s->rop & 8 ? ~src & ~dst : 0;
+    return val;
+}
+
 /* The 68020's: a longword is 32 pixels of a plane */
 static uint64_t gpu_planes_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -273,7 +295,9 @@ static uint64_t gpu_planes_read(void *opaque, hwaddr addr, unsigned size)
     for (int x = 0; x < 32; x++) {
         val = val << 1 | ((p[x] >> (s->read_plane & 15)) & 1);
     }
-    return luna68k_long_read(val, addr, size);
+    val = luna68k_long_read(val, addr, size);
+    trace_luna68k_gpu_planes_read(addr, size, val);
+    return val;
 }
 
 static void gpu_planes_write(void *opaque, hwaddr addr, uint64_t val,
@@ -282,19 +306,19 @@ static void gpu_planes_write(void *opaque, hwaddr addr, uint64_t val,
     Luna68kGPUState *s = opaque;
     uint32_t offset = (addr & ~3) << 3;
     uint32_t data = luna68k_long_write(0, addr, val, size);
-    uint32_t mask = luna68k_long_write(0, addr, UINT32_MAX, size) &
-                    s->pixel_mask;
+    uint32_t mask = s->pixel_mask;
 
-    if (s->rop == ROP_CLEAR) {
-        data = 0;
-    } else if (s->rop == ROP_INVERT) {
-        data = ~data;
+    trace_luna68k_gpu_planes_write(addr, size, val);
+    if (size < 4) {
+        /* A word has the high half of the mask, at either address */
+        mask = (mask >> 16) * 0x10001;
     }
+    mask &= luna68k_long_write(0, addr, UINT32_MAX, size);
     for (int x = 0; x < 32; x++) {
         uint32_t bit = 0x80000000 >> x;
 
         if (mask & bit) {
-            gpu_put(s, offset + x, data & bit ? s->write_data : 0,
+            gpu_put(s, offset + x, gpu_rop(s, data & bit, s->fb[offset + x]),
                     s->write_planes);
         }
     }
@@ -311,7 +335,29 @@ static const MemoryRegionOps gpu_planes_ops = {
     },
 };
 
-/* The host's: a byte is a pixel, and line 0 is at the top of the screen */
+/* The host's: line 0 is at the top of the screen */
+static uint64_t gpu_host_planes_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return gpu_planes_read(opaque, addr ^ HOST_PLANES_FLIP, size);
+}
+
+static void gpu_host_planes_write(void *opaque, hwaddr addr, uint64_t val,
+                                  unsigned size)
+{
+    gpu_planes_write(opaque, addr ^ HOST_PLANES_FLIP, val, size);
+}
+
+static const MemoryRegionOps gpu_host_planes_ops = {
+    .read = gpu_host_planes_read,
+    .write = gpu_host_planes_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .impl = {
+        .min_access_size = 1,
+        .max_access_size = 4,
+    },
+};
+
+/* The host's other view: a byte is a pixel */
 static uint64_t gpu_bytes_read(void *opaque, hwaddr addr, unsigned size)
 {
     Luna68kGPUState *s = opaque;
@@ -795,6 +841,9 @@ static void gpu_realize(DeviceState *dev, Error **errp)
     sysbus_init_mmio(sbd, &s->fb_bytes);
     sysbus_init_mmio(sbd, &s->regs);
     sysbus_init_mmio(sbd, &s->shared);
+    memory_region_init_io(&s->fb_host_planes, obj, &gpu_host_planes_ops, s,
+                          "luna68k-gpu.host-planes", FB_PIXELS / 8);
+    sysbus_init_mmio(sbd, &s->fb_host_planes);
 
     /* the 68020's side */
     memory_region_add_subregion(&s->cpu_mem, 0, &s->rom);

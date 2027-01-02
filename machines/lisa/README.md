@@ -129,7 +129,12 @@ real I/O ROM, with the Twiggy and Sony drives), `hw/block/lisa_profile.c`
   of files. `baud=on` keeps the line's speed and `xonxoff=on` answers
   UniPlus's flow control. XENIX's `cu` has none and loses text at 2400 baud
   and up, so the kit's `/usr/lib/uucp/L-devices` says `tty0a 0 1200`; this
-  `cu` takes the speed from that file, not from `-s`.
+  `cu` takes the speed from that file, not from `-s`. UniPlus's `cu` does
+  the same, and its file says 4800: UniPlus needs about 500 instructions,
+  1 ms, for a received byte, as long as a byte takes at 9600 baud. Its
+  clock interrupt sets a bit in `netisr` that this kernel, built without a
+  network, never clears, so each interrupt ends with the others let in
+  again: at 9600 they pile up until "panic: Interrupt stack overflow".
 - The Multiplan and LYRIX activation keys were made for the kit (serial
   LEM-000001): the originals are lost.
 

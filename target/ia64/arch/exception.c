@@ -830,6 +830,7 @@ bool ia64_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
     if (ia64_external_interrupt_enabled(&cpu->env) &&
         ia64_sapic_has_pending(&cpu->env)) {
         cs->exception_index = IA64_EXCP_EXTINT;
+        cs->interrupt_taken = IA64_EXCP_EXTINT;
         ia64_cpu_do_interrupt(cs);
         return true;
     }

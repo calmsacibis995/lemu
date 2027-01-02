@@ -214,6 +214,8 @@ G_NORETURN void m88k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
                                              int mmu_idx, uintptr_t retaddr);
 bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
                                   TranslateForDebugResult *result);
+bool m88k_cpu_translate_for_debug_user(CPUState *cs, vaddr addr,
+                                       TranslateForDebugResult *result);
 
 /* Raise an exception for the instruction that runs at ra */
 G_NORETURN void m88k_raise(CPUM88KState *env, int excp, uintptr_t ra);
@@ -224,7 +226,9 @@ G_NORETURN void m88k_raise(CPUM88KState *env, int excp, uintptr_t ra);
 #define TB_FLAGS_PSR    (PSR_MODE | PSR_SFD1 | PSR_MXM)
 #define TB_FLAGS_DFLAG  1
 
-/* The branch of the idle loop of DG/UX, bb1 lo,r13,.-24 */
-#define M88K_DGUX_IDLE_BRANCH   0xd94dfffa
+/* The ends of the idle loops of DG/UX, see helper.c */
+#define M88K_DGUX_IDLE_BB1_24   0xd94dfffa  /* bb1 lo,r13,.-24 */
+#define M88K_DGUX_IDLE_BB1_16   0xd94dfffc  /* bb1 lo,r13,.-16 */
+#define M88K_DGUX_IDLE_SLOT     0x59800000  /* or r12,r0,0 after bcnd.n */
 
 #endif /* M88K_CPU_H */

@@ -11,6 +11,10 @@ Linux-aarch64) q=bin/linux-aarch64/qemu-system-x86_64 ;;
 *) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
 esac
 # The shell is in the window and in the terminal. Ctrl-A c = QEMU monitor, Ctrl-A x = quit.
+# Second serial port: the LEMU serial gateway (-chardev bbs). In xv6: get FILE, put FILE, term.
+# BBS_DIR: the folder for the files.
+dir=${BBS_DIR:-files}
+mkdir -p files
 exec "$q" \
  -name "xv6 X86_64 PC" \
  -M pc -m 512 -smp 2 \
@@ -19,4 +23,5 @@ exec "$q" \
  -vga std \
  -nic none \
  -serial mon:stdio \
+ -chardev "bbs,id=gateway,dir=$dir" -serial chardev:gateway \
  "$@"

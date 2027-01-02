@@ -1549,11 +1549,23 @@ static void ps2_kbd_unrealize(DeviceState *dev)
     g_clear_pointer(&s->hs, qemu_input_handler_unregister);
 }
 
+/* The motion, and the bytes of packets, that the guest has not read */
+static int ps2_mouse_unread(DeviceState *dev)
+{
+    PS2MouseState *s = PS2_MOUSE_DEVICE(dev);
+
+    if (!(s->mouse_status & MOUSE_STATUS_ENABLED)) {
+        return 0;
+    }
+    return PS2_DEVICE(s)->queue.count + abs(s->mouse_dx) + abs(s->mouse_dy);
+}
+
 static const QemuInputHandler ps2_mouse_handler = {
     .name  = "QEMU PS/2 Mouse",
     .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
     .event = ps2_mouse_event,
     .sync  = ps2_mouse_sync,
+    .unread = ps2_mouse_unread,
 };
 
 static void ps2_mouse_realize(DeviceState *dev, Error **errp)

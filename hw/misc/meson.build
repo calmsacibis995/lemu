@@ -194,3 +194,4 @@ system_ss.add(when: 'CONFIG_NEWS_PASTEL', if_true: files('news_pastel.c'))
 
 # Qualcomm Hexagon DSP subsystems
 system_ss.add(when: 'CONFIG_QCOM_QDSP6SS_CLK', if_true: files('qcom-qdsp6ss-clk.c'))
+system_ss.add(when: 'CONFIG_AM335X', if_true: files('am335x_prcm.c', 'tps65217.c'))

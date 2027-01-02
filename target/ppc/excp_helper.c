@@ -1739,6 +1739,9 @@ void powerpc_excp(PowerPCCPU *cpu, int excp)
                   excp);
     }
 
+    /* of use when ppc_cpu_exec_interrupt() got here */
+    env_cpu(env)->interrupt_taken = excp;
+
     qemu_log_mask(CPU_LOG_INT, "Raise exception at " TARGET_FMT_lx
                   " => %s (%d) error=%02x\n", env->nip, powerpc_excp_name(excp),
                   excp, env->error_code);

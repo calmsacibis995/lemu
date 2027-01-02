@@ -199,10 +199,12 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         cpu_svm_check_intercept_param(env, SVM_EXIT_NMI, 0, 0);
         cpu_reset_interrupt(cs, CPU_INTERRUPT_NMI);
         env->hflags2 |= HF2_NMI_MASK;
+        cs->interrupt_taken = EXCP02_NMI;
         do_interrupt_x86_hardirq(env, EXCP02_NMI, 1);
         break;
     case CPU_INTERRUPT_MCE:
         cpu_reset_interrupt(cs, CPU_INTERRUPT_MCE);
+        cs->interrupt_taken = EXCP12_MCHK;
         do_interrupt_x86_hardirq(env, EXCP12_MCHK, 0);
         break;
     case CPU_INTERRUPT_HARD:
@@ -211,6 +213,7 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         intno = cpu_get_pic_interrupt(env);
         qemu_log_mask(CPU_LOG_INT,
                       "Servicing hardware INT=0x%02x\n", intno);
+        cs->interrupt_taken = intno;
         do_interrupt_x86_hardirq(env, intno, 1);
         break;
     case CPU_INTERRUPT_VIRQ:
@@ -219,6 +222,7 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
                              + offsetof(struct vmcb, control.int_vector));
         qemu_log_mask(CPU_LOG_INT,
                       "Servicing virtual hardware INT=0x%02x\n", intno);
+        cs->interrupt_taken = intno;
         do_interrupt_x86_hardirq(env, intno, 1);
         cpu_reset_interrupt(cs, CPU_INTERRUPT_VIRQ);
         env->int_ctl &= ~V_IRQ_MASK;

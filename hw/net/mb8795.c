@@ -77,6 +77,7 @@
 #define ENET_IO_DELAY       500     /* us */
 #define ENET_IO_SHORT       40
 #define ENET_NS_PER_BYTE    800     /* 10 Mbit/s */
+#define ENET_DMA_WAIT       (20 * SCALE_MS)
 /*
  * QEMU runs the CPU faster than a 25 MHz 68040, and the ROM's self test
  * polls for its looped back packet only so many times: the controller
@@ -570,6 +571,21 @@ static void mb8795_dma_kick(void *opaque, NeXTDMAChannel ch)
 
 /* ---- network ---- */
 
+/*
+ * Has the driver taken the last packet? The DMA channel goes on with a
+ * second buffer, but it has one register for the end of a packet, and the
+ * driver loses the one it did not look at. A real CPU gets to it before the
+ * wire has carried the next one. Here the host can keep the vCPU waiting for
+ * a millisecond or more: let the next packet wait, too, though not forever.
+ */
+static bool mb8795_rx_dma_ready(MB8795State *s)
+{
+    uint32_t csr = next_dma_chan(s->dma, NEXT_DMA_EN_RX)->csr;
+
+    return (csr & (NEXT_DMA_ENABLE | NEXT_DMA_COMPLETE)) == NEXT_DMA_ENABLE ||
+           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->rx_dma_wait;
+}
+
 static bool mb8795_can_receive(NetClientState *nc)
 {
     MB8795State *s = qemu_get_nic_opaque(nc);
@@ -583,6 +599,7 @@ static bool mb8795_can_receive(NetClientState *nc)
     return !(s->reset & EN_RESET) && !s->sending && s->rx_size == 0 &&
            s->recv_state == RECV_STATE_WAITING &&
            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->rx_wire_free &&
+           mb8795_rx_dma_ready(s) &&
            (wire == EN_THINWIRE || wire == EN_TWISTEDPAIR);
 }
 
@@ -605,6 +622,7 @@ static ssize_t mb8795_receive(NetClientState *nc, const uint8_t *buf,
      */
     s->rx_wire_free = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                       (int64_t)(MAX(size, 60) + 24) * ENET_NS_PER_BYTE;
+    s->rx_dma_wait = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ENET_DMA_WAIT;
     len = mb8795_fix_bootp(s, pkt, len);
     mb8795_take_packet(s, pkt, len);
     return size;
@@ -791,10 +809,20 @@ static void mb8795_init(Object *obj)
     sysbus_init_irq(sbd, &s->rx_irq);
 }
 
+static int mb8795_post_load(void *opaque, int version_id)
+{
+    MB8795State *s = opaque;
+
+    /* not saved, and a snapshot can be from an earlier virtual time */
+    s->rx_wire_free = s->rx_dma_wait = 0;
+    return 0;
+}
+
 static const VMStateDescription mb8795_vmstate = {
     .name = "mb8795",
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = mb8795_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(tx_status, MB8795State),
         VMSTATE_UINT8(tx_mask, MB8795State),

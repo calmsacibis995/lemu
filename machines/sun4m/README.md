@@ -1,4 +1,4 @@
-# SunOS 4.1.4 and Solaris 2.1 to 9 on the SPARCstation 5 and 20 (sun4m)
+# SunOS 4.1.2 to 4.1.4 and Solaris 2.1 to 9 on sun4m machines
 
 **TL;DR** `sunos414/run.sh` boots SunOS 4.1.4 on `-M SS-5` with LEMU's
 OpenBIOS. An idle guest uses 2 to 4% of a host core, the screen can be any
@@ -14,6 +14,14 @@ kit `sunos414-lemu` (see [README.txt](sunos414/README.txt));
 [release/mkrelease.sh](release/mkrelease.sh) packs it from the one build of
 [../release](../release/README.md). They use LEMU's OpenBIOS and the disk
 `sunos414.qcow2` at SCSI target 0.
+
+[sunos412](sunos412/README.txt), [sunos413](sunos413/README.txt) and
+[sunos413u1](sunos413u1/README.txt) are the kits `sunos412-lemu` to
+`sunos413u1-lemu`: Solaris 1.0.1, 1.1 and 1.1.1B with Sun's patches, GCC and
+SunView games. 4.1.2 knows no other sun4m machine than the SPARCserver
+600MP, so it runs on `-M SS-600MP -vga cg6`, without sound. 4.1.3 and
+4.1.3_U1 run on `-M SS-10 -vga cg3` with the DBRI's sound. Their disk is at
+SCSI target 3, which these kernels call sd0.
 
 [sol7](sol7/README.txt), [sol8](sol8/README.txt) and [sol9](sol9/README.txt)
 are the kits `sol7-ss20-lemu`, `sol8-ss20-lemu` and `sol9-ss20-lemu`: Solaris
@@ -32,6 +40,10 @@ the clock 28 years back (56 from 2028), which keeps the weekday and the leap
 years. Their free software of 1996 was built for 2.4 and 2.5: small
 libraries (`compat24.so`, `compat23.so`, `compat21.so`) add what their libc
 lacks.
+
+[smx](smx/README.txt) is the kit `minix200smx-ss20-lemu`: MINIX 2.0.0 and 1.7.4
+for SPARC (smx), which run as processes of Solaris 2.5, in two OpenWindows
+terminals with an Ethernet between them.
 
 ## Options
 

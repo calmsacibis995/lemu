@@ -14,7 +14,7 @@
  *   ffc00000  PROM, 512 KiB
  *   fff00000  the CMMUs, each at its ID
  *   fff80000  MK48T12 clock and NVRAM
- *   fff82000  two SCC2692 DUARTs, and the SCN2661 of the keyboard
+ *   fff82000  two SCC2692 DUARTs, and the keyboard
  *   fff84000  interrupt registers
  *   fff85000  VMEbus interrupts
  *   fff87000  utility control and status
@@ -30,6 +30,11 @@
  * An access to an address without a resource is a bus error, and the PROM
  * and DG/UX find the devices that way. The VMEbus has no boards.
  *
+ * The machine aviion530 is the workstation: with the 8-bit colour graphics, a
+ * keyboard, and a mouse at port A of the second DUART. The PROM and DG/UX take
+ * these for the console if they find them. The machine aviion4600 is the
+ * server, and has its console at the first serial port.
+ *
  * Reference: "Programming System Control and I/O Registers: AViiON 4600 and
  * 530 Series", Data General 014-002076.
  */
@@ -43,6 +48,8 @@
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "exec/cpu-common.h"
+#include "chardev/char.h"
+#include "chardev/sunkbd.h"
 #include "hw/char/scn2681.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
@@ -50,6 +57,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
+#include "hw/m88k/aviion-fb.h"
+#include "hw/m88k/aviion-kbd.h"
 #include "hw/m88k/mc88200.h"
 #include "hw/net/ilacc.h"
 #include "hw/nvram/eeprom93xx.h"
@@ -66,8 +75,14 @@
 #include "target/m88k/cpu.h"
 #include "trace.h"
 
-#define TYPE_AVIION_MACHINE MACHINE_TYPE_NAME("aviion4600")
-OBJECT_DECLARE_SIMPLE_TYPE(AviionState, AVIION_MACHINE)
+#define TYPE_AVIION_MACHINE MACHINE_TYPE_NAME("aviion-common")
+OBJECT_DECLARE_TYPE(AviionState, AviionClass, AVIION_MACHINE)
+
+struct AviionClass {
+    MachineClass parent_class;
+
+    bool graphics;              /* and a keyboard and a mouse */
+};
 
 #define ROM_SIZE        (512 * KiB)
 #define ROM_BASE        0xffc00000
@@ -172,6 +187,8 @@ struct AviionState {
     SCN2681State duart[2];
     NCR700State scsi;
     DeviceState *rtc, *lan;
+    AviionFBState *fb;          /* NULL on a server */
+    AviionKbdState *kbd;
     uint8_t lanid[8];
 
     MemoryRegion rom, rom_low, empty, util;
@@ -180,6 +197,7 @@ struct AviionState {
     qemu_irq cpu_irq;
     uint32_t ist, ien;
     uint32_t exist, exien;
+    uint32_t ien_other[3], exien_other[3];  /* of the CPUs that are missing */
 
     uint32_t virl, viv;
     uint8_t gcs[16];
@@ -413,6 +431,12 @@ static bool aviion_dma_reg(AviionState *s, hwaddr addr, uint32_t **reg)
     return false;
 }
 
+/* The register of CPU 1, 2 or 3 among those for each CPU: 0, 1 or 2 */
+static int aviion_cpu_index(hwaddr addr)
+{
+    return ctz32(extract32(addr, 3, 3));
+}
+
 static int aviion_pit_index(hwaddr addr)
 {
     return ctz32(extract32(addr, 2, 4));
@@ -425,11 +449,24 @@ static bool aviion_reg_read(AviionState *s, hwaddr addr, uint32_t *val)
 
     switch (addr) {
     case 0x2800 ... 0x2820:
-        /* The keyboard's UART: the fuse is good, and nobody answers */
-        *val = addr == 0x2804 ? 0x45 : 0;
+        if (s->kbd) {
+            *val = aviion_kbd_read(s->kbd, addr - 0x2800);
+        } else {
+            /* The UART is there, the fuse is good, and nobody answers */
+            *val = addr == 0x2804 ? 0x45 : 0;
+        }
         return true;
     case 0x3100:
         *val = 0xffffffff;
+        return true;
+    case 0x4004:
+    case 0x403c:
+        *val = s->ien;
+        return true;
+    case 0x4008:
+    case 0x4010:
+    case 0x4020:
+        *val = s->ien_other[aviion_cpu_index(addr)];
         return true;
     case 0x4040:
         *val = s->ist;
@@ -475,8 +512,12 @@ static bool aviion_reg_read(AviionState *s, hwaddr addr, uint32_t *val)
         *val = s->vad[VAD_INDEX(s->rvad)];
         return true;
     case 0x9000 ... 0x94fc:
-        /* No graphics. The PROM finds that out without a bus error. */
-        *val = 0;
+        /*
+         * For all controllers of the board, and then for each of the three:
+         * the 8-bit board has only the first. The PROM finds out that there
+         * are no graphics without a bus error.
+         */
+        *val = s->fb && addr < 0x9200 ? aviion_fb_read(s->fb, addr & 0xfc) : 0;
         return true;
     case 0xd000 ... 0xd0fc:
         *val = s->duscc[(addr >> 2) & 63];
@@ -489,6 +530,15 @@ static bool aviion_reg_read(AviionState *s, hwaddr addr, uint32_t *val)
         return true;
     case 0xdf00 ... 0xdf04:
         *val = 0;
+        return true;
+    case 0xe004:
+    case 0xe03c:
+        *val = s->exien;
+        return true;
+    case 0xe008:
+    case 0xe010:
+    case 0xe020:
+        *val = s->exien_other[aviion_cpu_index(addr)];
         return true;
     case 0xe040:
         *val = s->exist;
@@ -547,7 +597,14 @@ static bool aviion_reg_write(AviionState *s, hwaddr addr, uint32_t val)
 
     switch (addr) {
     case 0x2800 ... 0x2820:
+        if (s->kbd) {
+            aviion_kbd_write(s->kbd, addr - 0x2800, val);
+        }
+        return true;
     case 0x9000 ... 0x94fc:
+        if (s->fb && addr < 0x9200) {
+            aviion_fb_write(s->fb, addr & 0xfc, val);
+        }
         return true;
     case 0x3100:
         for (int i = 0; i < 2; i++) {
@@ -559,13 +616,18 @@ static bool aviion_reg_write(AviionState *s, hwaddr addr, uint32_t val)
     case 0x3104:                        /* speaker */
     case 0x3108:                        /* watchdog */
         return true;
-    case 0x4004:
     case 0x403c:
+        for (int i = 0; i < ARRAY_SIZE(s->ien_other); i++) {
+            s->ien_other[i] = val;
+        }
+        /* fall through */
+    case 0x4004:
         s->ien = val;
         break;
-    case 0x4008:                        /* the other CPUs */
+    case 0x4008:
     case 0x4010:
     case 0x4020:
+        s->ien_other[aviion_cpu_index(addr)] = val;
         return true;
     case 0x4080:
         s->ist |= aviion_swi_bits(val);
@@ -621,13 +683,18 @@ static bool aviion_reg_write(AviionState *s, hwaddr addr, uint32_t val)
         return true;
     case 0xdf00 ... 0xdf04:
         return true;
-    case 0xe004:
     case 0xe03c:
+        for (int i = 0; i < ARRAY_SIZE(s->exien_other); i++) {
+            s->exien_other[i] = val;
+        }
+        /* fall through */
+    case 0xe004:
         s->exien = val;
         break;
     case 0xe008:
     case 0xe010:
     case 0xe020:
+        s->exien_other[aviion_cpu_index(addr)] = val;
         return true;
     case 0xf004:
     case 0xf008:
@@ -871,6 +938,8 @@ static void aviion_machine_reset(MachineState *machine, ResetType type)
 
     s->ist = s->ien = 0;
     s->exist = s->exien = 0;
+    memset(s->ien_other, 0, sizeof(s->ien_other));
+    memset(s->exien_other, 0, sizeof(s->exien_other));
     s->virl = s->viv = 0;
     memset(s->gcs, 0, sizeof(s->gcs));
     /* Only the loss of power clears it */
@@ -924,7 +993,12 @@ static void aviion_init_duarts(AviionState *s, qemu_irq *ist, qemu_irq *exist)
 {
     static const hwaddr base[] = { 0xfff82000, 0xfff82040 };
     static const char * const name[] = { "duart1", "duart2" };
+    Chardev *mouse = serial_hd(3);
 
+    if (AVIION_MACHINE_GET_CLASS(s)->graphics) {
+        mouse = qemu_chardev_new("aviion-mouse", TYPE_CHARDEV_SUNMOUSE, NULL,
+                                 NULL, &error_abort);
+    }
     for (int i = 0; i < 2; i++) {
         DeviceState *dev;
 
@@ -932,7 +1006,7 @@ static void aviion_init_duarts(AviionState *s, qemu_irq *ist, qemu_irq *exist)
                                 TYPE_SCN2681);
         dev = DEVICE(&s->duart[i]);
         /* The console and port A; the mouse and port B */
-        qdev_prop_set_chr(dev, "chrA", serial_hd(i ? 3 : 0));
+        qdev_prop_set_chr(dev, "chrA", i ? mouse : serial_hd(0));
         qdev_prop_set_chr(dev, "chrB", serial_hd(i ? 2 : 1));
         sysbus_realize(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
@@ -996,6 +1070,21 @@ static void aviion_init_lan(AviionState *s, qemu_irq irq)
     s->lanid[7] = mac[1] + mac[3] + mac[5];
 }
 
+static void aviion_init_graphics(AviionState *s, qemu_irq video, qemu_irq kbd)
+{
+    DeviceState *dev = qdev_new(TYPE_AVIION_FB);
+
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x80000000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, video);
+    s->fb = AVIION_FB(dev);
+
+    dev = qdev_new(TYPE_AVIION_KBD);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, kbd);
+    s->kbd = AVIION_KBD(dev);
+}
+
 static const VMStateDescription vmstate_aviion_pit = {
     .name = "aviion-pit",
     .version_id = 1,
@@ -1034,7 +1123,7 @@ static int aviion_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_aviion = {
     .name = "aviion",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = aviion_post_load,
     .fields = (const VMStateField[]) {
@@ -1066,6 +1155,8 @@ static const VMStateDescription vmstate_aviion = {
         VMSTATE_UINT32(eeprom_reg, AviionState),
         VMSTATE_UINT32(config, AviionState),
         VMSTATE_UINT8_ARRAY(duscc, AviionState, 64),
+        VMSTATE_UINT32_ARRAY_V(ien_other, AviionState, 3, 2),
+        VMSTATE_UINT32_ARRAY_V(exien_other, AviionState, 3, 2),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -1080,7 +1171,7 @@ static void aviion_init(MachineState *machine)
 
     if (!machine->ram_size || machine->ram_size > 128 * MiB ||
         !QEMU_IS_ALIGNED(machine->ram_size, 32 * MiB)) {
-        error_report("the AViiON 4600 has 32, 64, 96 or 128 MiB of RAM");
+        error_report("the board has 32, 64, 96 or 128 MiB of RAM");
         exit(1);
     }
 
@@ -1126,6 +1217,9 @@ static void aviion_init(MachineState *machine)
     aviion_init_eeproms(s);
     aviion_init_scsi(s, exist[EXIST_SCSI0]);
     aviion_init_lan(s, exist[EXIST_LAN0]);
+    if (AVIION_MACHINE_GET_CLASS(s)->graphics) {
+        aviion_init_graphics(s, exist[EXIST_VIDEO], ist[IST_KBD]);
+    }
 
     vmstate_register(NULL, 0, &vmstate_aviion, s);
 }
@@ -1142,7 +1236,6 @@ static void aviion_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "Data General AViiON 4600 (MC88100)";
     mc->init = aviion_init;
     mc->reset = aviion_machine_reset;
     mc->default_cpu_type = M88K_CPU_TYPE_NAME("mc88100");
@@ -1153,16 +1246,46 @@ static void aviion_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = 1;
     mc->no_cdrom = 1;
     mc->no_floppy = 1;
+}
+
+/* An abstract class has no compat_props */
+static void aviion_model_init(ObjectClass *oc, const char *desc, bool graphics)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = desc;
     compat_props_add(mc->compat_props, aviion_disk_props,
                      G_N_ELEMENTS(aviion_disk_props));
+    AVIION_MACHINE_CLASS(oc)->graphics = graphics;
+}
+
+static void aviion530_class_init(ObjectClass *oc, const void *data)
+{
+    aviion_model_init(oc, "Data General AViiON 530 workstation (MC88100)",
+                      true);
+}
+
+static void aviion4600_class_init(ObjectClass *oc, const void *data)
+{
+    aviion_model_init(oc, "Data General AViiON 4600 server (MC88100)", false);
 }
 
 static const TypeInfo aviion_types[] = {
     {
         .name = TYPE_AVIION_MACHINE,
         .parent = TYPE_MACHINE,
+        .abstract = true,
         .instance_size = sizeof(AviionState),
+        .class_size = sizeof(AviionClass),
         .class_init = aviion_class_init,
+    }, {
+        .name = MACHINE_TYPE_NAME("aviion530"),
+        .parent = TYPE_AVIION_MACHINE,
+        .class_init = aviion530_class_init,
+    }, {
+        .name = MACHINE_TYPE_NAME("aviion4600"),
+        .parent = TYPE_AVIION_MACHINE,
+        .class_init = aviion4600_class_init,
     },
 };
 

@@ -84,6 +84,7 @@ Board-specific documentation
    arm/b-l475e-iot01a.rst
    arm/sabrelite
    arm/digic
+   arm/beaglebone
    arm/cubieboard
    arm/emcraft-sf2
    arm/exynos

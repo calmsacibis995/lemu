@@ -62,6 +62,10 @@ bool cpu_get_memory_mapping(CPUState *cpu, MemoryMappingList *list,
 bool cpu_translate_for_debug(CPUState *cpu, vaddr addr,
                              TranslateForDebugResult *result)
 {
+    if (cpu->debug_as_user && cpu->cc->sysemu_ops->translate_for_debug_user) {
+        return cpu->cc->sysemu_ops->translate_for_debug_user(cpu, addr,
+                                                             result);
+    }
     if (cpu->cc->sysemu_ops->translate_for_debug) {
         return cpu->cc->sysemu_ops->translate_for_debug(cpu, addr, result);
     } else {

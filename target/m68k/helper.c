@@ -1099,6 +1099,12 @@ bool m68k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
     return m68k_cpu_translate_debug(cs, addr, cpu_env(cs)->sr & SR_S, result);
 }
 
+bool m68k_cpu_translate_for_debug_user(CPUState *cs, vaddr addr,
+                                       TranslateForDebugResult *result)
+{
+    return m68k_cpu_translate_debug(cs, addr, false, result);
+}
+
 /* As the CPU would see @addr in supervisor (@super) or user mode */
 bool m68k_cpu_translate_debug(CPUState *cs, vaddr addr, bool super,
                               TranslateForDebugResult *result)

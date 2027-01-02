@@ -9,6 +9,17 @@ aviion_read(uint64_t addr, uint32_t val, unsigned size) "0x%08" PRIx64 " = 0x%08
 aviion_write(uint64_t addr, uint64_t val, unsigned size) "0x%08" PRIx64 " = 0x%08" PRIx64 " (%u)"
 aviion_bus_error(const char *op, uint64_t addr) "%s 0x%08" PRIx64
 
+# aviion-fb.c
+aviion_fb_read(unsigned reg, uint32_t val) "0x%02x = 0x%08x"
+aviion_fb_write(unsigned reg, uint32_t val) "0x%02x = 0x%08x"
+aviion_fb_command(uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3, uint32_t p4) "0x%08x: 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x"
+
+# aviion-kbd.c
+aviion_kbd_read(unsigned reg, unsigned val) "0x%02x = 0x%02x"
+aviion_kbd_write(unsigned reg, unsigned val) "0x%02x = 0x%02x"
+aviion_kbd_send(unsigned val) "0x%02x"
+aviion_kbd_receive(unsigned val) "0x%02x"
+
 # mc88200.c
 mc88200_fault(unsigned id, unsigned code, uint32_t addr) "id %u: fault %u at 0x%08x"
 mc88200_command(unsigned id, unsigned cmd, uint32_t addr) "id %u: command 0x%02x address 0x%08x"

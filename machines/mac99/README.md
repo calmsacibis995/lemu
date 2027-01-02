@@ -23,6 +23,8 @@ ATI drivers take.
 
 [machten414](machten414) is Power MachTen 4.1.4 on Mac OS 9.2.2, on
 QEMU's VGA instead of an ATI card: see [Power MachTen 4.1.4](#power-machten-414).
+[minix313](minix313) is MINIX 3.1.3 for the PowerPC (MinixPPC), with no ATI
+card either: see [its notes](minix313/README.md).
 
 Mac OS 9 stays on the Rage 128 Pro, the G4's own card. Each Mac OS X kit
 has the newest card that LEMU emulates and that the system's ATI drivers

@@ -614,9 +614,13 @@ static void test_input_quit(gconstpointer cmd)
 #define I8042_AUX_OBF   0x20
 #define PTR_SIZE        9
 #define PTR_HOT         4
+#define EDGE_XY         240     /* the corner of a window */
+#define DRAG_R          20      /* an icon's outline, around the pointer */
 #define CARET_X         600     /* a text cursor, far from the pointer */
 #define CARET_Y         40
 #define CARET_H         16
+
+#define PACE_NS         (12 * SCALE_MS)
 
 typedef struct FakeGuest {
     Screen s;
@@ -643,6 +647,13 @@ typedef struct FakeGuest {
     bool curve;                 /* bigger packets go further, as on Mac */
     bool hidden;                /* no pointer drawn, as one a look cannot
                                    follow */
+    bool edge;                  /* it loses the packet after the pointer
+                                   comes to or leaves the window right of
+                                   and below EDGE_XY */
+    bool edge_in, edge_lose;
+    bool pace;                  /* packets less than PACE_NS apart go
+                                   half as far again */
+    int64_t now, pkt_at;        /* ... ns: the clock, and the last one */
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool title;                 /* a GEM menu title near the top-left */
     int title_hits;             /* ... packets that left the pointer on it */
@@ -661,6 +672,8 @@ typedef struct FakeGuest {
     int menu_flips;             /* ... how often it changed */
     bool eyes;                  /* xeyes: pupils that look at the pointer */
     int ex, ey;                 /* ... where they look */
+    bool drags;                 /* with the button down, the outline of
+                                   an icon moves with the pointer */
     bool resize;                /* mwm's resize: an outline to the
                                    pointer, and a label with its size */
     int rx, ry;                 /* ... the outline's corner */
@@ -852,6 +865,12 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
         *hx = CORNER_HX;
         *hy = CORNER_HY;
         return corner_img;
+    }
+    if (g->drags) {
+        *w = ARROW_W;
+        *h = ARROW_H;
+        *hx = *hy = 0;
+        return arrow_img;
     }
     if (g->frame) {
         if (x < FRAME_X) {
@@ -1139,6 +1158,10 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
         top = 0;
         bottom = SCR_H;
     }
+    if (g->drags) {
+        top = MAX(0, MIN(top, MIN(g->y, ny) - DRAG_R));
+        bottom = MIN(SCR_H, MAX(bottom, MAX(g->y, ny) + DRAG_R + 1));
+    }
     if (g->menu && fake_menu_row(nx, ny) != g->menu_row) {
         /* the row it leaves, and the one it comes to, are drawn again */
         for (i = 0; i < 2; i++) {
@@ -1157,6 +1180,10 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
     for (i = top; i < bottom; i++) {
         for (j = 0; j < SCR_W; j++) {
             rows[(i - top) * SCR_W + j] = fake_desktop(g, j, i);
+            if (g->drags && g->gem_left &&
+                MAX(abs(j - nx), abs(i - ny)) == DRAG_R) {
+                rows[(i - top) * SCR_W + j] ^= cpu_to_le32(0xffffff);
+            }
         }
     }
     for (i = 0; i < ph; i++) {
@@ -1207,6 +1234,16 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
     }
+    if (g->pace && (dx || dy)) {
+        if (g->now - g->pkt_at < PACE_NS) {
+            k *= 1.5;
+        }
+        g->pkt_at = g->now;
+    }
+    if (g->edge_lose) {
+        g->edge_lose = false;
+        return;
+    }
     if (g->pkt_max) {           /* busy, it loses most of a big step */
         dx = MAX(-g->pkt_max, MIN(g->pkt_max, dx));
         dy = MAX(-g->pkt_max, MIN(g->pkt_max, dy));
@@ -1214,11 +1251,15 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->edge && (g->fx >= EDGE_XY && g->fy >= EDGE_XY) != g->edge_in) {
+        g->edge_in = !g->edge_in;
+        g->edge_lose = true;
+    }
     if (g->title && g->fx >= TITLE_X0 && g->fx <= TITLE_X1 &&
         g->fy < TITLE_H) {
         g->title_hits++;        /* GEM would open that menu */
     }
-    if (g->track) {
+    if (g->track && (!g->drags || g->gem_left)) {
         double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
         double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
 
@@ -1394,7 +1435,7 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
             g->show_at = 0;
         }
         if (!fake_poll(g)) {
-            qtest_clock_step(g->s.qts, SCALE_MS);
+            g->now = qtest_clock_step(g->s.qts, SCALE_MS);
         }
         if (g->press_us && !g->press_taken &&
             g_get_monotonic_time() - g->press_us >= g->dclick_us) {
@@ -2294,6 +2335,66 @@ static void test_pointer_held_fast(void)
 }
 
 /*
+ * A drag on such a guest goes in big steps too, not one count at a time,
+ * and ends on the spot; it does not shake the mouse to look, as what is
+ * dragged shakes with it, so it stays near the line.  On a checkered
+ * desktop, which hides half of the pointer, it may go slowly.
+ */
+static void drag_fast(bool checkered)
+{
+    static const int to[][2] = { { 120, 100 }, { 500, 400 }, { 130, 380 } };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    g.arrow = checkered;
+    g.drags = true;
+    fake_move(&g, 470, 200, 1, "speeds up bigger steps");
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd =
+            g_strdup_printf("{'execute': 'mouse-drag', 'arguments':"
+                            " {'from': {'x': %d, 'y': %d},"
+                            " 'to': {'x': %d, 'y': %d}}}", g.x, g.y,
+                            to[i][0], to[i][1]);
+        QDict *rsp, *ret;
+
+        g.track = true;
+        g.lx0 = g.fx;
+        g.ly0 = g.fy;
+        g.lx1 = to[i][0];
+        g.ly1 = to[i][1];
+        g.off_max = g.past_max = 0;
+        rsp = fake_run(&g, cmd);
+        ret = qdict_get_qdict(rsp, "return");
+        g_test_message("dragged to %d,%d, the guest has %d,%d in %" PRId64
+                       " steps, %.1f px off the line, %.1f past it: %s",
+                       to[i][0], to[i][1], g.x, g.y,
+                       qdict_get_int(ret, "steps"), g.off_max, g.past_max,
+                       qdict_get_str(ret, "summary"));
+        if (!checkered) {
+            g_assert_cmpint(qdict_get_int(ret, "steps"), <, 150);
+        }
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, checkered ? 6 : 2);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, checkered ? 6 : 2);
+        g_assert_cmpfloat(g.off_max, <, 8);
+        g_assert_cmpfloat(g.past_max, <, 8);
+        qobject_unref(rsp);
+    }
+    screen_free(&g.s);
+}
+
+static void test_pointer_drag_fast(void)
+{
+    drag_fast(false);
+}
+
+static void test_pointer_drag_checkered(void)
+{
+    drag_fast(true);
+}
+
+/*
  * A guest that sped the pointer up while lemu calibrated, as a busy X
  * may: moves after fall short.  A move without a click looks while the
  * gain is unsure: two looks set it right, the third agrees, and then
@@ -2320,6 +2421,79 @@ static void test_pointer_regain(void)
     g_assert_cmpint(abs(g.x - 100), <=, 1);
     g_assert_cmpint(abs(g.y - 420), <=, 1);
     qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * X on the Atari TT loses one packet when the pointer comes to another
+ * window, as it does in the long move of the calibration here: that must
+ * not count as a smaller gain, or moves that cross no window go too far
+ */
+static void test_pointer_cross(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.edge = true;
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    fake_move_opts(&g, 600, 60, ", 'home': 'always'", 1, NULL);
+    fake_move_opts(&g, 60, 440, ", 'home': 'always'", 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * That guest again: moves of 100 px over the window's edge and onto it,
+ * too short for the usual look after a long way, land on the place all
+ * the same
+ */
+static void test_pointer_cross_edge(void)
+{
+    static const int to[][2] = {
+        { 300, 400 }, { 200, 400 }, { 300, 330 }, { 241, 260 },
+        { 238, 340 }, { 320, 340 }, { 320, 239 }, { 320, 320 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.edge = true;
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    fake_move(&g, 200, 400, 1, NULL);
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        fake_move(&g, to[i][0], to[i][1], 4, NULL);
+    }
+    screen_free(&g.s);
+}
+
+/*
+ * X on the Atari TT also speeds up packets that come less than 12 ms
+ * apart, whatever their size.  Calibration must see that, and natural
+ * moves then go slower and not past the place.
+ */
+static void test_pointer_pace(void)
+{
+    static const int to[][2] = {
+        { 560, 90 }, { 560, 420 }, { 100, 420 }, { 100, 100 },
+        { 600, 400 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.pace = true;
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g.track = true;
+        g.lx0 = g.fx;
+        g.ly0 = g.fy;
+        g.lx1 = to[i][0];
+        g.ly1 = to[i][1];
+        g.off_max = g.past_max = 0;
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 4,
+                       NULL);
+        g_test_message("at most %.0f px past it", g.past_max);
+        g_assert_cmpfloat(g.past_max, <, 25);
+    }
     screen_free(&g.s);
 }
 
@@ -2499,6 +2673,10 @@ static void test_pointer_natural_fast(void)
     g_assert_cmpint(abs(g.y - 400), <=, 3);
     qobject_unref(rsp);
 
+    /*
+     * 2 s at most, at 120 moves a second: the clocks do not tell, as the
+     * host may be busy and the guest's runs on while lemu looks
+     */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 60,"
                    " 'y': 80, 'motion': 'natural'}}");
     ret = qdict_get_qdict(rsp, "return");
@@ -2506,7 +2684,8 @@ static void test_pointer_natural_fast(void)
                    qdict_get_int(ret, "elapsed-ms"),
                    qdict_get_int(ret, "steps"),
                    qdict_get_str(ret, "summary"));
-    g_assert_cmpint(qdict_get_int(ret, "elapsed-ms"), <=, 1600);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), >=, 50);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 240);
     g_assert_cmpint(abs(g.x - 60), <=, 3);
     g_assert_cmpint(abs(g.y - 80), <=, 3);
     qobject_unref(rsp);
@@ -3010,6 +3189,91 @@ static void test_vm_window(void)
     }
     qtest_quit(qts);
 }
+
+#ifdef CONFIG_SDL
+/* vm-window with @args: where on the guest's screen the mouse is, or -1 */
+static void window_mouse(QTestState *qts, const char *args, double scale,
+                         int gx, int gy)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'vm-window',"
+                                           " 'arguments': {%s}}", args);
+    QDict *rsp, *ret;
+
+    qtest_qmp_send_raw(qts, "%s", cmd);
+    rsp = wait_reply(qts);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_test_message("%s: %s", args, qdict_get_str(ret, "summary"));
+    g_assert(qdict_get_bool(ret, "resizable"));
+    g_assert(!qdict_get_bool(ret, "full-screen"));
+    g_assert_cmpfloat(fabs(qdict_get_double(ret, "scale") - scale), <, 0.001);
+    g_assert_cmpint(qdict_haskey(ret, "guest-x"), ==, gx >= 0);
+    if (gx >= 0) {
+        g_assert_cmpint(abs((int)qdict_get_int(ret, "guest-x") - gx), <=, 1);
+        g_assert_cmpint(abs((int)qdict_get_int(ret, "guest-y") - gy), <=, 1);
+    }
+    qobject_unref(rsp);
+}
+
+/*
+ * SDL's own mouse path, in a window that SDL draws nowhere: a place in
+ * the window is the same place on the guest's screen when the window is
+ * bigger, smaller or of another shape, with bars beside the picture
+ */
+static void test_vm_window_mouse(void)
+{
+    QTestState *qts;
+    QDict *rsp, *ret;
+    int w, h;
+
+    g_setenv("SDL_VIDEODRIVER", "dummy", true);
+    qts = qtest_init("-machine pc,i8042=off -device piix3-usb-uhci"
+                     " -device usb-tablet -vga std"
+                     " -display sdl,zoom-to-fit=on");
+    g_unsetenv("SDL_VIDEODRIVER");
+
+    rsp = qtest_qmp(qts, "{'execute': 'vm-window'}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+
+    rsp = qtest_qmp(qts, "{'execute': 'vm-window', 'arguments':"
+                    " {'x': 0, 'y': 0}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    w = qdict_get_int(ret, "w");
+    h = qdict_get_int(ret, "h");
+    g_assert_cmpfloat(qdict_get_double(ret, "scale"), ==, 1);
+    qobject_unref(rsp);
+
+    {
+        g_autofree char *same = g_strdup_printf("'x': %d, 'y': %d",
+                                                w - 1, h - 1);
+        g_autofree char *twice = g_strdup_printf("'w': %d, 'h': %d,"
+                                                 " 'x': %d, 'y': %d",
+                                                 w * 2, h * 2, w, h / 2);
+        g_autofree char *wide = g_strdup_printf("'w': %d, 'h': %d, 'x': %d,"
+                                                " 'y': %d, 'click': true",
+                                                w * 2, h, w / 2 + 100, 50);
+        g_autofree char *bar = g_strdup_printf("'x': %d, 'y': %d", 10, 50);
+        g_autofree char *half = g_strdup_printf("'w': %d, 'h': %d,"
+                                                " 'x': %d, 'y': %d",
+                                                w / 2, h / 2, 100, 150);
+
+        window_mouse(qts, same, 1, w - 1, h - 1);
+        window_mouse(qts, twice, 2, w / 2, h / 4);
+        window_mouse(qts, wide, 1, 100, 50);
+        window_mouse(qts, bar, 1, 0, 50);
+        window_mouse(qts, half, 0.5, 200, 300);
+    }
+
+    rsp = qtest_qmp(qts, "{'execute': 'vm-window', 'arguments':"
+                    " {'x': 5000, 'y': 0}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "is not in the window"));
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+#endif
 
 /* vm-stats measures for the time asked, at least 100 ms, every vCPU */
 static void test_vm_stats(void)
@@ -4959,6 +5223,42 @@ static char *debug_bios_fault(void)
 }
 
 /*
+ * A 64 KiB BIOS file that halts, and takes the timer's interrupt some
+ * 290 times a second, at vector 32.  At f000:
+ *
+ *   0000 cli; xor ax,ax; mov ds,ax; mov ss,ax; mov sp,0x7c00
+ *   000a mov word [0x80],0x3a; mov word [0x82],0xf000     int 32
+ *   0016 out to 0x20, 0x21: the PIC from vector 32, which ends its
+ *        interrupts itself, with only the timer on
+ *   002a out to 0x43, 0x40: the timer's channel 0, 4096 ticks
+ *   0036 sti
+ *   0037 hlt; jmp 0037
+ *   003a iret
+ */
+#define TICK_HLT        0xf0037
+#define TICK_JMP        0xf0038
+#define TICK_HANDLER    0xf003a
+
+static char *debug_bios_tick(void)
+{
+    static const uint8_t code[] = {
+        0xfa, 0x31, 0xc0, 0x8e, 0xd8, 0x8e, 0xd0, 0xbc, 0x00, 0x7c,
+        0xc7, 0x06, 0x80, 0x00, 0x3a, 0x00,
+        0xc7, 0x06, 0x82, 0x00, 0x00, 0xf0,
+        0xb0, 0x11, 0xe6, 0x20, 0xb0, 0x20, 0xe6, 0x21,
+        0xb0, 0x04, 0xe6, 0x21, 0xb0, 0x03, 0xe6, 0x21,
+        0xb0, 0xfe, 0xe6, 0x21,
+        0xb0, 0x34, 0xe6, 0x43, 0xb0, 0x00, 0xe6, 0x40,
+        0xb0, 0x10, 0xe6, 0x40,
+        0xfb,
+        0xf4, 0xeb, 0xfd,
+        0xcf,
+    };
+
+    return debug_bios_code(code, sizeof(code));
+}
+
+/*
  * An arrival that comes right after the instruction took an
  * interruption may be the CPU running it again: debug-run says so,
  * and debug-step marks the instruction.  The profile has the
@@ -6289,6 +6589,78 @@ static void debug_check_excp(QDict *ret, int number, uint64_t pc,
     g_assert_cmpint(qdict_get_int(e, "number"), ==, number);
     g_assert_cmpstr(qdict_get_str(e, "pc"), ==, want_pc);
     g_assert_cmpstr(qdict_get_str(e, "handler"), ==, want_handler);
+}
+
+/*
+ * The interrupts that devices raise are seen when asked for, by number
+ * or as all of them, and are told apart from exceptions.
+ */
+static void test_debug_interrupt(void)
+{
+    g_autofree char *bios = debug_bios_tick();
+    QTestState *qts;
+    QDict *ret, *x;
+    QList *list;
+
+    qts = qtest_initf("-accel tcg -machine pc -cpu 486 -nodefaults "
+                      "-vga none -bios %s", bios);
+
+    /* not among the exceptions, unless asked for */
+    ret = debug_ok(qts, "debug-run", "{'exception': {}, 'timeout-ms': 200}");
+    g_assert(!qdict_get_bool(ret, "reached"));
+    debug_summary_has(ret, "no CPU took an exception in 0.2 s;");
+    qobject_unref(ret);
+    ret = debug_ok(qts, "debug-run", "{'exception': {'numbers': [32],"
+                   " 'interrupts': false}, 'timeout-ms': 200}");
+    g_assert(!qdict_get_bool(ret, "reached"));
+    qobject_unref(ret);
+
+    /* by number, with the VM stopped at the handler */
+    ret = debug_ok(qts, "debug-run", "{'exception': {'numbers': [32]}}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    g_assert_cmpstr(qdict_get_str(ret, "pc"), ==, "0xf003a");
+    debug_check_excp(ret, 32, TICK_JMP, TICK_HANDLER);
+    g_assert(qdict_get_bool(qdict_get_qdict(ret, "exception"), "interrupt"));
+    debug_summary_has(ret, "CPU 0 took interrupt 32 at 0xf0038; the VM is"
+                      " stopped at the first instruction of the guest's"
+                      " handler for it, 0xf003a.\n\nNext instruction:\n");
+    qobject_unref(ret);
+
+    /* all of them; no instruction did it, so none is counted */
+    ret = debug_ok(qts, "debug-trace", "{'exception': {'interrupts': true},"
+                   " 'count': 5, 'list': 0}");
+    g_assert_cmpint(qdict_get_int(ret, "hits"), ==, 5);
+    list = qdict_get_qlist(ret, "exceptions");
+    g_assert_cmpint(qlist_size(list), ==, 1);
+    x = qobject_to(QDict, qlist_peek(list));
+    g_assert_cmpint(qdict_get_int(x, "number"), ==, 32);
+    g_assert(qdict_get_bool(x, "interrupt"));
+    g_assert_cmpint(qdict_get_int(x, "count"), ==, 5);
+    g_assert(qlist_empty(qdict_get_qlist(ret, "instructions")));
+    g_assert_cmpint(qlist_size(qdict_get_qlist(ret, "entries")), ==, 1);
+    debug_summary_has(ret, "Traced exceptions and interrupts for ");
+    debug_summary_has(ret, "\n\nBy exception:\n       5 x interrupt 32,"
+                      " handler 0xf003a\n");
+    qobject_unref(ret);
+
+    /*
+     * Memory as user mode sees it: the same on x86, where the kernel
+     * and the process share one translation
+     */
+    ret = debug_ok(qts, "debug-run", "{'exception': {'numbers': [32]},"
+                   " 'condition': 'uu8[0xf0037] == 0xf4 &&"
+                   " us8[0xf0037] < 0', 'memory': [{'address': '0xf0037',"
+                   " 'words': 1, 'user': true}]}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    debug_summary_has(ret, "\nMemory at user 0xf0037:\n");
+    qobject_unref(ret);
+    debug_check_error(qts, "debug-run", "{'exception': {}, 'memory':"
+                      " [{'address': '0', 'user': true, 'physical': true}]}",
+                      "give physical or user, not both");
+    debug_check_error(qts, "debug-run", "{'exception': {}, 'condition':"
+                      " 'uu8(eax) == 1'}", "not a register or a symbol");
+    qtest_quit(qts);
+    unlink(bios);
 }
 
 /*
@@ -9121,7 +9493,12 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/curve", test_pointer_curve);
+    qtest_add_func("/mcp/pointer/drag-fast", test_pointer_drag_fast);
+    qtest_add_func("/mcp/pointer/drag-checkered", test_pointer_drag_checkered);
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
+    qtest_add_func("/mcp/pointer/cross", test_pointer_cross);
+    qtest_add_func("/mcp/pointer/cross-edge", test_pointer_cross_edge);
+    qtest_add_func("/mcp/pointer/pace", test_pointer_pace);
     qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
     qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
@@ -9152,6 +9529,11 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/record/skip", test_record_skip);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/vm-window", test_vm_window);
+#ifdef CONFIG_SDL
+    if (qtest_has_device("usb-tablet")) {
+        qtest_add_func("/mcp/vm-window/mouse", test_vm_window_mouse);
+    }
+#endif
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/expect-quiet", test_serial_expect_quiet);
     qtest_add_func("/mcp/serial/run", test_serial_run);
@@ -9193,6 +9575,7 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/debug/mask", test_debug_mask);
         qtest_add_func("/mcp/debug/several", test_debug_several);
         qtest_add_func("/mcp/debug/exception", test_debug_exception);
+        qtest_add_func("/mcp/debug/interrupt", test_debug_interrupt);
         qtest_add_func("/mcp/debug/register", test_debug_register);
     }
     return g_test_run();

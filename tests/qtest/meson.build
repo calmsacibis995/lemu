@@ -286,6 +286,7 @@ qtests_ppc = \
   (config_all_accel.has_key('CONFIG_TCG') ? ['boot-serial-test'] : []) +                           \
   (config_all_devices.has_key('CONFIG_PREP') ? ['prep-rtc-test'] : []) +                     \
   (config_all_devices.has_key('CONFIG_MAC_OLDWORLD') ? ['cuda-test'] : []) +                 \
+  (config_all_devices.has_key('CONFIG_MAC_NEWWORLD') ? ['openpic-timer-test'] : []) +        \
   (config_all_devices.has_key('CONFIG_CS4231A') ? ['cs4231a-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_SAM440EP') or                                          \
    config_all_devices.has_key('CONFIG_SAM460EX') ? ['ppc4xx-emac-test'] : []) +              \
@@ -403,6 +404,7 @@ qtests_exynos4210 = \
 
 qtests_arm = \
   (config_all_devices.has_key('CONFIG_ACORN_ARCHIMEDES') ? ['wd33c93-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_BEAGLEBONE') ? ['am335x-test'] : []) + \
   (config_all_devices.has_key('CONFIG_OLIMEX_STM32_H405') ? \
    ['stm32f405-timer-test', 'stm32f405-rcc-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NETDUINO2') and

@@ -16,7 +16,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-ppc | aos40amigaone | `../amigaone/release/mkrelease.sh` |
 | qemu-system-ppc | aos41sam440ep | `../sam440ep/release/mkrelease.sh` |
 | qemu-system-ppc | aos41feu1pegasos2, morphos321pegasos2 | `../pegasos2/release/mkrelease.sh` |
-| qemu-system-ppc | machten414mac99 | `../mac99/release/mkrelease.sh` |
+| qemu-system-ppc | machten414mac99, minix313mac99 | `../mac99/release/mkrelease.sh` |
 | qemu-system-ppc | beos11d7bebox, beos11d71bebox, beosdr8bebox, beosprbebox, beospr2bebox, beosr3bebox, beosr4bebox, beosr45bebox, beosr5bebox | `../bebox/release/mkrelease.sh` |
 | qemu-system-ppc64 | aix53pseries, aix61pseries, aix71pseries, aix72pseries, aix73pseries | `../pseries/release/mkrelease.sh` |
 | qemu-system-alpha | nt31axp, nt351axp, nt40axp, vms15axp, osf20axp, osf30axp, osf32baxp, osf32caxp, osf32gaxp | `../jensen/release/pack.sh` |
@@ -26,10 +26,10 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-mips64 | indy-irix53, indy-irix65 | `../indy/release/mkrelease.sh` |
 | qemu-system-mips64 | newsos41r-nws3260, newsos421-nws5000x, newsos501-nws3260, newsos502-nws3260, newsos612-nws4000 | `../news/release/mkrelease.sh` |
 | qemu-system-hppa | hpux1020b160l, hpux905-715, hpux907-715, hpux1100b160l, hpux11v1b160l, hpux11v2c3700, hpux11v3a400 | `../hppa/release/mkrelease.sh` |
-| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx215x86, qnx221x86, qnx425x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86, dynixptx413x86 | `../pc/release/pack.sh` |
+| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx215x86, qnx221x86, qnx425x86, qnx60x86, qnx61x86, qnx621x86, qnx632x86, qnx640x86, qnx641x86, qnx650x86, xenix234x86, 386ix20x86, sol24-x86, sol251-x86, sol26-x86, sol7-x86, sol8-x86, sol9-x86, dynixptx413x86 | `../pc/release/pack.sh` |
 | qemu-system-i386 | minix11xt, minix12xt, minix13xt, minix170x86 to minix330x86 | `../minix/release/pack.sh` |
 | qemu-system-i386 | sunos402-sun386i | `../sun386i/release/mkrelease.sh` |
-| qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
+| qemu-system-sparc | sunos412 to sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol11-ldom | `../sun4v-ldom/release/mkrelease.sh` |
 | qemu-system-m68k | aux311q800, machten23q800, macos753q800, macminix15q800 | `../q800/release/mkrelease.sh` |
@@ -43,8 +43,10 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | luna68k-unios140 | `../luna68k/release/mkrelease.sh` |
 | qemu-system-m68k | newsos32-pws1560, newsos33-nws1580, newsos41c-nws1250 | `../news/release/mkrelease.sh` |
 | qemu-system-m88k | luna88k-openbsd80, luna88k-netbsd31 | `../luna88k/release/mkrelease.sh` |
+| qemu-system-m88k | dgux411-88k, dgux411mu06-88k, dgux54r310-88k, dgux54r300-88k, dgux54r300t-88k | `../aviion/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, minix15a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
+| qemu-system-arm | minix330arm | `../beaglebone/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64, xv6-x86_64 | `../pc/release/pack.sh` |
 | qemu-system-aarch64 | pixp-arm64 | `../virt/release/mkrelease.sh` |
 | qemu-system-riscv64 | xv6-riscv64 | `../riscv-virt/release/mkrelease.sh` |
@@ -184,8 +186,12 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh mpras VMDIR STAGE/i386 mpras30205x86-lemu.tar.lz
     sh ../pc/release/pack.sh qnx215 VMDIR STAGE/i386 qnx215x86-lemu.tar.lz
     sh ../pc/release/pack.sh qnx221 VMDIR STAGE/i386 qnx221x86-lemu.tar.lz
+    sh ../pc/release/pack.sh qnx60 VMDIR STAGE/i386 qnx60x86-lemu.tar.lz      # also qnx61, qnx621, qnx632, qnx640, qnx641, qnx650
     sh ../pc/release/pack.sh xenix234 VMDIR STAGE/i386 xenix234x86-lemu.tar.lz
     sh ../pc/release/pack.sh vms923 VMDIR STAGE/x86_64 vms923x86-lemu.tar.lz
+    sh ../pc/release/pack.sh sol24 VMDIR STAGE/i386 sol24-x86-lemu.tar.lz
+    sh ../pc/release/pack.sh sol251 VMDIR STAGE/i386 sol251-x86-lemu.tar.lz
+    sh ../pc/release/pack.sh sol26 VMDIR STAGE/i386 sol26-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol7 VMDIR STAGE/i386 sol7-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol8 VMDIR STAGE/i386 sol8-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol9 VMDIR STAGE/i386 sol9-x86-lemu.tar.lz
@@ -204,6 +210,9 @@ these folders in place of their own build, for example:
     sh ../hppa/release/mkrelease.sh hpux11v2 VMDIR STAGE/hppa hpux11v2c3700-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux11v3 VMDIR STAGE/hppa hpux11v3a400-lemu.tar.lz
     sh ../sun386i/release/mkrelease.sh VMDIR STAGE/i386 sunos402-sun386i-lemu.tar.lz
+    sh ../sun4m/release/mkrelease.sh sunos412 VMDIR STAGE/sparc sunos412-lemu.tar.lz
+    sh ../sun4m/release/mkrelease.sh sunos413 VMDIR STAGE/sparc sunos413-lemu.tar.lz
+    sh ../sun4m/release/mkrelease.sh sunos413u1 VMDIR STAGE/sparc sunos413u1-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sunos414 VMDIR STAGE/sparc sunos414-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sol9 VMDIR STAGE/sparc sol9-ss20-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sol251 VMDIR STAGE/sparc sol251-ss20-lemu.tar.lz
@@ -220,6 +229,8 @@ these folders in place of their own build, for example:
     sh ../hp300/release/mkrelease.sh hpux70 VMDIR STAGE/m68k hpux70-hp9k370-lemu.tar.lz
     sh ../hp300/release/mkrelease.sh hpux70tape VMDIR STAGE/m68k hpux70tape-hp9k370-lemu.tar.lz
     sh ../mac99/release/mkrelease.sh machten414 VMDIR STAGE/ppc machten414mac99-lemu.tar.lz
+    sh ../mac99/release/mkrelease.sh minix313 VMDIR STAGE/ppc minix313mac99-lemu.tar.lz
+    sh ../beaglebone/release/mkrelease.sh minix330 VMDIR STAGE/arm minix330arm-lemu.tar.lz
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
     sh ../lisa/release/mkrelease.sh los31 VMDIR STAGE/m68k lisaos-3.1-lisa2-lemu.tar.lz
     sh ../ataritt/release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz
@@ -234,6 +245,7 @@ these folders in place of their own build, for example:
     sh ../luna68k/release/mkrelease.sh VMDIR STAGE/m68k luna68k-unios140-lemu.tar.lz
     sh ../luna88k/release/mkrelease.sh openbsd80 VMDIR STAGE/m88k luna88k-openbsd80-lemu.tar.lz
     sh ../luna88k/release/mkrelease.sh netbsd31 VMDIR STAGE/m88k luna88k-netbsd31-lemu.tar.lz
+    sh ../aviion/release/mkrelease.sh dgux411 VMDIR STAGE/m88k dgux411-88k-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1120 VMDIR STAGE/ia64 hpux1120i2000-lemu.tar.lz
     sh ../virt/release/mkrelease.sh pixp VMDIR STAGE/aarch64 pixp-arm64-lemu.tar.lz

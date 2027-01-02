@@ -10,6 +10,7 @@
 
 # These are selected by default when TCG is enabled, uncomment them to
 # keep out of the build.
+# CONFIG_BEAGLEBONE=n
 # CONFIG_CUBIEBOARD=n
 # CONFIG_EXYNOS4=n
 # CONFIG_INTEGRATOR=n

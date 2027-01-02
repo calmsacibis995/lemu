@@ -121,6 +121,7 @@ config LUNA68K
     select MC146818RTC
     select NEWS_LANCE
     select SCN2681
+    select UNIMP
     select UPD7201
 
 config NEWS_68K
