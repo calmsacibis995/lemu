@@ -179,17 +179,24 @@ static void openpic_reset(DeviceState *d);
 /*
  * Convert between openpic clock ticks and nanosecs.  In the hardware the clock
  * frequency is driven by board inputs to the PIC which the PIC would then
- * divide by 4 or 8.  For now hard code to 25MZ.
+ * divide by 4 or 8.  Without a reported frequency it is hard coded to 25 MHz.
  */
-#define OPENPIC_TIMER_FREQ_MHZ 25
-#define OPENPIC_TIMER_NS_PER_TICK (1000 / OPENPIC_TIMER_FREQ_MHZ)
-static inline uint64_t ns_to_ticks(uint64_t ns)
+#define OPENPIC_TIMER_FREQ_HZ 25000000
+
+/* A chip that reports a timer frequency (TFRR) runs at it. */
+static inline uint32_t timer_freq(OpenPICState *opp)
 {
-    return ns    / OPENPIC_TIMER_NS_PER_TICK;
+    return opp->tfrr_reset ? opp->tfrr_reset : OPENPIC_TIMER_FREQ_HZ;
 }
-static inline uint64_t ticks_to_ns(uint64_t ticks)
+
+static inline uint64_t ns_to_ticks(OpenPICState *opp, uint64_t ns)
 {
-    return ticks * OPENPIC_TIMER_NS_PER_TICK;
+    return muldiv64(ns, timer_freq(opp), NANOSECONDS_PER_SECOND);
+}
+
+static inline uint64_t ticks_to_ns(OpenPICState *opp, uint64_t ticks)
+{
+    return muldiv64(ticks, NANOSECONDS_PER_SECOND, timer_freq(opp));
 }
 
 static inline void IRQ_setbit(IRQQueue *q, int n_IRQ)
@@ -703,7 +710,7 @@ static void qemu_timer_cb(void *opaque)
  */
 static void openpic_tmr_set_tmr(OpenPICTimer *tmr, uint32_t val, bool enabled)
 {
-    uint64_t ns = ticks_to_ns(val & ~TCCR_TOG);
+    uint64_t ns = ticks_to_ns(tmr->opp, val & ~TCCR_TOG);
     /*
      * A count of zero causes a timer to be set to expire immediately.  This
      * effectively stops the simulation since the timer is constantly expiring
@@ -735,7 +742,7 @@ static uint64_t openpic_tmr_get_timer(OpenPICTimer *tmr)
     } else {
         uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         uint64_t used = now - tmr->origin_time;  /* nsecs */
-        uint32_t used_ticks = (uint32_t)ns_to_ticks(used);
+        uint32_t used_ticks = (uint32_t)ns_to_ticks(tmr->opp, used);
         uint32_t count = (tmr->tccr & ~TCCR_TOG) - used_ticks;
         retval = (uint32_t)((tmr->tccr & TCCR_TOG) | (count & ~TCCR_TOG));
     }
@@ -1324,6 +1331,20 @@ typedef struct MemReg {
     ram_addr_t              size;
 } MemReg;
 
+static void openpic_timer_init(OpenPICState *opp)
+{
+    int i;
+
+    for (i = 0; i < OPENPIC_MAX_TMR; i++) {
+        opp->timers[i].n_IRQ = opp->irq_tim0 + i;
+        opp->timers[i].qemu_timer_active = false;
+        opp->timers[i].qemu_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                                 &qemu_timer_cb,
+                                                 &opp->timers[i]);
+        opp->timers[i].opp = opp;
+    }
+}
+
 static void fsl_common_init(OpenPICState *opp)
 {
     int i;
@@ -1363,14 +1384,7 @@ static void fsl_common_init(OpenPICState *opp)
         opp->src[i].level = false;
     }
 
-    for (i = 0; i < OPENPIC_MAX_TMR; i++) {
-        opp->timers[i].n_IRQ = opp->irq_tim0 + i;
-        opp->timers[i].qemu_timer_active = false;
-        opp->timers[i].qemu_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
-                                                 &qemu_timer_cb,
-                                                 &opp->timers[i]);
-        opp->timers[i].opp = opp;
-    }
+    openpic_timer_init(opp);
 }
 
 static void map_list(OpenPICState *opp, const MemReg *list, int *count)
@@ -1588,6 +1602,7 @@ static void openpic_realize(DeviceState *dev, Error **errp)
             return;
         }
 
+        openpic_timer_init(opp);
         map_list(opp, list_le, &list_count);
         break;
     }
