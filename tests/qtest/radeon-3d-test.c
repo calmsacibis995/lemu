@@ -699,6 +699,72 @@ static void test_r200_abgr(const void *model)
     stop(&t);
 }
 
+/* three corners of a rectangle with no TCL, in one colour */
+static void r200_rect(Ctx *t, float x0, float y0, float x1, float y1, float w,
+                      const float *c)
+{
+    const float v[3][2] = { { x0, y0 }, { x1, y0 }, { x1, y1 } };
+    uint32_t d[1 + 3 * 8];
+    int i, k;
+
+    d[0] = PRIM_RECTS | WALK_DATA | VF_COLOR_RGBA | 3 << 16;
+    for (i = 0; i < 3; i++) {
+        uint32_t *p = d + 1 + i * 8;
+
+        p[0] = f2u(v[i][0]);
+        p[1] = f2u(v[i][1]);
+        p[2] = f2u(0);
+        p[3] = f2u(w);
+        for (k = 0; k < 4; k++) {
+            p[4 + k] = f2u(c[k]);
+        }
+    }
+    pkt3(t, 0x35, d, ARRAY_SIZE(d));             /* 3D_DRAW_IMMD_2 */
+}
+
+/*
+ * The viewport applies with the TCL off too. Mac OS X's OpenGL clears a
+ * buffer of 2x anti-aliasing with a rectangle as high as the window and a
+ * y scale of 2; without it the lower half kept its old depth.
+ */
+static void test_r200_viewport(const void *model)
+{
+    static const float green[4] = { 0, 1, 0, 1 }, blue[4] = { 0, 0, 1, 1 };
+    Ctx t;
+
+    tcl_start(&t, model);
+    reg(&t, R200_SE_VAP_CNTL, 0);                /* no TCL */
+    reg(&t, R200_SE_VTX_FMT_0, R200_VTX_Z0 | R200_VTX_W0 | R200_VTX_FP_RGBA0);
+    reg(&t, R200_SE_VTX_FMT_1, 0);
+
+    /* x and y already divided by w, only the y scale on */
+    reg(&t, R200_SE_VTE_CNTL, 1 << 2 | 1 << 8 | 1 << 9);
+    reg(&t, R200_SE_VPORT_XSCALE, f2u(1));
+    reg(&t, R200_SE_VPORT_XSCALE + 8, f2u(2));
+    r200_rect(&t, 0, 0, 32, 24, 1, green);
+    g_assert_cmphex(pixel(&t, 16, 12), ==, GREEN);
+    g_assert_cmphex(pixel(&t, 16, 44), ==, GREEN);
+    g_assert_cmphex(pixel(&t, 16, 52), ==, BLACK);
+    g_assert_cmphex(pixel(&t, 40, 12), ==, BLACK);
+
+    /* clip space with w = 2 and the whole viewport: (40,40) to (56,56) */
+    reg(&t, R200_SE_VTE_CNTL, 0x3f);
+    reg(&t, R200_SE_VPORT_XSCALE, f2u(32));
+    reg(&t, R200_SE_VPORT_XSCALE + 8, f2u(32));
+    r200_rect(&t, 0.5f, 0.5f, 1.5f, 1.5f, 2, blue);
+    g_assert_cmphex(pixel(&t, 43, 43), ==, BLUE);
+    g_assert_cmphex(pixel(&t, 53, 53), ==, BLUE);
+    g_assert_cmphex(pixel(&t, 36, 36), ==, BLACK);
+    g_assert_cmphex(pixel(&t, 60, 60), ==, BLACK);
+
+    /* the viewport off: window coordinates, as before */
+    reg(&t, R200_SE_VTE_CNTL, 1 << 8 | 1 << 9);
+    r200_rect(&t, 48, 0, 56, 8, 1, blue);
+    g_assert_cmphex(pixel(&t, 52, 4), ==, BLUE);
+    g_assert_cmphex(pixel(&t, 52, 12), ==, BLACK);
+    stop(&t);
+}
+
 /* clip space to the viewport, and the perspective divide by w */
 static void test_tcl_transform(const void *model)
 {
@@ -1058,6 +1124,8 @@ int main(int argc, char **argv)
                         test_tcl_transform);
     qtest_add_data_func("/radeon-3d/rv280/tcl-light", "rv280", test_tcl_light);
     qtest_add_data_func("/radeon-3d/rv250/abgr8888", "rv250", test_r200_abgr);
+    qtest_add_data_func("/radeon-3d/rv280/viewport", "rv280",
+                        test_r200_viewport);
     qtest_add_data_func("/radeon-3d/rv280/rect-texture", "rv280",
                         test_r200_rect_texture);
     return g_test_run();

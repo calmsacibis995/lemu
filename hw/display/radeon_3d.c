@@ -128,6 +128,7 @@
 #define R200_SE_VAP_CNTL        0x2080
 #define R200_VAP_TCL_ENABLE     BIT(0)
 #define R200_VAP_DX_CLIP_SPACE  BIT(22)
+#define R200_SE_VPORT_XSCALE    0x1d98
 #define R200_SE_VAP_CNTL_STATUS 0x2140
 #define R200_SE_VTX_FMT_0       0x2088
 #define R200_SE_VTX_FMT_1       0x208c
@@ -2634,10 +2635,12 @@ static int radeon_rect_corner(const ATIVertex *v)
  * says they come already divided, and the viewport is applied where it
  * enables it.
  */
+#define R200_VTE_VPORT          0x3f    /* x, y and z scale and offset */
 #define R200_VTE_XY_FMT         BIT(8)
 #define R200_VTE_Z_FMT          BIT(9)
 
-static bool radeon_tcl_project(ATI3DCtx *c, const ATIVertex *in, ATIVertex *out)
+static bool radeon_tcl_project(const ATI3DCtx *c, const ATIVertex *in,
+                               ATIVertex *out)
 {
     float w = in->rhw;
     float iw;
@@ -3361,6 +3364,30 @@ static inline uint32_t radeon_vf_index(uint32_t vf, const uint32_t *idx,
     return (idx[i / 2] >> ((i & 1) * 16)) & 0xffff;
 }
 
+/* the viewport of the R200: SE_VTE_CNTL says which parts of it are on */
+static void r200_load_viewport(RadeonState *s, ATI3DCtx *c)
+{
+    int i;
+
+    c->vte_cntl = r3d(s, R200_SE_VTE_CNTL);
+    for (i = 0; i < 6; i++) {
+        c->vport[i] = u2f(r3d(s, R200_SE_VPORT_XSCALE + i * 4));
+    }
+}
+
+/* the viewport for a vertex that did not go through the TCL */
+static void r200_vtx_viewport(const ATI3DCtx *c, ATIVertex *v)
+{
+    ATIVertex in = *v;
+
+    in.rhw = 1.0f / in.rhw;     /* w, as the TCL gives it */
+    if (c->tcl) {
+        *v = in;                /* radeon_prims() does the rest */
+    } else if (in.rhw > 0) {
+        radeon_tcl_project(c, &in, v);
+    }
+}
+
 static bool r100_tcl_on(RadeonState *s, uint32_t vf);
 static void r100_tcl_draw(RadeonState *s, uint32_t fmt, uint32_t vf,
                           const uint32_t *d, uint32_t n, const uint32_t *idx,
@@ -3379,6 +3406,7 @@ static void radeon_3d_draw(RadeonState *s, uint32_t fmt, uint32_t vf,
                           nidx * radeon_vf_per_dword(vf)) :
                       MIN(VF_NUM_VERTICES(vf), n / size);
     int i, k = 0;
+    bool vport = false;
 
     if (!r200 && r100_tcl_on(s, vf)) {
         r100_tcl_draw(s, fmt, vf, d, n, idx, nidx);
@@ -3386,6 +3414,17 @@ static void radeon_3d_draw(RadeonState *s, uint32_t fmt, uint32_t vf,
     }
     if (!count || !radeon_3d_setup(s, &c)) {
         return;
+    }
+    /*
+     * The viewport comes after the TCL and does not need it: Mac OS X's
+     * OpenGL clears a buffer with 2x anti-aliasing, twice as high as its
+     * window, with a window sized rectangle, no TCL and a y scale of 2.
+     */
+    if (r200 && r3d(s, R200_SE_VTE_CNTL) & R200_VTE_VPORT) {
+        vport = true;
+        r200_load_viewport(s, &c);
+        /* not divided by w yet: in clip space, as they come out of the TCL */
+        c.tcl = !(c.vte_cntl & R200_VTE_XY_FMT);
     }
     count = MIN(count, ATI_3D_MAX_VERTS);
     v = g_new(ATIVertex, count);
@@ -3399,7 +3438,11 @@ static void radeon_3d_draw(RadeonState *s, uint32_t fmt, uint32_t vf,
             }
         }
         if (r200) {
-            r200_vtx_parse(fmt, fmt1, vf, d + j * size, &v[k++]);
+            r200_vtx_parse(fmt, fmt1, vf, d + j * size, &v[k]);
+            if (vport) {
+                r200_vtx_viewport(&c, &v[k]);
+            }
+            k++;
         } else {
             radeon_vtx_parse(&c, fmt, vf, d + j * size, &v[k++]);
         }
@@ -3495,7 +3538,6 @@ static void radeon_3d_draw_buffer(RadeonState *s, const uint32_t *d, uint32_t n)
 #define R200_SE_TCL_PER_LIGHT_CTL(n)    (0x2270 + ((n) / 2) * 4)
 #define R200_SE_TCL_TEX_PROC_CTL_0      0x22b0
 #define R200_SE_TCL_UCP_VERT_BLEND_CTL  0x22c0
-#define R200_SE_VPORT_XSCALE            0x1d98
 
 /* UCP_VERT_BLEND_CTL */
 #define R200_TCL_FOG_MASK               (3 << 8)
@@ -4355,10 +4397,7 @@ static void r200_draw_buf(RadeonState *s, uint32_t fmt0, uint32_t fmt1,
         return;
     }
     c.tcl = true;
-    c.vte_cntl = r3d(s, R200_SE_VTE_CNTL);
-    for (i = 0; i < 6; i++) {
-        c.vport[i] = u2f(r3d(s, R200_SE_VPORT_XSCALE + i * 4));
-    }
+    r200_load_viewport(s, &c);
     v = g_new(ATIVertex, count);
     for (i = 0; i < count; i++) {
         R200TclIn in;
