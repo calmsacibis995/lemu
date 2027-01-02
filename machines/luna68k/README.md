@@ -53,7 +53,12 @@ to the login.
   `mmw` with Japanese menus, on the console. The right mouse button opens
   the menu; draw the new window with the left one. Demos are in `/usr/demo/gmw`:
   start them from a window there, for example `cd /usr/demo/gmw`, then `./clock &`.
-  The GKS demo `/usr/demo/gks/3d` opens a window and then hangs.
+- The GKS demos `3d` and `graph` in `/usr/demo/gks` show only empty windows and
+  wait for Return. They were linked with OMRON's library OMGRAPH, a product of
+  its own: it reads its product number from `/usr/include/gksuser.h`, which is
+  not on the disk, and refuses each call without it. `gks/gks.c` here has
+  the calls that the two demos use, on top of GMW, and links with their object
+  files. The kit has the result in `/usr/demo/gks/lemu`. The colors are ours.
 - Without `>& /dev/null`, the next shutdown hangs, and then the kernel panics
   ("iinactive"). That is a bug of UniOS: X11 sets the console to "append", so
   the login shell keeps `/dev/console` locked while it waits for a command.

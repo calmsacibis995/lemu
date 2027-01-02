@@ -9,7 +9,10 @@ startx is a small script of this kit: see /usr/local/bin/startx. X11 started by 
 Windows: Ctrl with the middle button moves a window, Ctrl with the left button brings it to the front. The right button on the background shows the menu: hold it. A new window may first show only its corner: click to put it there. ~/.uwmrc has these keys.
 SimCity: type simcity in the terminal. It is Micropolis Legacy in /usr1/SimCity, https://github.com/tenox7/micropolis-legacy.
 Web: type archaic & in the terminal. Archaic shows today's web pages, which WRP makes into pictures on this computer: get WRP from https://github.com/tenox7/wrp and start it first, here, with wrp -l 127.0.0.1:8080. Click in the line at the top, type an address and press Return. Ctrl-Q ends it. https://github.com/tenox7/archaic
-More programs: ls /usr/bin/X11, e.g. /usr/bin/X11/xclock &. The CAD demos of this disk are in /usr/demo.
+More programs: ls /usr/bin/X11 /usr/demo/X11, e.g. /usr/bin/X11/xclock & or /usr/demo/X11/xeyes &.
+GMW, the window system before X11 (Kyoto University, 1989): leave X11, then type gmw, or mmw for Japanese menus. Hold the right button for the menu, choose shell (in mmw the first line) and draw the window with the left button. The pointer must be over a window to type in it. The last line of the menu leaves GMW: then press the left button.
+Demos for GMW, from a window there: cd /usr/demo/gmw, then ./clock &, ./hanoi & or ./circle &, and draw the window. 3D and charts: cd /usr/demo/gks/lemu, then ./3d or ./graph. Return ends them.
+The 3d and graph of OMRON in /usr/demo/gks show only empty windows: they need OMRON's library OMGRAPH, which is not on this disk. Those in lemu are the same demos with a small library of this kit: see gks.c there.
 The keyboard is Japanese: the key right of ; types a colon.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 
