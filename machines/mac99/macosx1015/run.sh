@@ -18,7 +18,7 @@ esac
 model=${MODEL:-rv200}
 case $model in
 rage128) card="-vga ati" ;;
-*) card="-vga none -device radeon,model=$model,vgamem_mb=64" ;;
+*) card="-vga none -device radeon,model=$model,vgamem_mb=64,xres=1280,yres=1024" ;;
 esac
 # SDL on macOS drops the click that focuses a window
 export SDL_MOUSE_FOCUS_CLICKTHROUGH=1
@@ -27,7 +27,7 @@ exec "$q" \
  -name "Mac OS X 10.1.5 G4 MAC99 $model" \
  -M mac99 -m 1G \
  -L . \
- -g 1024x768x32 \
+ -g 1280x1024x32 \
  $card \
  -netdev user,id=n0 -device sungem,netdev=n0 \
  -drive file=macosx_10.1.5.qcow2,if=ide,index=0,format=qcow2 \
