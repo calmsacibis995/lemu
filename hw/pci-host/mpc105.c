@@ -110,6 +110,7 @@ struct MPC105State {
     unsigned nb_chunks;
     MemoryRegion bm;
     MemoryRegion bm_ram;
+    MemoryRegion bm_ram_le;
     MemoryRegion bm_pci_memory;
     AddressSpace bm_as;
     AddressSpace bm_ram_as;
@@ -303,6 +304,7 @@ static void mpc105_update_picr1(MPC105State *s)
         POWERPC_CPU(cs)->env.platform_munge = true;
         ppc_set_platform_le(&POWERPC_CPU(cs)->env, le);
     }
+    memory_region_set_enabled(&s->bm_ram_le, le);
     qemu_set_irq(s->flash_wr_en, !!(picr1 & PICR1_FLASH_WR_EN));
 }
 
@@ -869,11 +871,16 @@ static void mpc105_pcihost_realize(DeviceState *d, Error **errp)
     memory_region_init(&s->bm, obj, "bm-mpc105", 4 * GiB);
     memory_region_init_alias(&s->bm_pci_memory, obj, "bm-pci-memory",
                              &s->pci_memory, 0, 0x80000000);
-    memory_region_init_io(&s->bm_ram, obj, &mpc105_bm_ram_ops, s,
-                          "bm-system", MPC105_RAM_WINDOW);
-    s->bm_ram.disable_reentrancy_guard = true;
+    memory_region_init_alias(&s->bm_ram, obj, "bm-system", &s->ram_window, 0,
+                             MPC105_RAM_WINDOW);
+    /* On top of it while PICR1 has the little-endian mode on */
+    memory_region_init_io(&s->bm_ram_le, obj, &mpc105_bm_ram_ops, s,
+                          "bm-system-le", MPC105_RAM_WINDOW);
+    s->bm_ram_le.disable_reentrancy_guard = true;
+    memory_region_set_enabled(&s->bm_ram_le, false);
     memory_region_add_subregion(&s->bm, 0, &s->bm_pci_memory);
     memory_region_add_subregion(&s->bm, 0x80000000, &s->bm_ram);
+    memory_region_add_subregion_overlap(&s->bm, 0x80000000, &s->bm_ram_le, 1);
     address_space_init(&s->bm_ram_as, &s->ram_window, "mpc105-bm-ram");
     address_space_init(&s->bm_as, &s->bm, "mpc105-bm");
     pci_setup_iommu(h->bus, &mpc105_iommu_ops, s);
