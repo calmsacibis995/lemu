@@ -858,8 +858,8 @@ static void prep_init(MachineState *machine, enum PRePMachine mc_type)
                 pci_realize_and_unref(vga, pci_bus, &error_fatal);
             }
 
-            /* DEC21040 Ethernet at device 14 */
-            pci_init_nic_in_slot(pci_bus, mc->default_nic, NULL, "14");
+            /* DEC 21041 Ethernet at device 14; the slot is a hex number */
+            pci_init_nic_in_slot(pci_bus, mc->default_nic, NULL, "e");
             pci_init_nic_devices(pci_bus, mc->default_nic);
         }
     }
@@ -1059,7 +1059,7 @@ static void powerstack_machine_init(MachineClass *mc)
     mc->default_boot_order = "c";
     mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("604_v3.3");
     mc->default_display = "cirrus";
-    mc->default_nic = "tulip";
+    mc->default_nic = "tulip-21041";
     compat_props_add(mc->compat_props, compat, G_N_ELEMENTS(compat));
 
     machine_add_audiodev_property(mc);
