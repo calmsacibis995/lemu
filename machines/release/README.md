@@ -44,7 +44,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | newsos32-pws1560, newsos33-nws1580, newsos41c-nws1250 | `../news/release/mkrelease.sh` |
 | qemu-system-m88k | luna88k-openbsd80, luna88k-netbsd31 | `../luna88k/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
-| qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
+| qemu-system-arm | ar120a420, minix15a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64, xv6-x86_64 | `../pc/release/pack.sh` |
 | qemu-system-aarch64 | pixp-arm64 | `../virt/release/mkrelease.sh` |
 | qemu-system-riscv64 | xv6-riscv64 | `../riscv-virt/release/mkrelease.sh` |

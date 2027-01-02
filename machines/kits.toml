@@ -730,6 +730,13 @@ machine = "PC (Pentium III)"
 url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minix340x86-lemu.tar.lz"
 
 [[kit]]
+system = "Minix"
+version = "1.5.10"
+machine = "Acorn Archimedes 420 (ARM2)"
+run = "acorn/minix15a420"
+url = "https://osarchive.dmtr.ru/os/minix/acorn/minix15a420-lemu.tar.lz"
+
+[[kit]]
 system = "Minix-vmd"
 version = "1.7.0"
 machine = "PC (486)"

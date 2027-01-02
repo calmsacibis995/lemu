@@ -30,9 +30,11 @@
 # ar120a420: Arthur 1.20 on the A420. MEDIADIR holds arthur120.rom (512 KB), cmos.bin,
 # the ST506 hard disc hd.qcow2 (615/4/32 x 256 bytes, formatted with HFORM 1.72)
 # and the Arthur 1.20 Welcome disc welcome.adf.
+# minix15a420: ARM Minix 1.5.10 on the A420. MEDIADIR holds arthur120.rom, cmos.bin and
+# the ST506 hard disc hd.qcow2 (see ../README.md).
 # usage: mkrelease.sh KIT MEDIADIR BINDIR OUT.tar.lz
 set -e
-kits="ar120a420|ro200a3000|riscix121a540|riscix121r140|ro310a5000|ro350rpc600|ro360rpc700|ro371rpcsa"
+kits="ar120a420|minix15a420|ro200a3000|riscix121a540|riscix121r140|ro310a5000|ro350rpc600|ro360rpc700|ro371rpcsa"
 [ $# -eq 4 ] || { echo "usage: $0 $kits MEDIADIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
@@ -43,6 +45,12 @@ ar120a420)
     extra=
     disc=hd.qcow2
     floppies=welcome.adf
+    ;;
+minix15a420)
+    rom=arthur120.rom
+    extra=
+    disc=hd.qcow2
+    floppies=
     ;;
 ro200a3000)
     rom=riscos200.rom
