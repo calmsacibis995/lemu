@@ -860,6 +860,7 @@ bool m68k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
             /* the mask is the level taken, whatever the IACK changed */
             env->pending_level = level;
             cs->exception_index = vector;
+            cs->interrupt_taken = vector;
             do_interrupt_m68k_hardirq(env);
             if (level == 7 && cpu->nmi_edge) {
                 env->nmi_frame = env->aregs[7];
@@ -869,6 +870,7 @@ bool m68k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
             return true;
         }
         cs->exception_index = env->pending_vector;
+        cs->interrupt_taken = env->pending_vector;
         do_interrupt_m68k_hardirq(env);
         if (env->pending_level == 7 && cpu->nmi_edge) {
             env->nmi_frame = env->aregs[7];

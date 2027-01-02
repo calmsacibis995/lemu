@@ -296,6 +296,7 @@ bool hppa_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         /* Raise TOC (NMI) interrupt */
         cpu_reset_interrupt(cs, CPU_INTERRUPT_NMI);
         cs->exception_index = EXCP_TOC;
+        cs->interrupt_taken = EXCP_TOC;
         hppa_cpu_do_interrupt(cs);
         return true;
     }
@@ -305,6 +306,7 @@ bool hppa_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         && (env->psw & PSW_I)
         && (env->cr[CR_EIRR] & env->cr[CR_EIEM])) {
         cs->exception_index = EXCP_EXT_INTERRUPT;
+        cs->interrupt_taken = EXCP_EXT_INTERRUPT;
         hppa_cpu_do_interrupt(cs);
         return true;
     }

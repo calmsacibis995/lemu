@@ -870,6 +870,7 @@ static const struct SysemuCPUOps m68k_sysemu_ops = {
     .asidx_from_attrs = m68k_asidx_from_attrs,
     .has_work = m68k_cpu_has_work,
     .translate_for_debug = m68k_cpu_translate_for_debug,
+    .translate_for_debug_user = m68k_cpu_translate_for_debug_user,
 #ifdef CONFIG_HMP
     .monitor_defs = m68k_monitor_defs,
 #endif
@@ -893,6 +894,7 @@ static const TCGCPUOps m68k_tcg_ops = {
     .cpu_exec_interrupt = m68k_cpu_exec_interrupt,
     .cpu_exec_reset = cpu_reset,
     .do_interrupt = m68k_cpu_do_interrupt,
+    .excp_limit = EXCP_RTE,
     .do_transaction_failed = m68k_cpu_transaction_failed,
     .do_unaligned_access = m68k_cpu_do_unaligned_access,
 #endif /* !CONFIG_USER_ONLY */

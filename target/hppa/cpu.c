@@ -286,6 +286,7 @@ static ObjectClass *hppa_cpu_class_by_name(const char *cpu_model)
 static const struct SysemuCPUOps hppa_sysemu_ops = {
     .has_work = hppa_cpu_has_work,
     .translate_for_debug = hppa_cpu_translate_for_debug,
+    .translate_for_debug_user = hppa_cpu_translate_for_debug_user,
 };
 #endif
 

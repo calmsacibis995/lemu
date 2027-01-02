@@ -214,6 +214,8 @@ G_NORETURN void m88k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
                                              int mmu_idx, uintptr_t retaddr);
 bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
                                   TranslateForDebugResult *result);
+bool m88k_cpu_translate_for_debug_user(CPUState *cs, vaddr addr,
+                                       TranslateForDebugResult *result);
 
 /* Raise an exception for the instruction that runs at ra */
 G_NORETURN void m88k_raise(CPUM88KState *env, int excp, uintptr_t ra);

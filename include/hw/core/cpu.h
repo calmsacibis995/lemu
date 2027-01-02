@@ -598,6 +598,14 @@ struct CPUState {
     struct CPUTBCover *tb_cover;
     /* The exceptions that stop it, for the MCP debug tools (excp-watch.h) */
     struct CPUExcpWatch *excp_watch;
+    /*
+     * The exception_index of the interrupt that cpu_exec_interrupt() took
+     * last, for excp_watch; -1 when it was none, or the target does not
+     * say
+     */
+    int32_t interrupt_taken;
+    /* cpu_translate_for_debug() goes by what user mode sees */
+    bool debug_as_user;
     /* When its debug hits stop it, for the MCP debug tools (debug-cond.h) */
     struct CPUDebugCond *debug_cond;
 

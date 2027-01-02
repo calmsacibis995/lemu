@@ -2174,6 +2174,7 @@ static char *mcp_area_str(const McpWatchArea *a, uint64_t addr)
 typedef struct McpExcpSeen {
     CPUState *cpu;
     int32_t number;
+    bool interrupt;             /* from a device */
     uint64_t from;              /* the instruction that took it */
     uint64_t to;                /* the guest's handler */
 } McpExcpSeen;
@@ -2205,6 +2206,7 @@ typedef enum McpCondOp {
 typedef struct McpCondNode {
     McpCondOp op;
     int size;                   /* COND_MEM, COND_CONV: bytes, < 0 signed */
+    bool user;                  /* COND_MEM: as user mode sees it */
     bool sgn;                   /* its value is signed */
     int a, b;                   /* the operands, as node numbers */
     uint64_t num;               /* COND_NUM: it; COND_REG: GDB's number */
@@ -2271,6 +2273,7 @@ typedef struct McpBreak {
     int dev_none_area;
     bool has_excp;              /* the exceptions to stop at */
     CPUExcpWatch excp;          /* each CPU watched gets a copy */
+    GHashTable *excp_insns;     /* McpExcpInsn by the pc of what took one */
     int ehits;                  /* CPUs that took one as the time ran out */
     McpExcpSeen eseen;
     McpCond *cond;              /* a hit counts only when this holds */
@@ -3264,6 +3267,80 @@ static void mcp_debug_insert(McpBreak *b)
     }
 }
 
+/* An instruction that took an exception, as the CPU saw it then */
+typedef struct McpExcpInsn {
+    uint64_t pc;
+    char *insn;                 /* or why it can't be shown */
+    bool mapped;
+} McpExcpInsn;
+
+static void mcp_excp_insn_free(gpointer p)
+{
+    McpExcpInsn *x = p;
+
+    g_free(x->insn);
+    g_free(x);
+}
+
+static GHashTable *mcp_excp_insns_new(void)
+{
+    return g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL,
+                                 mcp_excp_insn_free);
+}
+
+static const char *mcp_excp_word(const McpExcpSeen *seen)
+{
+    return seen->interrupt ? "interrupt" : "exception";
+}
+
+/* More instructions than this in one run are not kept */
+#define EXCP_INSNS_MAX          256
+
+static bool mcp_debug_mapped(CPUState *cpu, uint64_t addr);
+static char *mcp_debug_insn(CPUState *cpu, uint64_t pc);
+
+/*
+ * @cpu, in its own thread, is about to take an exception at @pc: note
+ * the instruction there while its address still means the same.  The
+ * handler may run with another address space, or with the MMU off.
+ */
+static void mcp_excp_before(CPUState *cpu, CPUExcpWatch *w, vaddr pc)
+{
+    GHashTable *insns = w->opaque;
+    uint64_t at = pc;
+    McpExcpInsn *x;
+
+    BQL_LOCK_GUARD();
+    x = g_hash_table_lookup(insns, &at);
+    if (!x) {
+        if (g_hash_table_size(insns) >= EXCP_INSNS_MAX) {
+            return;
+        }
+        x = g_new0(McpExcpInsn, 1);
+        x->pc = at;
+        g_hash_table_insert(insns, &x->pc, x);
+    } else if (x->mapped) {
+        return;
+    }
+    /* a CPU often gets to code before it is mapped, then comes back */
+    x->mapped = mcp_debug_mapped(cpu, pc);
+    if (x->mapped || !x->insn) {
+        /* this read of the guest's memory is no access by the guest */
+        mcp_dev_self++;
+        g_free(x->insn);
+        x->insn = mcp_debug_insn(cpu, pc);
+        mcp_dev_self--;
+    }
+}
+
+/* The instruction at @pc that took an exception of @cpu */
+static char *mcp_excp_insn(McpBreak *b, CPUState *cpu, uint64_t pc)
+{
+    McpExcpInsn *x = g_hash_table_lookup(b->excp_insns, &pc);
+
+    return x ? g_strdup(x->insn) : mcp_debug_insn(cpu, pc);
+}
+
 /*
  * Whether @cpu stopped for an exception, and which in *@seen.  That
  * uses it up.
@@ -3277,6 +3354,7 @@ static bool mcp_excp_take(McpBreak *b, CPUState *cpu, McpExcpSeen *seen)
     }
     seen->cpu = cpu;
     seen->number = w->number;
+    seen->interrupt = w->interrupt;
     seen->from = w->from;
     seen->to = w->to;
     w->hit = false;
@@ -3674,6 +3752,7 @@ typedef struct McpMem {
     McpCond expr;               /* such as u32[sp+4]: worked out at a stop */
     int words;
     bool physical;
+    bool user;                  /* as user mode sees it */
     bool string;
     bool watched;               /* a watched area: a device's is not read */
     bool skip;                  /* not shown */
@@ -3827,6 +3906,13 @@ static McpMem *mcp_parse_memory(CPUState *cpu, McpDebugMemoryList *list,
             return NULL;
         }
         mem[n].physical = d->has_physical && d->physical;
+        mem[n].user = d->has_user && d->user;
+        if (mem[n].physical && mem[n].user) {
+            error_setg(errp, "memory at %s: give physical or user, not both:"
+                       " a physical address is the same in every mode",
+                       d->address);
+            return NULL;
+        }
         mem[n].string = d->has_string && d->string;
     }
     *count = n;
@@ -3872,7 +3958,9 @@ static McpCondFail mcp_cond_eval(CPUState *cpu, const McpCond *c, int i,
             return f;
         }
         mcp_dev_self++;
+        cpu->debug_as_user = n->user;
         k = cpu_memory_rw_debug(cpu, a, m, size, false);
+        cpu->debug_as_user = false;
         mcp_dev_self--;
         if (k) {
             *where = a;
@@ -4210,6 +4298,7 @@ static int mcp_cond_primary(McpCondParser *ps)
     uint64_t num;
     size_t len;
     int size, a, r;
+    bool user;
 
     if (mcp_cond_take(ps, "(")) {
         r = mcp_cond_binary(ps, 1);
@@ -4249,10 +4338,15 @@ static int mcp_cond_primary(McpCondParser *ps)
     word = g_strndup(start, len);
     ps->p += len;
     size = mcp_cond_size(word);
+    /* uu32[...], us16[...]: the memory of the process */
+    user = !size && qemu_tolower(word[0]) == 'u' && mcp_cond_size(word + 1);
+    if (user) {
+        size = mcp_cond_size(word + 1);
+    }
     if (mcp_cond_take(ps, "[")) {
         op = COND_MEM;
         close = "]";
-    } else if (size && mcp_cond_take(ps, "(")) {
+    } else if (size && !user && mcp_cond_take(ps, "(")) {
         op = COND_CONV;
         close = ")";
     } else {
@@ -4260,8 +4354,9 @@ static int mcp_cond_primary(McpCondParser *ps)
     }
     if (!size) {
         error_setg(ps->errp, "%s '%s': '%s[' is no memory read: write"
-                   " u8[...], u16[...], u32[...] or u64[...], or s8 to s64"
-                   " for signed numbers", ps->what, ps->text, word);
+                   " u8[...], u16[...], u32[...] or u64[...], s8 to s64 for"
+                   " signed numbers, or uu32[...] for what user mode sees"
+                   " there", ps->what, ps->text, word);
         return -1;
     }
     a = mcp_cond_binary(ps, 1);
@@ -4277,6 +4372,7 @@ static int mcp_cond_primary(McpCondParser *ps)
     if (r >= 0) {
         ps->c->node[r].size = size;
         ps->c->node[r].sgn = size < 0;
+        ps->c->node[r].user = user;
     }
     return r;
 }
@@ -4738,7 +4834,53 @@ static char *mcp_debug_insn(CPUState *cpu, uint64_t pc)
                                " TLB miss or page fault there)\n", pc,
                                cpu->cpu_index);
     }
+    /* where nothing is, zeros would come back, and look like code */
+    if (!mcp_mem_plain(cpu, pc, 1, false)) {
+        return g_strdup_printf("0x%" PRIx64 ":  (no RAM or ROM there for"
+                               " CPU %d now, so it can't be shown; it may be"
+                               " the address of a process, and the CPU is in"
+                               " the kernel)\n", pc, cpu->cpu_index);
+    }
     return mcp_cpu_disas(cpu, pc, 1, false);
+}
+
+/* The memory @m at @addr, named @where, as @cpu sees it now */
+static void mcp_debug_show_memory(GString *s, CPUState *cpu, McpMem *m,
+                                  uint64_t addr, const char *where)
+{
+    g_autofree char *dump = NULL;
+
+    if (!m->physical && !mcp_debug_mapped(cpu, addr)) {
+        g_string_append_printf(s, "\n%s at %s: not mapped for CPU %d now"
+                               " (step on until the guest uses it).%s%s"
+                               " If it is at the same physical address"
+                               " (kernels often are), ask for it with"
+                               " physical: true.\n",
+                               m->string ? "String" : "Memory", where,
+                               cpu->cpu_index, m->has_reg ?
+                               " If a register holds only the offset in"
+                               " a space or segment, add its base." : "",
+                               m->user ? "" : " If it is an address of the"
+                               " process, and the CPU is in the kernel, ask"
+                               " for it with user: true.");
+        return;
+    }
+    if (m->string) {
+        dump = mcp_read_string(cpu, addr, m->physical);
+        g_string_append_printf(s, "\nString at %s: %s\n", where,
+                               dump ? dump : "(it can't be read: no RAM"
+                               " or ROM there)");
+        return;
+    }
+    if (m->watched && !mcp_mem_plain(cpu, addr, m->words * 4, m->physical)) {
+        g_string_append_printf(s, "\nMemory at %s: a device's registers,"
+                               " not read, as a read may change the"
+                               " device\n", where);
+        return;
+    }
+    dump = mcp_cpu_memory(cpu, addr, m->words, m->physical);
+    g_string_append_printf(s, "\nMemory at %s:\n%s", where,
+                           dump ? dump : "");
 }
 
 /* The next instruction of @cpu, its registers and the memory asked for */
@@ -4757,9 +4899,8 @@ static void mcp_debug_show(GString *s, CPUState *cpu, McpMem *mem, int n)
     g_string_append_printf(s, "Next instruction:\n%s\nRegisters:\n%s\n",
                            insn, g_strchomp(regs));
     for (i = 0; i < n; i++) {
-        const char *what = mem[i].string ? "String" : "Memory";
         g_autofree char *why = NULL;
-        g_autofree char *dump = NULL;
+        g_autofree char *at = NULL;
         g_autofree char *where = NULL;
         uint64_t addr;
 
@@ -4767,43 +4908,19 @@ static void mcp_debug_show(GString *s, CPUState *cpu, McpMem *mem, int n)
             continue;
         }
         if (!mcp_mem_address(cpu, &mem[i], &addr, &why)) {
-            g_string_append_printf(s, "\n%s at %s: %s\n", what, mem[i].text,
-                                   why);
+            g_string_append_printf(s, "\n%s at %s: %s\n",
+                                   mem[i].string ? "String" : "Memory",
+                                   mem[i].text, why);
             continue;
         }
-        g_autofree char *at = mem[i].physical ?
-            g_strdup_printf("physical 0x%" PRIx64, addr) : mcp_addr_str(addr);
-
+        at = mem[i].physical ? g_strdup_printf("physical 0x%" PRIx64, addr) :
+             mem[i].user ? g_strdup_printf("user 0x%" PRIx64, addr) :
+                           mcp_addr_str(addr);
         where = g_strdup_printf("%s%s%s", mem[i].has_reg ? mem[i].text : "",
                                 mem[i].has_reg ? " = " : "", at);
-        if (!mem[i].physical && !mcp_debug_mapped(cpu, addr)) {
-            g_string_append_printf(s, "\n%s at %s: not mapped for CPU %d now"
-                                   " (step on until the guest uses it).%s"
-                                   " If it is at the same physical address"
-                                   " (kernels often are), ask for it with"
-                                   " physical: true.\n", what, where,
-                                   cpu->cpu_index, mem[i].has_reg ?
-                                   " If a register holds only the offset in"
-                                   " a space or segment, add its base." : "");
-            continue;
-        }
-        if (mem[i].string) {
-            dump = mcp_read_string(cpu, addr, mem[i].physical);
-            g_string_append_printf(s, "\nString at %s: %s\n", where,
-                                   dump ? dump : "(it can't be read: no RAM"
-                                   " or ROM there)");
-            continue;
-        }
-        if (mem[i].watched &&
-            !mcp_mem_plain(cpu, addr, mem[i].words * 4, mem[i].physical)) {
-            g_string_append_printf(s, "\nMemory at %s: a device's registers,"
-                                   " not read, as a read may change the"
-                                   " device\n", where);
-            continue;
-        }
-        dump = mcp_cpu_memory(cpu, addr, mem[i].words, mem[i].physical);
-        g_string_append_printf(s, "\nMemory at %s:\n%s", where,
-                               dump ? dump : "");
+        cpu->debug_as_user = mem[i].user;
+        mcp_debug_show_memory(s, cpu, &mem[i], addr, where);
+        cpu->debug_as_user = false;
     }
 }
 
@@ -5134,6 +5251,8 @@ static void mcp_debug_what(GString *s, McpBreak *b)
     if (b->has_excp) {
         g_string_append(s, sep);
         mcp_debug_append_excp(s, b, "took exception", "took exceptions",
+                              b->excp.interrupts ?
+                              "took an exception or interrupt" :
                               "took an exception", "or");
     }
 }
@@ -5547,9 +5666,11 @@ static bool mcp_parse_excp_numbers(intList *l, int32_t *num, int *n,
         int i;
 
         /* from EXCP_INTERRUPT on, they are QEMU's, not the CPU's */
-        if (l->value < 0 || l->value >= EXCP_INTERRUPT) {
-            error_setg(errp, "exception numbers are 0 to %d",
-                       EXCP_INTERRUPT - 1);
+        int32_t limit = first_cpu ? first_cpu->cc->tcg_ops->excp_limit : 0;
+
+        limit = limit ? limit : EXCP_INTERRUPT;
+        if (l->value < 0 || l->value >= limit) {
+            error_setg(errp, "exception numbers are 0 to %d", limit - 1);
             return false;
         }
         for (i = 0; i < *n; i++) {
@@ -5584,6 +5705,10 @@ static bool mcp_parse_excp(McpExceptions *e, McpBreak *b, Error **errp)
         !mcp_parse_excp_numbers(e->skip, w->skip, &w->n_skip, errp)) {
         return false;
     }
+    /* timers would be most of the hits, unless asked for by number */
+    w->interrupts = e->has_interrupts ? e->interrupts : w->n_only;
+    w->before = mcp_excp_before;
+    w->opaque = b->excp_insns;
     b->has_excp = true;
     return true;
 }
@@ -5653,11 +5778,28 @@ static void mcp_run_append_hit(GString *s, McpRun *r)
         g_string_append_printf(s, "%s %s", seen->write ? "wrote to" : "read",
                                at);
     } else if (r->by_excp) {
-        g_string_append_printf(s, "took exception %" PRId32 " at %s",
-                               r->excp.number, at);
+        g_string_append_printf(s, "took %s %" PRId32 " at %s",
+                               mcp_excp_word(&r->excp), r->excp.number, at);
     } else {
         g_string_append_printf(s, "reached %s", at);
     }
+}
+
+/* The VM is stopped in the guest's handler: what it was before that */
+static void mcp_run_append_excp(GString *s, McpRun *r)
+{
+    g_autofree char *handler = mcp_addr_str(r->excp.to);
+    g_autofree char *insn = NULL;
+
+    g_string_append_printf(s, "; the VM is stopped at the first instruction"
+                           " of the guest's handler for it, %s.", handler);
+    if (r->excp.interrupt) {
+        /* no instruction did it: that one runs after the handler */
+        return;
+    }
+    insn = mcp_excp_insn(&r->b, r->at, r->excp.from);
+    g_string_append_printf(s, " The instruction that took it:\n%s",
+                           insn ? insn : "");
 }
 
 /*
@@ -5777,7 +5919,8 @@ McpDebugStop *coroutine_fn qmp_debug_run(McpAddresses *address,
     g_autoptr(McpCond) cond = NULL;
     g_autofree char *count = NULL;
     g_autofree McpMem *mem = NULL;
-    McpRun r = { .ctx = mcp_current_input_ctx() };
+    g_autoptr(GHashTable) excp_insns = mcp_excp_insns_new();
+    McpRun r = { .ctx = mcp_current_input_ctx(), .b.excp_insns = excp_insns };
     McpBreak *b = &r.b;
     McpWatchSeen *seen = &r.seen;
     McpDebugStop *res;
@@ -5876,6 +6019,8 @@ McpDebugStop *coroutine_fn qmp_debug_run(McpAddresses *address,
     if (at && r.by_excp) {
         res->exception = g_new0(McpExceptionHit, 1);
         res->exception->number = r.excp.number;
+        res->exception->has_interrupt = r.excp.interrupt;
+        res->exception->interrupt = r.excp.interrupt;
         res->exception->pc = g_strdup_printf("0x%" PRIx64, r.excp.from);
         res->exception->handler = g_strdup_printf("0x%" PRIx64, r.excp.to);
     }
@@ -5914,13 +6059,7 @@ McpDebugStop *coroutine_fn qmp_debug_run(McpAddresses *address,
             break;
         }
         if (r.by_excp) {
-            g_autofree char *insn = mcp_debug_insn(at, r.excp.from);
-            g_autofree char *handler = mcp_addr_str(r.excp.to);
-
-            g_string_append_printf(s, "; the VM is stopped at the first"
-                                   " instruction of the guest's handler"
-                                   " for it, %s. The instruction that took"
-                                   " it:\n%s", handler, insn ? insn : "");
+            mcp_run_append_excp(s, &r);
             break;
         }
         g_string_append(s, "; the VM is stopped");
@@ -6040,25 +6179,27 @@ static char *mcp_trace_memory(CPUState *cpu, McpMem *m)
 {
     g_autofree char *v = NULL;
     g_autofree char *why = NULL;
-    const char *phys = m->physical ? ", physical" : "";
+    const char *how = m->physical ? ", physical" : m->user ? ", user" : "";
+    const char *what = NULL;
     uint64_t addr;
 
     if (!mcp_mem_address(cpu, m, &addr, &why)) {
-        return g_strdup_printf("[%s%s]=? (%s)", m->text, phys, why);
+        return g_strdup_printf("[%s%s]=? (%s)", m->text, how, why);
     }
+    cpu->debug_as_user = m->user;
     if (!m->physical && !mcp_debug_mapped(cpu, addr)) {
-        return g_strdup_printf("[%s]=not mapped", m->text);
+        what = "not mapped";
+    } else if (!mcp_mem_plain(cpu, addr, m->string ? 1 : m->words * 4,
+                              m->physical)) {
+        /* at each hit, while the guest runs: a read may change a device */
+        what = "? (a device's registers, not read)";
+    } else {
+        v = m->string ? mcp_read_string(cpu, addr, m->physical)
+                      : mcp_read_words(cpu, addr, m->words, m->physical);
     }
-    /* at each hit, while the guest runs: a read may change a device */
-    if (!mcp_mem_plain(cpu, addr, m->string ? 1 : m->words * 4,
-                       m->physical)) {
-        return g_strdup_printf("[%s%s]=? (a device's registers, not read)",
-                               m->text, phys);
-    }
-    v = m->string ? mcp_read_string(cpu, addr, m->physical)
-                  : mcp_read_words(cpu, addr, m->words, m->physical);
-    return g_strdup_printf("[%s%s]=%s", m->text, phys,
-                           v ? v : "? (no RAM or ROM there)");
+    cpu->debug_as_user = false;
+    return g_strdup_printf("[%s%s]=%s", m->text, how,
+                           what ? what : v ? v : "? (no RAM or ROM there)");
 }
 
 /* An instruction that touched the watched memory, and how often */
@@ -6090,9 +6231,9 @@ static gint mcp_trace_count_cmp(gconstpointer a, gconstpointer b)
 
 /* An exception CPUs took, and how often */
 typedef struct McpTraceExcp {
-    int32_t number;
+    int64_t key;                /* the number, and above it: interrupt */
+    McpExcpSeen excp;           /* the first one */
     int64_t count;
-    uint64_t handler;           /* where the first one went */
 } McpTraceExcp;
 
 static gint mcp_trace_excp_cmp(gconstpointer a, gconstpointer b)
@@ -6103,7 +6244,7 @@ static gint mcp_trace_excp_cmp(gconstpointer a, gconstpointer b)
     if (x->count != y->count) {
         return x->count > y->count ? -1 : 1;
     }
-    return x->number < y->number ? -1 : x->number > y->number;
+    return x->key < y->key ? -1 : x->key > y->key;
 }
 
 /* A device's register that the watched accesses went to, and how often */
@@ -6160,22 +6301,23 @@ typedef struct McpTracer {
     int64_t n_dev;              /* devices' accesses */
 } McpTracer;
 
-/* Count exception @excp by its number */
-static void mcp_trace_count_excp(McpTracer *t, const McpExcpSeen *excp)
+/* Count exception @excp by its number: whether it is the first */
+static bool mcp_trace_count_excp(McpTracer *t, const McpExcpSeen *excp)
 {
-    McpTraceExcp *x = g_hash_table_lookup(t->excps, &excp->number);
+    int64_t key = excp->number | (int64_t)excp->interrupt << 32;
+    McpTraceExcp *x = g_hash_table_lookup(t->excps, &key);
 
     if (!x && g_hash_table_size(t->excps) < TRACE_EXCPS_MAX) {
         x = g_new0(McpTraceExcp, 1);
-        x->number = excp->number;
-        x->handler = excp->to;
-        g_hash_table_insert(t->excps, &x->number, x);
+        x->key = key;
+        x->excp = *excp;
+        g_hash_table_insert(t->excps, &x->key, x);
     }
     if (x) {
-        x->count++;
-    } else {
-        t->n_other_excps++;
+        return !x->count++;
     }
+    t->n_other_excps++;
+    return false;
 }
 
 /* Count an access to a device's register by the register */
@@ -6206,10 +6348,14 @@ static void mcp_trace_count_reg(McpTracer *t, const McpDevHit *h)
     }
 }
 
-/* Count a hit in @table by @pc: whether it is the first there */
+/*
+ * Count a hit in @table by @pc: whether it is the first there.  To @show
+ * the instruction, it is read now, or by @excp was as it took the
+ * exception.
+ */
 static bool mcp_trace_count_pc(McpTracer *t, GHashTable *table,
                                int64_t *other, CPUState *cpu, uint64_t pc,
-                               bool show)
+                               bool show, bool excp)
 {
     McpTraceCount *c = g_hash_table_lookup(table, &pc);
     bool first = false;
@@ -6225,11 +6371,13 @@ static bool mcp_trace_count_pc(McpTracer *t, GHashTable *table,
      * after the TLB miss: show the instruction once it can be read
      */
     if (c && show && !c->mapped) {
-        bool mapped = mcp_debug_mapped(cpu, pc);
+        McpExcpInsn *x = excp ? g_hash_table_lookup(t->r.b.excp_insns, &pc) :
+                                NULL;
+        bool mapped = x ? x->mapped : mcp_debug_mapped(cpu, pc);
 
         if (mapped || !c->insn) {
             g_free(c->insn);
-            c->insn = mcp_debug_insn(cpu, pc);
+            c->insn = x ? g_strdup(x->insn) : mcp_debug_insn(cpu, pc);
             if (c->insn) {
                 g_strchomp(c->insn);
             }
@@ -6263,8 +6411,8 @@ static void mcp_trace_log1(McpRun *r, CPUState *cpu, const McpWatchSeen *seen,
     bool first = false;
     int i;
 
-    if (excp) {
-        mcp_trace_count_excp(t, excp);
+    if (excp && mcp_trace_count_excp(t, excp) && excp->interrupt) {
+        first = true;
     }
     if (reg) {
         mcp_trace_count_reg(t, reg);
@@ -6274,10 +6422,13 @@ static void mcp_trace_log1(McpRun *r, CPUState *cpu, const McpWatchSeen *seen,
         first = !t->n_dev++;
     } else if (block) {
         first = mcp_trace_count_pc(t, t->blocks, &t->n_other_blocks, cpu, pc,
-                                   false);
+                                   false, false);
+    } else if (excp && excp->interrupt) {
+        /* no instruction did it: where the CPU was is chance */
     } else if (seen || excp || mcp_debug_by_addr(b)) {
         /* which instructions touch the watched memory, trap, or are got to */
-        first = mcp_trace_count_pc(t, t->insns, &t->n_other, cpu, pc, true);
+        first = mcp_trace_count_pc(t, t->insns, &t->n_other, cpu, pc, true,
+                                   excp);
     }
     if (t->n_listed >= t->list && !first) {
         return;
@@ -6336,10 +6487,12 @@ static void mcp_trace_log1(McpRun *r, CPUState *cpu, const McpWatchSeen *seen,
 
         e->exception = g_new0(McpExceptionHit, 1);
         e->exception->number = excp->number;
+        e->exception->has_interrupt = excp->interrupt;
+        e->exception->interrupt = excp->interrupt;
         e->exception->pc = g_strdup(e->pc);
         e->exception->handler = g_strdup_printf("0x%" PRIx64, excp->to);
-        g_string_append_printf(t->text, " took exception %" PRId32 ", went"
-                               " to %s", excp->number, handler);
+        g_string_append_printf(t->text, " took %s %" PRId32 ", went to %s",
+                               mcp_excp_word(excp), excp->number, handler);
     }
     if (retry) {
         e->has_retry = true;
@@ -6397,7 +6550,9 @@ static void mcp_trace_what(GString *s, McpBreak *b)
     }
     if (b->has_excp) {
         g_string_append(s, sep);
-        mcp_debug_append_excp(s, b, "exception", "exceptions", "exceptions",
+        mcp_debug_append_excp(s, b, "exception", "exceptions",
+                              b->excp.interrupts ?
+                              "exceptions and interrupts" : "exceptions",
                               "and");
         sep = " and ";
     }
@@ -6438,16 +6593,18 @@ McpTrace *coroutine_fn qmp_debug_trace(McpAddresses *address,
     g_autoptr(GHashTable) dregs = g_hash_table_new_full(g_str_hash,
                                                         g_str_equal, NULL,
                                                         mcp_trace_reg_free);
-    g_autoptr(GHashTable) excps = g_hash_table_new_full(g_int_hash,
-                                                        g_int_equal, NULL,
+    g_autoptr(GHashTable) excps = g_hash_table_new_full(g_int64_hash,
+                                                        g_int64_equal, NULL,
                                                         g_free);
     g_autoptr(GPtrArray) sorted = NULL;
     g_autoptr(McpCond) cond = NULL;
     g_autofree char *cond_str = NULL;
     g_autofree McpMem *mem = NULL;
+    g_autoptr(GHashTable) excp_insns = mcp_excp_insns_new();
     McpTracer t = {
         .r.ctx = mcp_current_input_ctx(),
         .r.log = mcp_trace_log,
+        .r.b.excp_insns = excp_insns,
         .text = text,
         .insns = insns,
         .blocks = blocks,
@@ -6616,14 +6773,17 @@ McpTrace *coroutine_fn qmp_debug_trace(McpAddresses *address,
         for (i = 0; i < sorted->len; i++) {
             McpTraceExcp *x = g_ptr_array_index(sorted, i);
             McpExceptionCount *xc = g_new0(McpExceptionCount, 1);
-            g_autofree char *handler = mcp_addr_str(x->handler);
+            g_autofree char *handler = mcp_addr_str(x->excp.to);
 
-            xc->number = x->number;
+            xc->number = x->excp.number;
+            xc->has_interrupt = x->excp.interrupt;
+            xc->interrupt = x->excp.interrupt;
             xc->count = x->count;
-            xc->handler = g_strdup_printf("0x%" PRIx64, x->handler);
+            xc->handler = g_strdup_printf("0x%" PRIx64, x->excp.to);
             QAPI_LIST_APPEND(xtail, xc);
-            g_string_append_printf(s, "%8" PRId64 " x exception %" PRId32
-                                   ", handler %s\n", x->count, x->number,
+            g_string_append_printf(s, "%8" PRId64 " x %s %" PRId32
+                                   ", handler %s\n", x->count,
+                                   mcp_excp_word(&x->excp), x->excp.number,
                                    handler);
         }
         if (t.n_other_excps) {

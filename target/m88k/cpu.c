@@ -214,6 +214,7 @@ static const Property m88k_cpu_properties[] = {
 static const struct SysemuCPUOps m88k_sysemu_ops = {
     .has_work = m88k_cpu_has_work,
     .translate_for_debug = m88k_cpu_translate_for_debug,
+    .translate_for_debug_user = m88k_cpu_translate_for_debug_user,
 };
 
 static const TCGCPUOps m88k_tcg_ops = {

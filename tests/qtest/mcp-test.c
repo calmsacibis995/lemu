@@ -4959,6 +4959,42 @@ static char *debug_bios_fault(void)
 }
 
 /*
+ * A 64 KiB BIOS file that halts, and takes the timer's interrupt some
+ * 290 times a second, at vector 32.  At f000:
+ *
+ *   0000 cli; xor ax,ax; mov ds,ax; mov ss,ax; mov sp,0x7c00
+ *   000a mov word [0x80],0x3a; mov word [0x82],0xf000     int 32
+ *   0016 out to 0x20, 0x21: the PIC from vector 32, which ends its
+ *        interrupts itself, with only the timer on
+ *   002a out to 0x43, 0x40: the timer's channel 0, 4096 ticks
+ *   0036 sti
+ *   0037 hlt; jmp 0037
+ *   003a iret
+ */
+#define TICK_HLT        0xf0037
+#define TICK_JMP        0xf0038
+#define TICK_HANDLER    0xf003a
+
+static char *debug_bios_tick(void)
+{
+    static const uint8_t code[] = {
+        0xfa, 0x31, 0xc0, 0x8e, 0xd8, 0x8e, 0xd0, 0xbc, 0x00, 0x7c,
+        0xc7, 0x06, 0x80, 0x00, 0x3a, 0x00,
+        0xc7, 0x06, 0x82, 0x00, 0x00, 0xf0,
+        0xb0, 0x11, 0xe6, 0x20, 0xb0, 0x20, 0xe6, 0x21,
+        0xb0, 0x04, 0xe6, 0x21, 0xb0, 0x03, 0xe6, 0x21,
+        0xb0, 0xfe, 0xe6, 0x21,
+        0xb0, 0x34, 0xe6, 0x43, 0xb0, 0x00, 0xe6, 0x40,
+        0xb0, 0x10, 0xe6, 0x40,
+        0xfb,
+        0xf4, 0xeb, 0xfd,
+        0xcf,
+    };
+
+    return debug_bios_code(code, sizeof(code));
+}
+
+/*
  * An arrival that comes right after the instruction took an
  * interruption may be the CPU running it again: debug-run says so,
  * and debug-step marks the instruction.  The profile has the
@@ -6289,6 +6325,78 @@ static void debug_check_excp(QDict *ret, int number, uint64_t pc,
     g_assert_cmpint(qdict_get_int(e, "number"), ==, number);
     g_assert_cmpstr(qdict_get_str(e, "pc"), ==, want_pc);
     g_assert_cmpstr(qdict_get_str(e, "handler"), ==, want_handler);
+}
+
+/*
+ * The interrupts that devices raise are seen when asked for, by number
+ * or as all of them, and are told apart from exceptions.
+ */
+static void test_debug_interrupt(void)
+{
+    g_autofree char *bios = debug_bios_tick();
+    QTestState *qts;
+    QDict *ret, *x;
+    QList *list;
+
+    qts = qtest_initf("-accel tcg -machine pc -cpu 486 -nodefaults "
+                      "-vga none -bios %s", bios);
+
+    /* not among the exceptions, unless asked for */
+    ret = debug_ok(qts, "debug-run", "{'exception': {}, 'timeout-ms': 200}");
+    g_assert(!qdict_get_bool(ret, "reached"));
+    debug_summary_has(ret, "no CPU took an exception in 0.2 s;");
+    qobject_unref(ret);
+    ret = debug_ok(qts, "debug-run", "{'exception': {'numbers': [32],"
+                   " 'interrupts': false}, 'timeout-ms': 200}");
+    g_assert(!qdict_get_bool(ret, "reached"));
+    qobject_unref(ret);
+
+    /* by number, with the VM stopped at the handler */
+    ret = debug_ok(qts, "debug-run", "{'exception': {'numbers': [32]}}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    g_assert_cmpstr(qdict_get_str(ret, "pc"), ==, "0xf003a");
+    debug_check_excp(ret, 32, TICK_JMP, TICK_HANDLER);
+    g_assert(qdict_get_bool(qdict_get_qdict(ret, "exception"), "interrupt"));
+    debug_summary_has(ret, "CPU 0 took interrupt 32 at 0xf0038; the VM is"
+                      " stopped at the first instruction of the guest's"
+                      " handler for it, 0xf003a.\n\nNext instruction:\n");
+    qobject_unref(ret);
+
+    /* all of them; no instruction did it, so none is counted */
+    ret = debug_ok(qts, "debug-trace", "{'exception': {'interrupts': true},"
+                   " 'count': 5, 'list': 0}");
+    g_assert_cmpint(qdict_get_int(ret, "hits"), ==, 5);
+    list = qdict_get_qlist(ret, "exceptions");
+    g_assert_cmpint(qlist_size(list), ==, 1);
+    x = qobject_to(QDict, qlist_peek(list));
+    g_assert_cmpint(qdict_get_int(x, "number"), ==, 32);
+    g_assert(qdict_get_bool(x, "interrupt"));
+    g_assert_cmpint(qdict_get_int(x, "count"), ==, 5);
+    g_assert(qlist_empty(qdict_get_qlist(ret, "instructions")));
+    g_assert_cmpint(qlist_size(qdict_get_qlist(ret, "entries")), ==, 1);
+    debug_summary_has(ret, "Traced exceptions and interrupts for ");
+    debug_summary_has(ret, "\n\nBy exception:\n       5 x interrupt 32,"
+                      " handler 0xf003a\n");
+    qobject_unref(ret);
+
+    /*
+     * Memory as user mode sees it: the same on x86, where the kernel
+     * and the process share one translation
+     */
+    ret = debug_ok(qts, "debug-run", "{'exception': {'numbers': [32]},"
+                   " 'condition': 'uu8[0xf0037] == 0xf4 &&"
+                   " us8[0xf0037] < 0', 'memory': [{'address': '0xf0037',"
+                   " 'words': 1, 'user': true}]}");
+    g_assert(qdict_get_bool(ret, "reached"));
+    debug_summary_has(ret, "\nMemory at user 0xf0037:\n");
+    qobject_unref(ret);
+    debug_check_error(qts, "debug-run", "{'exception': {}, 'memory':"
+                      " [{'address': '0', 'user': true, 'physical': true}]}",
+                      "give physical or user, not both");
+    debug_check_error(qts, "debug-run", "{'exception': {}, 'condition':"
+                      " 'uu8(eax) == 1'}", "not a register or a symbol");
+    qtest_quit(qts);
+    unlink(bios);
 }
 
 /*
@@ -9193,6 +9301,7 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/debug/mask", test_debug_mask);
         qtest_add_func("/mcp/debug/several", test_debug_several);
         qtest_add_func("/mcp/debug/exception", test_debug_exception);
+        qtest_add_func("/mcp/debug/interrupt", test_debug_interrupt);
         qtest_add_func("/mcp/debug/register", test_debug_register);
     }
     return g_test_run();

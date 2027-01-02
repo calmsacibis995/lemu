@@ -393,18 +393,12 @@ int hppa_get_physical_address(CPUHPPAState *env, vaddr addr, int mmu_idx,
     return ret;
 }
 
-bool hppa_cpu_translate_for_debug(CPUState *cs, vaddr addr,
-                                  TranslateForDebugResult *result)
+static bool hppa_translate_debug(CPUState *cs, vaddr addr, int mmu_idx,
+                                 TranslateForDebugResult *result)
 {
     HPPACPU *cpu = HPPA_CPU(cs);
     hwaddr phys;
-    int prot, excp, mmu_idx;
-
-    /* If the (data) mmu is disabled, bypass translation.  */
-    /* ??? We really ought to know if the code mmu is disabled too,
-       in order to get the correct debugging dumps.  */
-    mmu_idx = (cpu->env.psw & PSW_D ? MMU_KERNEL_IDX :
-               cpu->env.psw & PSW_W ? MMU_ABS_W_IDX : MMU_ABS_IDX);
+    int prot, excp;
 
     excp = hppa_get_physical_address(&cpu->env, addr, mmu_idx, 0, 0,
                                      &phys, &prot);
@@ -423,6 +417,27 @@ bool hppa_cpu_translate_for_debug(CPUState *cs, vaddr addr,
         .attrs.debug = 1,
     };
     return true;
+}
+
+bool hppa_cpu_translate_for_debug(CPUState *cs, vaddr addr,
+                                  TranslateForDebugResult *result)
+{
+    uint32_t psw = HPPA_CPU(cs)->env.psw;
+
+    /* If the (data) mmu is disabled, bypass translation.  */
+    /* ??? We really ought to know if the code mmu is disabled too,
+       in order to get the correct debugging dumps.  */
+    return hppa_translate_debug(cs, addr,
+                                psw & PSW_D ? MMU_KERNEL_IDX :
+                                psw & PSW_W ? MMU_ABS_W_IDX : MMU_ABS_IDX,
+                                result);
+}
+
+/* Interruption handlers run with the MMU off, processes with it on */
+bool hppa_cpu_translate_for_debug_user(CPUState *cs, vaddr addr,
+                                       TranslateForDebugResult *result)
+{
+    return hppa_translate_debug(cs, addr, MMU_KERNEL_IDX, result);
 }
 
 void hppa_set_ior_and_isr(CPUHPPAState *env, vaddr addr, bool mmu_disabled)

@@ -206,6 +206,7 @@ bool m88k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
     if ((interrupt_request & CPU_INTERRUPT_HARD) &&
         m88k_irq_pending(cpu_env(cs))) {
         cs->exception_index = EXCP_IRQ;
+        cs->interrupt_taken = EXCP_IRQ;
         m88k_cpu_do_interrupt(cs);
         return true;
     }
@@ -267,11 +268,10 @@ void m88k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
     m88k_raise(cpu_env(cs), EXCP_MISALIGNED, retaddr);
 }
 
-bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
-                                  TranslateForDebugResult *result)
+static bool m88k_translate_debug(CPUState *cs, vaddr addr, bool super,
+                                 TranslateForDebugResult *result)
 {
     M88KCPU *cpu = M88K_CPU(cs);
-    bool super = m88k_is_super(&cpu->env);
     MC88200Result res;
 
     if (!mc88200_translate(cpu->cmmu_data, addr, super, false, true, &res) &&
@@ -284,6 +284,19 @@ bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
         .attrs.debug = 1,
     };
     return true;
+}
+
+bool m88k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
+                                  TranslateForDebugResult *result)
+{
+    return m88k_translate_debug(cs, addr, m88k_is_super(&M88K_CPU(cs)->env),
+                                result);
+}
+
+bool m88k_cpu_translate_for_debug_user(CPUState *cs, vaddr addr,
+                                       TranslateForDebugResult *result)
+{
+    return m88k_translate_debug(cs, addr, false, result);
 }
 
 /* -------- instructions -------- */

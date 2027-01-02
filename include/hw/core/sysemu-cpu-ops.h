@@ -61,6 +61,14 @@ typedef struct SysemuCPUOps {
     bool (*translate_for_debug)(CPUState *cpu, vaddr addr,
                                 TranslateForDebugResult *result);
     /**
+     * @translate_for_debug_user: Callback like @translate_for_debug, for
+     * what user mode sees at @addr, whatever mode the CPU is in now.
+     * Needed where a kernel or a trap handler has a translation of its
+     * own, or none.  Optional: otherwise @translate_for_debug is used.
+     */
+    bool (*translate_for_debug_user)(CPUState *cpu, vaddr addr,
+                                     TranslateForDebugResult *result);
+    /**
      * @asidx_from_attrs: Callback to return the CPU AddressSpace to use for
      *       a memory access with the specified memory transaction attributes.
      */

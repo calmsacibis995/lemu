@@ -330,7 +330,12 @@ Use these:
   `exception: {}` counts the ones the guest takes, by number and by
   instruction. Then stop at a rare one with `numbers`, or at anything
   but the everyday ones (page faults, TLB misses, system calls) with
-  `skip`. Interrupts from devices are not exceptions.
+  `skip`. Interrupts from devices are left out, unless you give their
+  `numbers` or `interrupts: true`.
+- **Memory of the process:** in a system call or a trap handler, some
+  CPUs (m68k, m88k, hppa) see another address space than the process.
+  Read the process's with `user: true` in `memory`, or `uu32[...]` in a
+  `condition`.
 - **Only when something holds:** `debug-run` and `debug-trace` take a
   `condition`, such as `eax == 5` or `cr3 == 0x1f000 && u32[esp+4] !=
   0`, to stop in one process or for one device. It takes numbers,
