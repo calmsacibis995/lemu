@@ -593,6 +593,12 @@ url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minix15at-lemu.tar.lz"
 
 [[kit]]
 system = "Minix"
+version = "1.6.25"
+machine = "PC (486)"
+url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minix1625x86-lemu.tar.lz"
+
+[[kit]]
+system = "Minix"
 version = "1.7.0"
 machine = "PC (486)"
 url = "https://osarchive.dmtr.ru/os/minix/ibmpc/minix170x86-lemu.tar.lz"
