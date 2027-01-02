@@ -65,6 +65,8 @@
                                            before it doubles again */
 #define POINTER_CAL_MIN_PX      4       /* px the step test must travel */
 #define POINTER_CAL_MAX_MOVES   150     /* moves of the gain test at most */
+#define POINTER_CAL_LOST_MAX    4       /* ... and steps lost in it */
+#define POINTER_CAL_LOST_PX     8       /* ... each at least this big */
 #define POINTER_CAL_STEP_MAX    16      /* counts; 800 px/s at 1 px a count */
 #define POINTER_CAL_SPLIT       96      /* counts of the test of steps along
                                            one axis (see QemuPointer.split) */
@@ -108,6 +110,7 @@
                                            look again */
 #define POINTER_CHECK_MIN       150     /* ... while checks find it off */
 #define POINTER_CHECK_MAX       4000    /* ... while they find it right */
+#define POINTER_CHECK_LOSES     16      /* px off: moves look too now */
 #define POINTER_CHECK_ROUNDS    3       /* looks in one check, at most */
 #define POINTER_CHECK_SLACK     1       /* px off that needs no hop */
 #define POINTER_CHECK_CORNER    8       /* ... found by its corner */
@@ -242,6 +245,7 @@ typedef struct QemuPointer {
     int meas_nx, meas_ny, meas_ax, meas_ay;
     double meas_g;              /* px a count across that the last look
                                    which disagreed saw; 0: none */
+    bool loses;                 /* the guest lost or doubled steps */
     bool gain_sure;             /* a look agreed with the gain */
     int gain_looks;             /* looks that checked it */
     bool stale_blind;           /* a look for an old position failed:
@@ -3570,27 +3574,60 @@ static bool pointer_cal_agrees(int px, int n, int d1)
     return fabs(g - g1) <= g1 * (3.0 / d1 + 0.05);
 }
 
+/* @px over @n counts as a simple fraction such as 1/2 or 3, or 0 */
+static double pointer_cal_simple(int px, int n, int slack_px)
+{
+    int q;
+
+    for (q = 1; q <= 4; q++) {
+        double f = (double)lround((double)px * q / n) / q;
+
+        if (f > 0 && fabs(f * n - px) <= slack_px) {
+            return f;
+        }
+    }
+    return 0;
+}
+
 /*
- * @px over @n counts, as a simple fraction such as 1/2 or 3 if one is
- * as close as the landings can tell (a pixel each).  @err is how far
- * off it may be, as a part of it: none for a simple fraction.
+ * @px over @n counts, as a simple fraction if one is as close as the
+ * landings can tell (a pixel each).  @err is how far off it may be, as
+ * a part of it: none for a simple fraction.
  */
 static double pointer_cal_gain(int px, int n, double *err)
 {
-    double g = (double)px / n;
-    int q;
+    double g = (double)px / n, f = pointer_cal_simple(px, n, 2);
 
     *err = 2.0 / MAX(px, 1);
-    for (q = 1; q <= 4; q++) {
-        double f = (double)lround(g * q) / q;
-
-        if (f > 0 && fabs(f - g) <= *err * g) {
-            *err = 0;
-            g = f;
-            break;
-        }
+    if (f > 0) {
+        *err = 0;
+        g = f;
     }
     return MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, g));
+}
+
+/*
+ * How many steps of @step counts the guest lost of @n counts that took
+ * the pointer @px px, where @n1 counts took it @px1 px before: X may
+ * lose one each time the pointer comes to another window.  0 if what is
+ * missing is not about whole steps, or too much of it; else *@gain is
+ * how far a count goes.
+ */
+static int pointer_cal_lost(int px, int n, int step, int px1, int n1,
+                            double *gain)
+{
+    /* such a guest loses or doubles a small step in @n1 now and then */
+    double f = pointer_cal_simple(px1, n1, 2 * POINTER_CAL_SLACK);
+    double g = f > 0 ? f : (double)px1 / n1;
+    double one = step * g, miss = n * g - px;
+    int k = (int)lround(miss / MAX(one, 1));
+
+    if (one < POINTER_CAL_LOST_PX || k < 1 || k > POINTER_CAL_LOST_MAX ||
+        fabs(miss - k * one) > one / 4 + 1) {
+        return 0;
+    }
+    *gain = f > 0 ? f : (double)(px + px1) / (n - k * step + n1);
+    return k;
 }
 
 /* Steps of @step counts went @k times as far as steps of one: keep them */
@@ -3730,6 +3767,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->meas_g = 0;
     p->gain_sure = false;
     p->gain_looks = 0;
+    p->loses = false;
     p->stale_blind = false;
 
     /*
@@ -3888,12 +3926,29 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     n = MIN(n, (p->fast_n ? POINTER_FAST_FROM : POINTER_CAL_MAX_MOVES) *
                step) / step * step;
     if (n >= POINTER_CAL_DIST) {
-        if (pointer_co_cal_move(p, ctx, n, step, o, &x, &y, &local_err) &&
-            pointer_cal_agrees(x - bx, n, d1x) &&
-            pointer_cal_agrees(y - by, n, d1y)) {
-            since_a += n;
-            bx = x;
-            by = y;
+        if (pointer_co_cal_move(p, ctx, n, step, o, &x, &y, &local_err)) {
+            int px1 = bx - ax - skip_x, py1 = by - ay - skip_y;
+            int n1 = since_a - skip_n, lost;
+            double kx, ky;
+
+            trace_pointer_cal_long(px1, py1, n1, x - bx, y - by, n);
+            lost = pointer_cal_lost(x - bx, n, step, px1, n1, &kx);
+            if (lost &&
+                lost == pointer_cal_lost(y - by, n, step, py1, n1, &ky)) {
+                trace_pointer_cal_lost(lost, step, n);
+                p->loses = true;
+                p->gain_x = MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, kx));
+                p->gain_y = MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, ky));
+                p->err_x = 2.0 / (x - bx);
+                p->err_y = 2.0 / (y - by);
+                goto out;
+            }
+            if (pointer_cal_agrees(x - bx, n, d1x) &&
+                pointer_cal_agrees(y - by, n, d1y)) {
+                since_a += n;
+                bx = x;
+                by = y;
+            }
         } else if (ctx->cancelled) {
             goto out;
         } else {
@@ -5763,10 +5818,14 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
     }
     /*
      * a look now may tell whether the gain calibration measured is
-     * right; after a failed calibration, every move looks
+     * right; after a failed calibration, every move looks; on a guest
+     * that loses steps, a move looks as often as a click does
      */
     gain_unsure = pointer_gain_unsure(p, w, h);
     unsure = gain_unsure || (p->cal_failed && pointer_cal_valid(p, w, h));
+    if (o->check_unsure && p->loses && p->check_travel >= p->check_every) {
+        unsure = true;          /* as before a click */
+    }
     if (o->check_unsure ? !unsure :
         !unsure && p->check_travel < p->check_every) {
         return true;
@@ -5897,10 +5956,15 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         if (++p->check_clean >= 3) {
             p->check_every = MIN(POINTER_CHECK_MAX, p->check_every * 2);
             p->check_clean = 0;
+            p->loses = p->loses && p->check_every < POINTER_CHECK_MAX;
         }
     } else {
         p->check_clean = 0;
         p->check_every = MAX(POINTER_CHECK_MIN, p->check_every / 2);
+        if (p->gain_sure && hypot(res->check_dx, res->check_dy) >=
+            POINTER_CHECK_LOSES) {
+            p->loses = true;
+        }
     }
     return true;
 }

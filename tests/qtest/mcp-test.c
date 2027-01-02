@@ -614,6 +614,7 @@ static void test_input_quit(gconstpointer cmd)
 #define I8042_AUX_OBF   0x20
 #define PTR_SIZE        9
 #define PTR_HOT         4
+#define EDGE_XY         240     /* the corner of a window */
 #define CARET_X         600     /* a text cursor, far from the pointer */
 #define CARET_Y         40
 #define CARET_H         16
@@ -643,6 +644,10 @@ typedef struct FakeGuest {
     bool curve;                 /* bigger packets go further, as on Mac */
     bool hidden;                /* no pointer drawn, as one a look cannot
                                    follow */
+    bool edge;                  /* it loses the packet after the pointer
+                                   comes to or leaves the window right of
+                                   and below EDGE_XY */
+    bool edge_in, edge_lose;
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool title;                 /* a GEM menu title near the top-left */
     int title_hits;             /* ... packets that left the pointer on it */
@@ -1207,6 +1212,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
     }
+    if (g->edge_lose) {
+        g->edge_lose = false;
+        return;
+    }
     if (g->pkt_max) {           /* busy, it loses most of a big step */
         dx = MAX(-g->pkt_max, MIN(g->pkt_max, dx));
         dy = MAX(-g->pkt_max, MIN(g->pkt_max, dy));
@@ -1214,6 +1223,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->edge && (g->fx >= EDGE_XY && g->fy >= EDGE_XY) != g->edge_in) {
+        g->edge_in = !g->edge_in;
+        g->edge_lose = true;
+    }
     if (g->title && g->fx >= TITLE_X0 && g->fx <= TITLE_X1 &&
         g->fy < TITLE_H) {
         g->title_hits++;        /* GEM would open that menu */
@@ -2320,6 +2333,23 @@ static void test_pointer_regain(void)
     g_assert_cmpint(abs(g.x - 100), <=, 1);
     g_assert_cmpint(abs(g.y - 420), <=, 1);
     qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * X on the Atari TT loses one packet when the pointer comes to another
+ * window, as it does in the long move of the calibration here: that must
+ * not count as a smaller gain, or moves that cross no window go too far
+ */
+static void test_pointer_cross(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.edge = true;
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    fake_move_opts(&g, 600, 60, ", 'home': 'always'", 1, NULL);
+    fake_move_opts(&g, 60, 440, ", 'home': 'always'", 1, NULL);
     screen_free(&g.s);
 }
 
@@ -9230,6 +9260,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/curve", test_pointer_curve);
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
+    qtest_add_func("/mcp/pointer/cross", test_pointer_cross);
     qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
     qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
