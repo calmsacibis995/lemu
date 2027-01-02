@@ -52,10 +52,12 @@ Results on `-M beaglebone-black`:
 
 | Tests | Result |
 |---|---|
-| 1 to 42, 44 to 46, 49, 50, 52 to 56, 58 to 61, 63 to 69, 72 | pass |
+| 1 to 42, 44 to 46, 49, 50, 52 to 56, 58 to 61, 63 to 69, 72, 73, 76 to 78, sh1, sh2, interp, mfs, vnd | pass |
+| isofs | MINIX skips it: "Currently known to be failing" |
 | 48 | fails: it wants the address `static.minix3.org` had in 2014 |
+| 75 | fails at times: the kernel counts CPU time in 32 bits, which overflow after 4.3 s at 1000 ticks a second |
 | 47, 51, 57, 62 | not run: they are for x86 only |
-| 43, 70, 71, 73 | not finished: stopped after 10 minutes or more each, without an error |
+| 43, 70, 71, 74, 79 | not finished: stopped after 5 to 10 minutes each, without an error |
 
 Tests that only compute or make system calls are slow: on a busy Mac 45 needed
 a quarter of an hour, and 70 makes ten million calls.
