@@ -209,6 +209,16 @@ at ID 6:
   disk on the host 1.0 stopped at `sc: Didn't complete`. Such loops now
   take as long as on the real machine (`target/m68k/delay_loop.c`).
 
+## Event counter
+
+- NeXTSTEP 1.0 and 1.0a lose their time when the 20-bit event counter wraps
+  in the 15 ms between the start of the clock and its first interrupt. Then
+  the boot stops after `setting hostname to localhost`. On the real machine
+  that is one start in 70. Here the clock starts at about the same count
+  each time, so on some hosts it can be half of them.
+- So a wrap that is near comes when the clock starts
+  (`next_eventc_settle()` in `hw/m68k/next-cube.c`).
+
 ## Idle
 
 - Mach on the NeXT never stops the CPU: its idle loop spins over the run

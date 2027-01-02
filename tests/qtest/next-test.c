@@ -419,6 +419,41 @@ static void test_hardclock(const void *data)
     qtest_quit(qts);
 }
 
+/*
+ * NeXTSTEP 1.0 loses its time when the event counter wraps between the start
+ * of the clock and the first interrupt taken: a near wrap comes at the start.
+ */
+static void test_eventc_settle(const void *data)
+{
+    const NeXTModel *m = data;
+    QTestState *qts = qtest_initf("-M %s", m->machine);
+
+    /* 8 ms before the wrap */
+    qtest_writel(qts, EVENTC, 0);
+    qtest_clock_step(qts, (0x100000 - 8000) * 1000LL);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0x100000 - 8000);
+    /* not with a short period */
+    qtest_writeb(qts, HARDCLOCK, 15000 >> 8);
+    qtest_writeb(qts, HARDCLOCK + 1, 15000 & 0xff);
+    qtest_writeb(qts, HARDCLOCK_CSR, HARDCLOCK_START);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0x100000 - 8000);
+    qtest_writeb(qts, HARDCLOCK_CSR, 0);
+
+    qtest_clock_step(qts, 0x100000 * 1000LL);
+    qtest_writeb(qts, HARDCLOCK, 0xff);
+    qtest_writeb(qts, HARDCLOCK + 1, 0xff);
+    qtest_writeb(qts, HARDCLOCK_CSR, HARDCLOCK_START);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0);
+
+    /* and not while somebody takes the interrupts */
+    qtest_clock_step(qts, (0x100000 - 9000) * 1000LL);
+    qtest_readb(qts, HARDCLOCK_CSR);
+    qtest_clock_step(qts, 1000 * 1000);
+    qtest_writeb(qts, HARDCLOCK_CSR, HARDCLOCK_START);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC), ==, 0x100000 - 8000);
+    qtest_quit(qts);
+}
+
 static void test_scsi_illegal(const void *data)
 {
     const NeXTModel *m = data;
@@ -541,6 +576,8 @@ int main(int argc, char **argv)
                                                m->machine);
         g_autofree char *clk = g_strdup_printf("next/%s/hardclock",
                                                m->machine);
+        g_autofree char *evc = g_strdup_printf("next/%s/eventc-settle",
+                                               m->machine);
         g_autofree char *ill = g_strdup_printf("next/%s/scsi-illegal",
                                                m->machine);
         g_autofree char *dly = g_strdup_printf("next/%s/delay-loop",
@@ -554,6 +591,7 @@ int main(int argc, char **argv)
         qtest_add_data_func(rtc, m, test_rtc);
         qtest_add_data_func(snd, m, test_sound_in);
         qtest_add_data_func(clk, m, test_hardclock);
+        qtest_add_data_func(evc, m, test_eventc_settle);
         qtest_add_data_func(ill, m, test_scsi_illegal);
         qtest_add_data_func(dly, m, test_delay_loop);
         if (m->turbo) {

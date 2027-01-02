@@ -117,6 +117,7 @@ struct NeXTPC {
     uint16_t hardclock_counter;
     uint16_t hardclock_latch;
     int64_t hardclock_last;
+    int64_t hardclock_ack;
     QEMUTimer *hardclock_timer;
 
     int64_t eventc_offset;
@@ -531,6 +532,29 @@ static void next_hardclock_tick(void *opaque)
     next_hardclock_check(opaque);
 }
 
+/*
+ * NeXTSTEP's kernel makes its time from the 20 bits of the event counter,
+ * which it must see at each clock interrupt, and it starts at any count.
+ * When the counter wraps before the first of those interrupts, 15 ms later,
+ * the time of 1.0 goes back by a second to less than 0, and the timeouts of
+ * the boot end 4295 seconds later: nothing comes after "setting hostname".
+ * That is one start in 70 on the real machine. Here the kernel gets there
+ * after about the same time in each start, so it may be every one.
+ *
+ * So when the clock starts, with the longest period and after a second with
+ * nobody taking its interrupts, let a wrap that is near come now.
+ */
+static void next_eventc_settle(NeXTPC *s)
+{
+    int64_t now = next_us();
+    uint32_t left = 0x100000 - ((now - s->eventc_offset) & 0xFFFFF);
+
+    if (s->hardclock_latch == 0xffff && left <= 0xffff &&
+        now - s->hardclock_ack > 0x100000) {
+        s->eventc_offset = now;
+    }
+}
+
 static uint16_t next_hardclock_now(NeXTPC *s)
 {
     if ((s->hardclock_csr & HARDCLOCK_ENABLE) && s->hardclock_counter) {
@@ -557,6 +581,7 @@ static MemTxResult next_hardclock_read(void *opaque, hwaddr addr,
         break;
     case 4:
         *data = s->hardclock_csr;
+        s->hardclock_ack = next_us();
         next_pc_set_int(s, NEXT_INT_TIMER, false);
         /* after that: one that is due now has not been seen yet */
         next_hardclock_check(s);
@@ -590,6 +615,7 @@ static MemTxResult next_hardclock_write(void *opaque, hwaddr addr,
         if ((val & HARDCLOCK_ENABLE) &&
             ((val & HARDCLOCK_LATCH) || (changed & HARDCLOCK_ENABLE))) {
             if (s->hardclock_counter) {
+                next_eventc_settle(s);
                 s->hardclock_last = next_us();
                 next_hardclock_arm(s);
             }
@@ -843,6 +869,7 @@ static void next_pc_reset_hold(Object *obj, ResetType type)
     s->hardclock_counter = 0xFFFF;
     s->hardclock_latch = 0;
     timer_del(s->hardclock_timer);
+    s->hardclock_ack = next_us();
     s->eventc_offset = next_us();
 
     memset(s->bmap, 0, sizeof(s->bmap));
@@ -952,7 +979,7 @@ static int next_pc_post_load(void *opaque, int version_id)
 
 static const VMStateDescription next_pc_vmstate = {
     .name = "next-pc",
-    .version_id = 7,
+    .version_id = 8,
     .minimum_version_id = 7,
     .post_load = next_pc_post_load,
     .fields = (const VMStateField[]) {
@@ -976,6 +1003,7 @@ static const VMStateDescription next_pc_vmstate = {
         VMSTATE_UINT32_ARRAY(bmap, NeXTPC, 16),
         VMSTATE_BOOL(dsp_hreq, NeXTPC),
         VMSTATE_BOOL(dsp_txd, NeXTPC),
+        VMSTATE_INT64_V(hardclock_ack, NeXTPC, 8),
         VMSTATE_END_OF_LIST()
     },
 };
