@@ -2,9 +2,7 @@ DG/UX R4.11MU06 (Data General, June 1999) on QEMU's Data General AViiON 530: Mot
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 DG/UX boots by itself to the X login in about a minute.
-Log in as root, no password: type root, press Enter, then Enter again at the password.
-X.desktop 3.5 by IXI, a desktop with icons, starts after the login, with an xterm. Open an icon with a double click. To log out: File, then Exit.
-The file /.Xsession starts it. For plain X11 with the Motif window manager, type mv /.Xsession /Xsession.off and log in again. The red background then is how DG/UX shows that you are root.
+Log in as root, no password: type root, press Enter, then Enter again at the password. The red background is how DG/UX shows that you are root.
 
 Programs: type the name in the xterm.
 - xsysadm &: the system administration of DG/UX in windows. sysadm is the same in the terminal.
@@ -18,7 +16,8 @@ From this computer: telnet localhost 2399. The port listens on this computer onl
 
 Stop: init 0 as root. Wait for SCM>, then close the window, or type quit in the terminal. Do not just close the window: new files can be lost. init 6 restarts DG/UX.
 The same disk also runs on the server AViiON 4600, with the console in the terminal (macOS, Linux): ./run.sh -M aviion4600 -display none -serial mon:stdio. At SCM> press Ctrl-A, then X.
-X11 and X.desktop are from the CD of DG/UX 5.4R3.10, because the tape of R4.11MU06 has none.
+X11 is from the CD of DG/UX 5.4R3.10, because the tape of R4.11MU06 has none.
+There is no X.desktop: Data General sold it separately for R4.11. The DG/UX 5.4 kits have it.
 The xdm of that CD needs a function that R4.11MU06 took out of libtrust: /usr/lib/libtrust.so.0 is the library of R4.11MU03, and only xdm uses it.
 This is the last DG/UX for the 88000. The tape of this release is from https://archive.org/details/dgux-r411-mu06-june99.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.

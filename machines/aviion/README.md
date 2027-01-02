@@ -8,8 +8,8 @@
 Both are `qemu-system-m88k`, with the same board: one MC88100 at 33 MHz, two
 MC88200, 128 MiB RAM, NCR 53C700 SCSI, Am79C900 (ILACC) Ethernet and serial
 ports. They run DG/UX 5.4R3.00 (also the C2 Trusted one, 5.4R3.00T), 5.4R3.10,
-R4.11MU03 and R4.11MU06, and the 530 runs its X server, Motif, xdm and
-X.desktop.
+R4.11MU03 and R4.11MU06, and the 530 runs its X server, Motif and xdm. The 5.4
+releases also have X.desktop.
 
 ## Start
 
@@ -117,8 +117,8 @@ directory. `proto` of 5.4R3.00T has `/` there and may not write in it: make
   `X11.man` from the CD-ROM of 5.4R3.10 with `admpackage -o load`, and then
   `admpackage -o setup`. If that was on the 4600, xdm has no screen: copy
   `Xservers.proto` to `Xservers` in `/var/X11/xdm`.
-
-- `xdt` and `xdt.man` on the same CD-ROM are X.desktop.
+- There is no X.desktop: the release notice says that it is a separate product
+  from R4.11 on.
 
 ## DG/UX R4.11MU06
 

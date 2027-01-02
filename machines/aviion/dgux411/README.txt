@@ -2,9 +2,7 @@ DG/UX R4.11MU03 (Data General, 1996) on QEMU's Data General AViiON 530: Motorola
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 DG/UX boots by itself to the X login in about a minute.
-Log in as root, no password: type root, press Enter, then Enter again at the password.
-X.desktop 3.5 by IXI, a desktop with icons, starts after the login, with an xterm. Open an icon with a double click. To log out: File, then Exit.
-The file /.Xsession starts it. For plain X11 with the Motif window manager, type mv /.Xsession /Xsession.off and log in again. The red background then is how DG/UX shows that you are root.
+Log in as root, no password: type root, press Enter, then Enter again at the password. The red background is how DG/UX shows that you are root.
 
 Programs: type the name in the xterm.
 - xsysadm &: the system administration of DG/UX in windows. sysadm is the same in the terminal.
@@ -18,7 +16,8 @@ From this computer: telnet localhost 2395. The port listens on this computer onl
 
 Stop: init 0 as root. Wait for SCM>, then close the window, or type quit in the terminal. Do not just close the window: new files can be lost. init 6 restarts DG/UX.
 The same disk also runs on the server AViiON 4600, with the console in the terminal (macOS, Linux): ./run.sh -M aviion4600 -display none -serial mon:stdio. At SCM> press Ctrl-A, then X.
-X11 and X.desktop are from the CD of DG/UX 5.4R3.10, because the CD of R4.11MU03 has only an update of X11.
+X11 is from the CD of DG/UX 5.4R3.10, because the CD of R4.11MU03 has only an update of it.
+There is no X.desktop: Data General sold it separately for R4.11. The DG/UX 5.4 kits have it.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.
 CD: the drive (SCSI ID 3) is empty. In the monitor, change cd FILE.iso puts a CD in. The DG/UX CDs and the tape are at https://osarchive.dmtr.ru/os/dgux/.
 The time zone is US Pacific (/etc/TIMEZONE).
