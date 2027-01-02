@@ -1,4 +1,11 @@
-# Power MachTen 4.1.4 on the Power Mac G4 (mac99)
+# Power Mac G4 (mac99)
+
+| Guest | Folder |
+|---|---|
+| Power MachTen 4.1.4 on Mac OS 9.2.2 | `machten414`, notes below |
+| MINIX 3.1.3 for the PowerPC (MinixPPC) | `minix313`, [notes](minix313/README.md) |
+
+## Power MachTen 4.1.4
 
 **TL;DR** `machten414/run.sh` boots Mac OS 9.2.2 on
 `-M mac99,via=cuda,abs-mouse=on` with OpenBIOS, and Mac OS starts Tenon's

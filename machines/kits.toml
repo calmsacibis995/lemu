@@ -779,6 +779,20 @@ run = "sun4m/smx"
 url = "https://osarchive.dmtr.ru/os/minix/sun/minix200smx-ss20-lemu.tar.lz"
 
 [[kit]]
+system = "Minix"
+version = "3.1.3"
+machine = "Apple Power Mac G4"
+run = "mac99/minix313"
+url = "https://osarchive.dmtr.ru/os/minix/minix3/ppc/minix313mac99-lemu.tar.lz"
+
+[[kit]]
+system = "Minix"
+version = "3.3.0"
+machine = "BeagleBone Black (ARM Cortex-A8)"
+run = "beaglebone/minix330"
+url = "https://osarchive.dmtr.ru/os/minix/minix3/arm/minix330arm-lemu.tar.lz"
+
+[[kit]]
 system = "Minix-vmd"
 version = "1.7.0"
 machine = "PC (486)"

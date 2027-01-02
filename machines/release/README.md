@@ -16,7 +16,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-ppc | aos40amigaone | `../amigaone/release/mkrelease.sh` |
 | qemu-system-ppc | aos41sam440ep | `../sam440ep/release/mkrelease.sh` |
 | qemu-system-ppc | aos41feu1pegasos2, morphos321pegasos2 | `../pegasos2/release/mkrelease.sh` |
-| qemu-system-ppc | machten414mac99 | `../mac99/release/mkrelease.sh` |
+| qemu-system-ppc | machten414mac99, minix313mac99 | `../mac99/release/mkrelease.sh` |
 | qemu-system-ppc | beos11d7bebox, beos11d71bebox, beosdr8bebox, beosprbebox, beospr2bebox, beosr3bebox, beosr4bebox, beosr45bebox, beosr5bebox | `../bebox/release/mkrelease.sh` |
 | qemu-system-ppc64 | aix53pseries, aix61pseries, aix71pseries, aix72pseries, aix73pseries | `../pseries/release/mkrelease.sh` |
 | qemu-system-alpha | nt31axp, nt351axp, nt40axp, vms15axp, osf20axp, osf30axp, osf32baxp, osf32caxp, osf32gaxp | `../jensen/release/pack.sh` |
@@ -46,6 +46,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m88k | dgux411-88k, dgux411mu06-88k, dgux54r310-88k, dgux54r300-88k, dgux54r300t-88k | `../aviion/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, minix15a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
+| qemu-system-arm | minix330arm | `../beaglebone/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64, xv6-x86_64 | `../pc/release/pack.sh` |
 | qemu-system-aarch64 | pixp-arm64 | `../virt/release/mkrelease.sh` |
 | qemu-system-riscv64 | xv6-riscv64 | `../riscv-virt/release/mkrelease.sh` |
@@ -226,6 +227,8 @@ these folders in place of their own build, for example:
     sh ../hp300/release/mkrelease.sh hpux70 VMDIR STAGE/m68k hpux70-hp9k370-lemu.tar.lz
     sh ../hp300/release/mkrelease.sh hpux70tape VMDIR STAGE/m68k hpux70tape-hp9k370-lemu.tar.lz
     sh ../mac99/release/mkrelease.sh machten414 VMDIR STAGE/ppc machten414mac99-lemu.tar.lz
+    sh ../mac99/release/mkrelease.sh minix313 VMDIR STAGE/ppc minix313mac99-lemu.tar.lz
+    sh ../beaglebone/release/mkrelease.sh minix330 VMDIR STAGE/arm minix330arm-lemu.tar.lz
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
     sh ../lisa/release/mkrelease.sh los31 VMDIR STAGE/m68k lisaos-3.1-lisa2-lemu.tar.lz
     sh ../ataritt/release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz
