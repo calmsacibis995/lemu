@@ -105,7 +105,10 @@ card had its AGP capability, and not a kit):
 - 2D acceleration: ATI's driver sends its fills and copies through the
   CCE in PIO mode, with indirect buffers in the PCI GART.
 
-Mac OS X 10.3.9 on the Radeon 9200 (`macosx1039/run.sh`): the desktop at 1280x800 with ATI's drivers
+The five Mac OS X kits come up at 1280x1024 in millions of colours, which
+`xres=1280,yres=1024` puts in the EDID, and the network (`sungem`, DHCP) works.
+
+Mac OS X 10.3.9 on the Radeon 9200 (`macosx1039/run.sh`): the desktop with ATI's drivers
 (`ATIRadeon8500.kext`, the ATI `ndrv`), the card in the AGP slot. Earlier,
 on the PCI bus: System Profiler shows `ATY,RV280`, 64 MB, ROM
 113-A27503-201; OpenGL lists ATI's hardware renderer; resolution and depth
@@ -117,12 +120,18 @@ whose FCode makes a parent node with two heads, no framebuffer opens and
 the WindowServer quits. With `r100` it boots to the desktop in the AGP
 slot. Mac OS X 10.1 and later take the other Radeons.
 
+Sleep does not work: Mac OS X 10.2 and later go to sleep after 10 idle
+minutes (10.0 and 10.1 after 30 and 20), print "System Sleep" and never wake
+up. The machine says PowerMac3,1, which sleeps through its PMU, and mac99 has
+the CUDA. `via=pmu` does not help: the keyboard is not identified. The
+kits' disks have sleep off in Energy Saver.
+
 ## Firmware
 
 [firmware/build.sh](firmware/build.sh) builds `pc-bios/openbios-ppc-mac99`,
 mac99's firmware with a G4, in Docker ([firmware/Dockerfile](firmware/Dockerfile),
 the fcode-utils image of `roms/openbios/docker`) from `roms/openbios` and
-two patches.
+three patches.
 
 [firmware/openbios-radeon.patch](firmware/openbios-radeon.patch):
 
@@ -157,6 +166,12 @@ Mac G4's:
   properties of a real one: Mac OS 9 matches its `.AGP` driver to it;
 - a card in the AGP slot with an AGP capability gets `AGP_Master`, as
   Apple's firmware gives it.
+
+[firmware/openbios-ide.patch](firmware/openbios-ide.patch): the IDE driver
+waits up to 60 s for a disk, not 5 s. When the host was slow (a kit just
+unpacked, a busy Mac), one read took longer, the firmware gave up, and the
+boot stopped at "No valid state has been set by load or init-program". To
+see it: `-drive ...,throttling.bps-read=20`, and the limit off after 24 s.
 
 ## QEMU changes
 

@@ -6,9 +6,10 @@
 # G4 CPU: the OpenBIOS of roms/openbios with
 # - openbios-radeon.patch, which runs the Open Firmware FCode of the ROM of
 #   an ATI Rage 128 or Radeon as a Mac does (or makes Apple's nodes for it
-#   when the ROM has none), and
+#   when the ROM has none),
 # - openbios-agp.patch, which puts mac99's AGP bus and the card in its slot
-#   in the device tree under /pci@f0000000,
+#   in the device tree under /pci@f0000000, and
+# - openbios-ide.patch, which waits up to 60 s for a disk, not 5 s,
 # built with the compiler of the Dockerfile here.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -20,6 +21,7 @@ trap 'rm -rf "$work"' EXIT
 git -C "$top/roms/openbios" archive "$base" | tar -x -C "$work"
 patch -d "$work" -p1 -s < "$here/openbios-radeon.patch"
 patch -d "$work" -p1 -s < "$here/openbios-agp.patch"
+patch -d "$work" -p1 -s < "$here/openbios-ide.patch"
 docker build -q -t lemu-openbios-ppc "$here" >/dev/null
 docker run --rm -u "$(id -u):$(id -g)" -v "$work:/src" -w /src \
     lemu-openbios-ppc sh -c 'config/scripts/switch-arch ppc >/dev/null &&
