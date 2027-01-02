@@ -2673,6 +2673,10 @@ static void test_pointer_natural_fast(void)
     g_assert_cmpint(abs(g.y - 400), <=, 3);
     qobject_unref(rsp);
 
+    /*
+     * 2 s at most, at 120 moves a second: the clocks do not tell, as the
+     * host may be busy and the guest's runs on while lemu looks
+     */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 60,"
                    " 'y': 80, 'motion': 'natural'}}");
     ret = qdict_get_qdict(rsp, "return");
@@ -2680,7 +2684,8 @@ static void test_pointer_natural_fast(void)
                    qdict_get_int(ret, "elapsed-ms"),
                    qdict_get_int(ret, "steps"),
                    qdict_get_str(ret, "summary"));
-    g_assert_cmpint(qdict_get_int(ret, "elapsed-ms"), <=, 1600);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), >=, 50);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 240);
     g_assert_cmpint(abs(g.x - 60), <=, 3);
     g_assert_cmpint(abs(g.y - 80), <=, 3);
     qobject_unref(rsp);
