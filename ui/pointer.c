@@ -42,6 +42,7 @@
 #define POINTER_HOME_PACKET     100     /* counts per homing packet */
 #define POINTER_HOME_TAKEN_MS   10000   /* the guest may read them slowly */
 #define POINTER_STEP_TAKEN_MS   200     /* ... and a step */
+#define POINTER_READ_MS         2000    /* ... and all, before a look */
 #define POINTER_HOME_ROUNDS     8       /* closed loop: homing rounds at most */
 #define POINTER_STALE_MS        10000
 #define POINTER_LOOP_CAP        40      /* largest closed-loop move */
@@ -1123,9 +1124,11 @@ static void pointer_add_homing(QemuInputBatch *b, int w, int h,
     }
     /*
      * An ADB mouse gives the guest 63 counts a poll: the next steps
-     * would take from what it still holds, and be lost at the corner
+     * would take from what it still holds, and be lost at the corner.
+     * Another guest may read the packets late, and would take the next
+     * steps along with them.
      */
-    qemu_input_batch_taken(b, POINTER_HOME_TAKEN_MS);
+    qemu_input_batch_read(b, POINTER_HOME_TAKEN_MS);
 }
 
 static void pointer_add_abs(QemuInputBatch *b, int x, int y, int w, int h)
@@ -3005,6 +3008,7 @@ pointer_co_nudge(QemuInputCtx *ctx, QemuConsole *con, int dx, int dy,
             qemu_input_batch_delay(b, delay_ms);
         }
     }
+    qemu_input_batch_read(b, POINTER_READ_MS);
     if (!qemu_input_co_run(ctx, b, errp)) {
         return NULL;
     }
@@ -3178,6 +3182,18 @@ static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
 }
 
 /*
+ * Did @m go no further than @counts take it, at @gx and @gy px a count
+ * (0: not known, or not that way)?
+ */
+static bool pointer_wiggle_short(const PointerMoved *m, int counts,
+                                 double gx, double gy)
+{
+    return m->moved &&
+           ((gx > 0 && abs(m->dx) <= counts * gx + 0.5) ||
+            (gy > 0 && abs(m->dy) <= counts * gy + 0.5));
+}
+
+/*
  * Find the pointer without the card's cursor: from the display's cursor
  * if it reports one, else wiggle the mouse down-right and back and look
  * at what moved there and back.  @gx, @gy: px a count, if known (else
@@ -3228,6 +3244,7 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     int wig_ms = POINTER_WIGGLE_STEP_MS, dir = 1;
     int grow = 0, turn = 0, turns = flat ? 3 : ARRAY_SIZE(pointer_turns);
     bool found, waited, late, measured = false;
+    QemuInputBatch *b;
 
     if (sure_out) {
         *sure_out = false;
@@ -3257,6 +3274,12 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     /* sideways, where there is room */
     if (flat && near_r && near_x >= w - POINTER_WIGGLE_MAX_BOX) {
         dir = -1;
+    }
+    /* the pointer may still be on its way */
+    b = qemu_input_batch_new(con);
+    qemu_input_batch_read(b, POINTER_READ_MS);
+    if (!qemu_input_co_run(ctx, b, errp)) {
+        return false;
     }
     g_strlcpy(why, "nothing on the screen moved with the mouse", sizeof(why));
     /*
@@ -3315,13 +3338,40 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         if (!after) {
             return false;
         }
+        found = pointer_find_moved(before, after, hot, &fwd, &m, why,
+                                   sizeof(why));
+        if (found && pointer_wiggle_short(&m, wig - wig_step, gx,
+                                          flat ? 0 : gy)) {
+            pixman_image_t *later;
+
+            /*
+             * a step or more is missing: a busy guest may still draw it,
+             * and a part of the way may show a part of the pointer only,
+             * as a white arrow that goes from a lit menu row to the next
+             */
+            qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
+                                      POINTER_DRAWN_MAX_MS * SCALE_MS);
+            if (ctx->cancelled) {
+                error_setg(errp, "cancelled");
+                return false;
+            }
+            later = qemu_console_co_capture(con, NULL, 1.0, errp);
+            if (!later) {
+                return false;
+            }
+            if (!pointer_same_screen(after, later)) {
+                m = (PointerMoved) { 0 };
+                found = pointer_find_moved(before, later, hot, &fwd, &m, why,
+                                           sizeof(why));
+            }
+            pixman_image_unref(after);
+            after = later;
+        }
         back = pointer_co_nudge(ctx, con, -sx * wig, -sy * wig,
                                 wig_step, wig_ms, after, max_ms, errp);
         if (!back) {
             return false;
         }
-        found = pointer_find_moved(before, after, hot, &fwd, &m, why,
-                                   sizeof(why));
         if (found && !m.moved && (sx < 0 || sy < 0)) {
             /* one change that did not move: which corner is where it was? */
             g_strlcpy(why, "what changed with the mouse did not move as the"
@@ -4312,6 +4362,7 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     *found = false;
     p->look_got = 0;
     pointer_glide_run(g, t_stop, false);
+    qemu_input_batch_read(g->b, POINTER_READ_MS);
     if (!qemu_input_co_run(ctx, g->b, errp)) {
         g->b = NULL;
         return false;
@@ -4335,6 +4386,7 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     pointer_glide_run(g, t_to, false);
     vx = (g->sx - sx) * g->gx;
     vy = (g->sy - sy) * g->gy;
+    qemu_input_batch_read(g->b, POINTER_READ_MS);
     if (!qemu_input_co_run(ctx, g->b, errp)) {
         g->b = NULL;
         return false;

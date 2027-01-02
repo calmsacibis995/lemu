@@ -167,11 +167,18 @@ static int msmouse_chr_write(struct Chardev *s, const uint8_t *buf, int len)
     return len;
 }
 
+/* The bytes that the guest's serial port has not taken */
+static int msmouse_unread(DeviceState *dev)
+{
+    return fifo8_num_used(&MOUSE_CHARDEV(dev)->outbuf);
+}
+
 static const QemuInputHandler msmouse_handler = {
     .name  = "QEMU Microsoft Mouse",
     .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
     .event = msmouse_input_event,
     .sync  = msmouse_input_sync,
+    .unread = msmouse_unread,
 };
 
 static int msmouse_chr_ioctl(Chardev *chr, int cmd, void *arg)

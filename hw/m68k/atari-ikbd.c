@@ -783,6 +783,18 @@ static bool ikbd_has_key(DeviceState *dev, unsigned int lnx)
     return lnx <= KEY_MAX && ikbd_keys[lnx];
 }
 
+/* The bytes the guest has not read, and the motion that waits for room */
+static int ikbd_mouse_unread(DeviceState *dev)
+{
+    AtariIKBDState *s = ATARI_IKBD(dev);
+    int left = fifo8_num_used(&s->out) + !!(s->sr & SR_RDRF);
+
+    if (left && s->mouse_mode == MOUSE_REL) {
+        left += abs(s->mouse_dx) + abs(s->mouse_dy);
+    }
+    return left;
+}
+
 static const QemuInputHandler ikbd_input_handler = {
     .name  = "Atari IKBD",
     .mask  = INPUT_EVENT_MASK_KEY | INPUT_EVENT_MASK_BTN |
@@ -790,6 +802,7 @@ static const QemuInputHandler ikbd_input_handler = {
     .event = ikbd_input_event,
     .sync  = ikbd_input_sync,
     .has_key = ikbd_has_key,
+    .unread = ikbd_mouse_unread,
 };
 
 /*

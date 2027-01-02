@@ -40,6 +40,8 @@ typedef void (*QemuInputHandlerEvent)(DeviceState *dev, QemuConsole *src,
 typedef void (*QemuInputHandlerSync)(DeviceState *dev);
 /* Mouse counts the device holds that the guest has not read yet */
 typedef int (*QemuInputHandlerBacklog)(DeviceState *dev);
+/* How much motion the device queued that the guest has still to read */
+typedef int (*QemuInputHandlerUnread)(DeviceState *dev);
 /* Whether the keyboard has a key for the Linux key code @lnx */
 typedef bool (*QemuInputHandlerHasKey)(DeviceState *dev, unsigned int lnx);
 
@@ -49,6 +51,7 @@ struct QemuInputHandler {
     QemuInputHandlerEvent  event;
     QemuInputHandlerSync   sync;
     QemuInputHandlerBacklog backlog;    /* optional */
+    QemuInputHandlerUnread unread;      /* optional, for mice */
     QemuInputHandlerHasKey has_key;     /* optional: all keys if not */
 };
 
@@ -96,6 +99,12 @@ void qemu_input_batch_move(QemuInputBatch *b, InputEventKind kind,
  * adds to it, or takes from it.
  */
 void qemu_input_batch_taken(QemuInputBatch *b, uint32_t max_ms);
+/*
+ * Wait until the guest has read all the motion, also what the mouse
+ * queued for it (a PS/2 mouse, a serial one), up to @max_ms.  Before
+ * then the screen shows the pointer on its way.
+ */
+void qemu_input_batch_read(QemuInputBatch *b, uint32_t max_ms);
 /*
  * Call @fn(@con, @x, @y) when the batch gets here, in step with its
  * input: for example to say where the pointer is now

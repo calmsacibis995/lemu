@@ -552,11 +552,20 @@ static const QemuInputHandler hid_keyboard_handler = {
     .event = hid_keyboard_event,
 };
 
+/* The events the guest has not polled */
+static int hid_mouse_unread(DeviceState *dev)
+{
+    HIDState *hs = (HIDState *)dev;
+
+    return hs->n;
+}
+
 static const QemuInputHandler hid_mouse_handler = {
     .name  = "QEMU HID Mouse",
     .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
     .event = hid_pointer_event,
     .sync  = hid_pointer_sync,
+    .unread = hid_mouse_unread,
 };
 
 static const QemuInputHandler hid_tablet_handler = {

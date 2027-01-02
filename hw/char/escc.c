@@ -1721,11 +1721,21 @@ static void sunmouse_sync(DeviceState *dev)
     sunmouse_send((ESCCChannelState *)dev);
 }
 
+/* The motion, and the characters of packets, that the guest has not read */
+static int sunmouse_unread(DeviceState *dev)
+{
+    ESCCChannelState *s = (ESCCChannelState *)dev;
+
+    return s->queue.count + s->sunmouse_line_len - s->sunmouse_line_pos +
+           abs(s->sunmouse_dx) + abs(s->sunmouse_dy);
+}
+
 static const QemuInputHandler sunmouse_handler = {
     .name  = "QEMU Sun Mouse",
     .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
     .event = sunmouse_handle_event,
     .sync  = sunmouse_sync,
+    .unread = sunmouse_unread,
 };
 
 static void escc_init1(Object *obj)
