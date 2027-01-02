@@ -780,8 +780,10 @@
 #     steps of 4 counts (Mac OS, A/UX, X) goes in parts of bigger
 #     steps, each along the line from where a look found the pointer,
 #     then in small steps (see step-px of @mouse-move); so does a
-#     mouse-move with a button held, as down a menu (not a
-#     mouse-drag), never homing or measuring there.  On such a guest
+#     mouse-move with a button held, as down a menu, and a
+#     mouse-drag, never homing or measuring there.  A drag looks for
+#     the pointer's image, known from the move before it, and nudges
+#     nothing, so what is dragged is not shaken.  On such a guest
 #     a look nudges the mouse in steps the guest does not speed up,
 #     so the pointer ends where it was; with a button held it nudges
 #     sideways only, so the pointer stays on its menu row.  Where a
@@ -1011,7 +1013,9 @@
 #     double-click time and then takes the pointer's position for the
 #     press; 150 before releasing)
 #
-# @step-px: largest step while dragging (default: as for mouse-move)
+# @step-px: largest step while dragging (default: as for mouse-move).
+#     Give it to draw an exact line on a guest that speeds up big
+#     steps: then lemu does not look on the way.
 #
 # @step-delay-ms: pause between steps (default: 20)
 #

@@ -615,6 +615,7 @@ static void test_input_quit(gconstpointer cmd)
 #define PTR_SIZE        9
 #define PTR_HOT         4
 #define EDGE_XY         240     /* the corner of a window */
+#define DRAG_R          20      /* an icon's outline, around the pointer */
 #define CARET_X         600     /* a text cursor, far from the pointer */
 #define CARET_Y         40
 #define CARET_H         16
@@ -666,6 +667,8 @@ typedef struct FakeGuest {
     int menu_flips;             /* ... how often it changed */
     bool eyes;                  /* xeyes: pupils that look at the pointer */
     int ex, ey;                 /* ... where they look */
+    bool drags;                 /* with the button down, the outline of
+                                   an icon moves with the pointer */
     bool resize;                /* mwm's resize: an outline to the
                                    pointer, and a label with its size */
     int rx, ry;                 /* ... the outline's corner */
@@ -857,6 +860,12 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
         *hx = CORNER_HX;
         *hy = CORNER_HY;
         return corner_img;
+    }
+    if (g->drags) {
+        *w = ARROW_W;
+        *h = ARROW_H;
+        *hx = *hy = 0;
+        return arrow_img;
     }
     if (g->frame) {
         if (x < FRAME_X) {
@@ -1144,6 +1153,10 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
         top = 0;
         bottom = SCR_H;
     }
+    if (g->drags) {
+        top = MAX(0, MIN(top, MIN(g->y, ny) - DRAG_R));
+        bottom = MIN(SCR_H, MAX(bottom, MAX(g->y, ny) + DRAG_R + 1));
+    }
     if (g->menu && fake_menu_row(nx, ny) != g->menu_row) {
         /* the row it leaves, and the one it comes to, are drawn again */
         for (i = 0; i < 2; i++) {
@@ -1162,6 +1175,10 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
     for (i = top; i < bottom; i++) {
         for (j = 0; j < SCR_W; j++) {
             rows[(i - top) * SCR_W + j] = fake_desktop(g, j, i);
+            if (g->drags && g->gem_left &&
+                MAX(abs(j - nx), abs(i - ny)) == DRAG_R) {
+                rows[(i - top) * SCR_W + j] ^= cpu_to_le32(0xffffff);
+            }
         }
     }
     for (i = 0; i < ph; i++) {
@@ -1231,7 +1248,7 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
         g->fy < TITLE_H) {
         g->title_hits++;        /* GEM would open that menu */
     }
-    if (g->track) {
+    if (g->track && (!g->drags || g->gem_left)) {
         double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
         double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
 
@@ -2304,6 +2321,66 @@ static void test_pointer_held_fast(void)
     g_assert(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
     screen_free(&g.s);
+}
+
+/*
+ * A drag on such a guest goes in big steps too, not one count at a time,
+ * and ends on the spot; it does not shake the mouse to look, as what is
+ * dragged shakes with it, so it stays near the line.  On a checkered
+ * desktop, which hides half of the pointer, it may go slowly.
+ */
+static void drag_fast(bool checkered)
+{
+    static const int to[][2] = { { 120, 100 }, { 500, 400 }, { 130, 380 } };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    g.arrow = checkered;
+    g.drags = true;
+    fake_move(&g, 470, 200, 1, "speeds up bigger steps");
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd =
+            g_strdup_printf("{'execute': 'mouse-drag', 'arguments':"
+                            " {'from': {'x': %d, 'y': %d},"
+                            " 'to': {'x': %d, 'y': %d}}}", g.x, g.y,
+                            to[i][0], to[i][1]);
+        QDict *rsp, *ret;
+
+        g.track = true;
+        g.lx0 = g.fx;
+        g.ly0 = g.fy;
+        g.lx1 = to[i][0];
+        g.ly1 = to[i][1];
+        g.off_max = g.past_max = 0;
+        rsp = fake_run(&g, cmd);
+        ret = qdict_get_qdict(rsp, "return");
+        g_test_message("dragged to %d,%d, the guest has %d,%d in %" PRId64
+                       " steps, %.1f px off the line, %.1f past it: %s",
+                       to[i][0], to[i][1], g.x, g.y,
+                       qdict_get_int(ret, "steps"), g.off_max, g.past_max,
+                       qdict_get_str(ret, "summary"));
+        if (!checkered) {
+            g_assert_cmpint(qdict_get_int(ret, "steps"), <, 150);
+        }
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, checkered ? 6 : 2);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, checkered ? 6 : 2);
+        g_assert_cmpfloat(g.off_max, <, 8);
+        g_assert_cmpfloat(g.past_max, <, 8);
+        qobject_unref(rsp);
+    }
+    screen_free(&g.s);
+}
+
+static void test_pointer_drag_fast(void)
+{
+    drag_fast(false);
+}
+
+static void test_pointer_drag_checkered(void)
+{
+    drag_fast(true);
 }
 
 /*
@@ -9259,6 +9336,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/curve", test_pointer_curve);
+    qtest_add_func("/mcp/pointer/drag-fast", test_pointer_drag_fast);
+    qtest_add_func("/mcp/pointer/drag-checkered", test_pointer_drag_checkered);
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
     qtest_add_func("/mcp/pointer/cross", test_pointer_cross);
     qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);

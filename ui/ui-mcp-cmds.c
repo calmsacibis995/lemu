@@ -2302,6 +2302,11 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
                     nmods ? modifiers : "", from->x, from->y, to->x, to->y);
     pr.steps += pr2.steps;
     mcp_pointer_result(res, con, &pr, summary);
+    if (pr2.fast_unsure) {
+        g_string_append(summary, " (could not see the pointer in the drag, so"
+                        " it may have ended a few px off: check with a"
+                        " screenshot, or drag with step-px 1)");
+    }
     qemu_pointer_stir(con);   /* the guest may be busy now */
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);

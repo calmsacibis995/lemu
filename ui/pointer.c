@@ -1248,6 +1248,7 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_PARTS           8       /* parts of a group looked at */
 #define POINTER_SEEK_CELLS      64      /* cells changed, at most, where a
                                            look seeks a kept image */
+#define POINTER_SEEK_DRAG_CELLS 320     /* ... in a drag: an outline moves too */
 #define POINTER_STILL_AROUND_PX 64      /* a look waits for no change further
                                            than this past where the pointer
                                            may be: it cannot take it for
@@ -2124,7 +2125,7 @@ static int pointer_shape_find(PointerShape *shapes, const PointerDiff *d,
  */
 static int pointer_shape_seek(PointerShape *shapes, const PointerDiff *d,
                               const uint8_t *busy, int nx, int ny, int r,
-                              int *hx, int *hy)
+                              int max_cells, int *hx, int *hy)
 {
     PointerDiff nd = {
         .w = d->w, .h = d->h, .sa = d->sb, .sb = d->sa,
@@ -2156,7 +2157,7 @@ static int pointer_shape_seek(PointerShape *shapes, const PointerDiff *d,
         }
     }
     /* a few pointers' worth; more is a window drawn, and slow to search */
-    if (!cells || cells > POINTER_SEEK_CELLS) {
+    if (!cells || cells > max_cells) {
         return -1;
     }
     for (i = 0; i < POINTER_KEPT; i++) {
@@ -2240,12 +2241,12 @@ static int pointer_shape_seek(PointerShape *shapes, const PointerDiff *d,
  * this desktop shows of it, for a desktop of the pointer's own colours
  * hides some of its pixels.  Its hotspot, as pointer_hotspot_guess()
  * finds it in all of the image kept, in *@hx, *@hy, once two views of
- * it agree on that.
+ * it agree on that.  The image's index, or -1.
  */
-static void pointer_shape_learn(PointerShape *shapes, const PointerDiff *d,
-                                int x0, int y0, int x1, int y1, bool moved,
-                                int dx, int dy, int *hx, int *hy,
-                                bool *middle, bool *bar, bool *side)
+static int pointer_shape_learn(PointerShape *shapes, const PointerDiff *d,
+                               int x0, int y0, int x1, int y1, bool moved,
+                               int dx, int dy, int *hx, int *hy,
+                               bool *middle, bool *bar, bool *side)
 {
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     int mx0 = x1, my0 = y1, mx1 = x0, my1 = y0, n = 0, x, y, i, ox, oy;
@@ -2273,7 +2274,7 @@ static void pointer_shape_learn(PointerShape *shapes, const PointerDiff *d,
     }
     if (n < POINTER_SHAPE_MIN_PX || mx1 - mx0 >= POINTER_SHAPE_MAX ||
         my1 - my0 >= POINTER_SHAPE_MAX) {
-        return;
+        return -1;
     }
     i = pointer_shape_find(shapes, d, mx0, my0, mx1, my1, moved, dx, dy, false,
                            &ox, &oy);
@@ -2378,6 +2379,7 @@ static void pointer_shape_learn(PointerShape *shapes, const PointerDiff *d,
     }
     trace_pointer_shape_learn(i, s->w, s->h, s->n, s->hx, s->hy, s->agree,
                               old.n > 0);
+    return i;
 }
 
 /*
@@ -4326,37 +4328,29 @@ static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
 }
 
 /*
- * The screen before a natural move showed all of the pointer where the
- * move started.  Once the pointer, at @bx,@by in @now, is well away
- * from there, what differs there from @now is its image, if nothing
- * else changed: keep it, once a move.  @bx,@by may be a little off.
+ * What differs in @x0,@y0-@x1,@y1 between the old and the new screen of
+ * @d is the pointer, whole, in the old one, if nothing else changed
+ * there: keep its image.  False if it does not look like one pointer.
+ * With @look, a look found its hotspot at @lx,@ly of the old screen: if
+ * the image has it there too, that is as good as a second view of it,
+ * unless it fits the bare desktop as well, as the half of its pixels
+ * that a checkered one shows does, a pixel further.
  */
-static void pointer_shape_from_ref(QemuPointer *p, pixman_image_t *now,
-                                   int bx, int by)
+static bool pointer_shape_from_box(QemuPointer *p, const PointerDiff *d,
+                                   int x0, int y0, int x1, int y1,
+                                   bool look, int lx, int ly)
 {
-    PointerDiff d = {
-        .w = pixman_image_get_width(now),
-        .h = pixman_image_get_height(now),
-        .sb = pixman_image_get_stride(now) / 4,
-        .db = pixman_image_get_data(now),
-    };
-    int x0 = MAX(0, p->ref_x0), y0 = MAX(0, p->ref_y0);
-    int x1 = MIN(d.w, p->ref_x1), y1 = MIN(d.h, p->ref_y1);
     int bx0 = INT_MAX, by0 = INT_MAX, bx1 = -1, by1 = -1, n = 0, x, y;
-    int hx, hy;
+    int hx, hy, i;
     bool middle, bar, side;
 
-    if (!p->ref || p->ref_kept || pixman_image_get_width(p->ref) != d.w ||
-        pixman_image_get_height(p->ref) != d.h ||
-        hypot(bx - (p->ref_x0 + POINTER_REF_R),
-              by - (p->ref_y0 + POINTER_REF_R)) < POINTER_REF_R) {
-        return;
-    }
-    d.sa = pixman_image_get_stride(p->ref) / 4;
-    d.da = pixman_image_get_data(p->ref);
+    x0 = MAX(0, x0);
+    y0 = MAX(0, y0);
+    x1 = MIN(d->w, x1);
+    y1 = MIN(d->h, y1);
     for (y = y0; y < y1; y++) {
         for (x = x0; x < x1; x++) {
-            if (pointer_old(&d, x, y) != pointer_new(&d, x, y)) {
+            if (pointer_old(d, x, y) != pointer_new(d, x, y)) {
                 bx0 = MIN(bx0, x);
                 by0 = MIN(by0, y);
                 bx1 = MAX(bx1, x);
@@ -4371,15 +4365,103 @@ static void pointer_shape_from_ref(QemuPointer *p, pixman_image_t *now,
      */
     if (n < POINTER_SHAPE_MIN_PX || bx1 - bx0 >= POINTER_SHAPE_MAX ||
         by1 - by0 >= POINTER_SHAPE_MAX || (bx0 == x0 && x0 > 0) ||
-        (by0 == y0 && y0 > 0) || (bx1 == x1 - 1 && x1 < d.w) ||
-        (by1 == y1 - 1 && y1 < d.h)) {
+        (by0 == y0 && y0 > 0) || (bx1 == x1 - 1 && x1 < d->w) ||
+        (by1 == y1 - 1 && y1 < d->h)) {
+        return false;
+    }
+    pointer_hotspot_guess(d, bx0, by0, bx1, by1, bx1 - bx0 + 1, 0, &hx, &hy,
+                          &middle, &bar, &side);
+    i = pointer_shape_learn(p->shapes, d, bx0, by0, bx1, by1, false, 0, 0,
+                            &hx, &hy, &middle, &bar, &side);
+    if (look && i >= 0 && !p->shapes[i].agree && abs(hx - lx) <= 2 &&
+        abs(hy - ly) <= 2) {
+        PointerDiff bare = {
+            .w = d->w, .h = d->h, .sa = d->sb, .da = d->db,
+        };
+        PointerShape *s = &p->shapes[i];
+        double fit = 0;
+
+        for (y = -3; y <= 3; y++) {
+            for (x = -3; x <= 3; x++) {
+                int all, got = pointer_shape_score(s, &bare, hx - s->hx + x,
+                                                   hy - s->hy + y, false, 0,
+                                                   0, &all);
+
+                fit = MAX(fit, (double)got / MAX(all, 1));
+            }
+        }
+        s->agree = fit <= POINTER_SHAPE_FIT - POINTER_SHAPE_CLEAR;
+    }
+    return true;
+}
+
+/*
+ * The screen before a natural move showed all of the pointer where the
+ * move started.  Once the pointer, at @bx,@by in @now, is well away
+ * from there, what differs there from @now is its image, if nothing
+ * else changed: keep it, once a move.  @bx,@by may be a little off.
+ */
+static void pointer_shape_from_ref(QemuPointer *p, pixman_image_t *now,
+                                   int bx, int by)
+{
+    PointerDiff d = {
+        .w = pixman_image_get_width(now),
+        .h = pixman_image_get_height(now),
+        .sb = pixman_image_get_stride(now) / 4,
+        .db = pixman_image_get_data(now),
+    };
+
+    if (!p->ref || p->ref_kept || pixman_image_get_width(p->ref) != d.w ||
+        pixman_image_get_height(p->ref) != d.h ||
+        hypot(bx - (p->ref_x0 + POINTER_REF_R),
+              by - (p->ref_y0 + POINTER_REF_R)) < POINTER_REF_R) {
         return;
     }
-    p->ref_kept = true;
-    pointer_hotspot_guess(&d, bx0, by0, bx1, by1, bx1 - bx0 + 1, 0, &hx, &hy,
-                          &middle, &bar, &side);
-    pointer_shape_learn(p->shapes, &d, bx0, by0, bx1, by1, false, 0, 0, &hx,
-                        &hy, &middle, &bar, &side);
+    d.sa = pixman_image_get_stride(p->ref) / 4;
+    d.da = pixman_image_get_data(p->ref);
+    p->ref_kept = pointer_shape_from_box(p, &d, p->ref_x0, p->ref_y0,
+                                         p->ref_x1, p->ref_y1, false, 0, 0);
+}
+
+/*
+ * A plain move took the pointer from @ax,@ay in @before to @bx,@by in
+ * @after, where a look found it: keep its image as @after shows it, for
+ * a drag from there (see pointer_co_find_kept)
+ */
+static void pointer_shape_from_move(QemuPointer *p, pixman_image_t *before,
+                                    int ax, int ay, pixman_image_t *after,
+                                    int bx, int by)
+{
+    const int r = POINTER_REF_R;
+    PointerDiff d = {
+        .w = pixman_image_get_width(after),
+        .h = pixman_image_get_height(after),
+        .sa = pixman_image_get_stride(after) / 4,
+        .sb = pixman_image_get_stride(before) / 4,
+        .da = pixman_image_get_data(after),
+        .db = pixman_image_get_data(before),
+    };
+
+    if (pixman_image_get_width(before) != d.w ||
+        pixman_image_get_height(before) != d.h ||
+        hypot(bx - ax, by - ay) < POINTER_REF_R) {
+        return;
+    }
+    pointer_shape_from_box(p, &d, bx - r, by - r, bx + r, by + r, true, bx,
+                           by);
+}
+
+/* Is there a kept image a drag may look for? */
+static bool pointer_shape_kept(QemuPointer *p)
+{
+    int i;
+
+    for (i = 0; i < POINTER_KEPT; i++) {
+        if (p->shapes[i].n && p->shapes[i].agree) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Forget the screen kept from before a natural move */
@@ -4529,7 +4611,7 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
             int hx, hy;
 
             if (pointer_shape_seek(p->shapes, &d, r.busy, nx, ny, r.near_r,
-                                   &hx, &hy) >= 0) {
+                                   POINTER_SEEK_CELLS, &hx, &hy) >= 0) {
                 trace_pointer_look_seek(hx, hy, nx, ny);
                 *found = true;
                 *fx = hx;
@@ -5184,9 +5266,9 @@ static bool coroutine_fn pointer_co_stale_look(QemuPointer *p,
  * POINTER_FAST_FROM, and each waits for the guest to read it: across
  * a Mac OS screen, 2000 steps of 1 count took 90 s.  Only where lemu
  * may look, since the guest's speed-up varies: also with a button held,
- * as down a menu (a look there wiggles sideways, along the row), but not
- * in a drag, where what is dragged moves with the pointer.  Not after
- * POINTER_FAST_FAILS looks in a row found nothing.
+ * as down a menu (a look there wiggles sideways, along the row), and in
+ * a drag if lemu knows the pointer's image (see pointer_co_find_kept).
+ * Not after POINTER_FAST_FAILS looks in a row found nothing.
  */
 #define POINTER_FAST_FAILS      2
 
@@ -5195,10 +5277,63 @@ static bool pointer_fast_want(QemuPointer *p, const QemuPointerOpts *o,
                               double gx, double gy, int step)
 {
     return p->fast_n && p->fast_fails < POINTER_FAST_FAILS &&
-           o->step_auto && (o->dragging ? o->look : o->check) &&
+           o->step_auto && (!o->dragging ? o->check :
+                            o->look || pointer_shape_kept(p)) &&
            o->method == QEMU_POINTER_AUTO && !o->natural &&
            pointer_cal_valid(p, w, h) &&
            MAX(abs(x - fx) / gx, abs(y - fy) / gy) > POINTER_FAST_FROM * step;
+}
+
+/*
+ * In a drag, where a wiggle would shake what is dragged, and that moves
+ * with the pointer: is a kept image of the pointer (see
+ * pointer_shape_seek) where the screen changed since @before, within
+ * @r px of @nx, @ny?  Where its hotspot is in *@x, *@y.  False, without
+ * an error, if not.
+ */
+static bool coroutine_fn pointer_co_find_kept(QemuPointer *p,
+                                              QemuInputCtx *ctx,
+                                              pixman_image_t *before,
+                                              int nx, int ny, int r,
+                                              int *x, int *y, Error **errp)
+{
+    int around = r + POINTER_DRAWN_AROUND_PX;
+    PointerBox box = {
+        .x0 = nx - around, .y0 = ny - around,
+        .x1 = nx + around + 1, .y1 = ny + around + 1,
+    };
+    g_autoptr(pixman_image_t) after = NULL;
+    g_autofree uint8_t *busy = NULL;
+    g_autofree uint8_t *known = pointer_anim_known(p);
+    QemuInputBatch *b = qemu_input_batch_new(p->con);
+    PointerDiff d;
+
+    qemu_input_batch_read(b, POINTER_READ_MS);
+    if (!qemu_input_co_run(ctx, b, errp)) {
+        return false;
+    }
+    after = pointer_co_drawn(ctx, p->con, before, &box, POINTER_DRAW_MAX_MS,
+                             errp);
+    if (after) {
+        pixman_image_unref(after);
+        after = pointer_co_still(ctx, p->con, POINTER_LOOK_STILL_MS, &busy,
+                                 known, pointer_cells(p), nx, ny, r, errp);
+    }
+    if (!after ||
+        pixman_image_get_width(before) != pixman_image_get_width(after) ||
+        pixman_image_get_height(before) != pixman_image_get_height(after)) {
+        return false;
+    }
+    d = (PointerDiff) {
+        .w = pixman_image_get_width(after),
+        .h = pixman_image_get_height(after),
+        .sa = pixman_image_get_stride(before) / 4,
+        .sb = pixman_image_get_stride(after) / 4,
+        .da = pixman_image_get_data(before),
+        .db = pixman_image_get_data(after),
+    };
+    return pointer_shape_seek(p->shapes, &d, busy, nx, ny, r,
+                              POINTER_SEEK_DRAG_CELLS, x, y) >= 0;
 }
 
 /*
@@ -5220,8 +5355,9 @@ static bool pointer_fast_want(QemuPointer *p, const QemuPointerOpts *o,
  * and after POINTER_FAST_FAILS in a row the guest gets no more big
  * steps till a look finds the pointer.  With a button held it never
  * calibrates or homes, as that would drag to the corner: it goes on
- * from where the steps should have taken the pointer.  False if
- * cancelled.
+ * from where the steps should have taken the pointer.  The first part
+ * of a mouse-drag is short, to learn from: if a look finds nothing, the
+ * rest goes in small steps.  False if cancelled.
  */
 static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
                                          QemuInputBatch **bp, int *fx,
@@ -5234,6 +5370,7 @@ static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
     /* once a move, and not just after calibration */
     bool recal = !res->calibrated && o->home != QEMU_POINTER_HOME_NEVER &&
                  !o->dragging;
+    const bool drag = o->dragging && !o->look;
     double ratio[POINTER_FAST_SIZES];
     int part, k;
 
@@ -5243,17 +5380,22 @@ static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
     }
     for (part = 0; part < POINTER_FAST_PARTS; part++) {
         g_autofree uint8_t *follow = NULL;
+        g_autoptr(pixman_image_t) before = NULL;
         Error *local_err = NULL;
         QemuInputBatch *b = *bp;
         int rx = x - *fx, ry = y - *fy, sx = 0, sy = 0, nx, ny, n, i;
-        int lx, ly, ox, oy;
+        int lx, ly, ox, oy, near_r;
         double kx, ky, d2;
         const char *how;
-        bool found, sure, edge;
+        bool found = false, sure, edge;
 
         /* a few small steps left: the caller sends them */
         if (MAX(abs(rx) / gx, abs(ry) / gy) <= POINTER_FAST_FINE * step) {
             break;
+        }
+        if (drag && !part) {
+            rx /= 3;
+            ry /= 3;
         }
         /* the biggest steps of which a few are left, else the smallest */
         for (k = 0; k < p->fast_n; k++) {
@@ -5286,6 +5428,11 @@ static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
             res->steps++;
         }
         *bp = NULL;
+        before = qemu_console_co_capture(p->con, NULL, 1.0, errp);
+        if (!before) {
+            qemu_input_batch_free(b);
+            return false;
+        }
         if (!qemu_input_co_run(ctx, b, errp)) {
             return false;
         }
@@ -5294,10 +5441,17 @@ static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
         lx = MAX(0, MIN(w - 1, (int)lround(*fx + nx * kx)));
         ly = MAX(0, MIN(h - 1, (int)lround(*fy + ny * ky)));
         d2 = (double)(lx - *fx) * (lx - *fx) + (double)(ly - *fy) * (ly - *fy);
+        near_r = pointer_near_r(abs(lx - *fx) + abs(ly - *fy));
         follow = pointer_follow_known(p);
-        found = pointer_co_find(p->con, ctx, true, gx, gy, lx, ly,
-                                pointer_near_r(abs(lx - *fx) + abs(ly - *fy)),
-                                follow, &ox, &oy, &sure, &how, &local_err);
+        if (drag) {
+            found = pointer_co_find_kept(p, ctx, before, lx, ly, near_r,
+                                         &ox, &oy, &local_err);
+            sure = found;
+        } else {
+            found = pointer_co_find(p->con, ctx, true, gx, gy, lx, ly, near_r,
+                                    follow, &ox, &oy, &sure, &how,
+                                    &local_err);
+        }
         trace_pointer_fast(n, p->fast_step[k], lx, ly, found ? ox : -1,
                            found ? oy : -1);
         /*
@@ -5305,7 +5459,7 @@ static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
          * place, such as a striped title bar, may take something else
          * for the pointer, so another look must find it there too
          */
-        if (found &&
+        if (found && !drag &&
             hypot(ox - lx, oy - ly) > MAX(POINTER_FAST_TRUST_PX,
                                           sqrt(d2) * POINTER_FAST_TRUST)) {
             int ox2, oy2;
@@ -5347,6 +5501,15 @@ static bool coroutine_fn pointer_co_fast(QemuPointer *p, QemuInputCtx *ctx,
         res->fast_looks++;
         p->fast_fails = 0;
         p->recal_lost_failed = false;
+        if (!o->dragging) {
+            g_autoptr(pixman_image_t) now =
+                qemu_console_co_capture(p->con, NULL, 1.0, errp);
+
+            if (!now) {
+                return false;
+            }
+            pointer_shape_from_move(p, before, *fx, *fy, now, ox, oy);
+        }
         pointer_found(p, ox, oy, w, h);
         p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
         /* the small steps at the end may lose motion: a click still looks */
