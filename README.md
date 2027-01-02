@@ -60,6 +60,7 @@ open a pull request.
 | DEC OSF/1 | DEC Jensen (Alpha) | [2.0](https://osarchive.dmtr.ru/os/decunix/Virtual/osf20axp-lemu.tar.lz), [3.0](https://osarchive.dmtr.ru/os/decunix/Virtual/osf30axp-lemu.tar.lz), [3.2B](https://osarchive.dmtr.ru/os/decunix/Virtual/osf32baxp-lemu.tar.lz) |
 | Dell UNIX | PC (Pentium) | [2.2](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix22-lemu.tar.lz), [2.2.1](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-vanilla-lemu.tar.lz), [2.2.1 with apps](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-apps-lemu.tar.lz) |
 | Dell UNIX | PC (Atom N270) | [2.2.1 Ultimate](https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-ultimate-lemu.tar.lz) |
+| DG/UX | Data General AViiON 530 (88100) | [5.4R3.00](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300-88k-lemu.tar.lz), [5.4R3.00T, C2 Trusted](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300t-88k-lemu.tar.lz), [5.4R3.10](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r310-88k-lemu.tar.lz), [R4.11MU03](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux411-88k-lemu.tar.lz) |
 | DG/UX | PC (Pentium) | [R4.20](https://osarchive.dmtr.ru/os/dgux/Virtual/dgux420x86-lemu.tar.lz) |
 | Digital UNIX | DEC Jensen (Alpha) | [3.2C](https://osarchive.dmtr.ru/os/decunix/Virtual/osf32caxp-lemu.tar.lz), [3.2G](https://osarchive.dmtr.ru/os/decunix/Virtual/osf32gaxp-lemu.tar.lz) |
 | Digital UNIX | AlphaServer ES40 (Alpha) | [4.0G](https://osarchive.dmtr.ru/os/decunix/Virtual/decunix40es40-lemu.tar.lz) |
@@ -104,6 +105,8 @@ open a pull request.
 | QNX | IBM PC XT (8088) | [1.1 demo](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx11xt-lemu.tar.lz), [1.2](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx12xt-lemu.tar.lz) |
 | QNX | PC (486) | [2.15](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx215x86-lemu.tar.lz), [2.21](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx221x86-lemu.tar.lz) |
 | QNX | PC (Pentium III) | [4.25](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx425x86-lemu.tar.lz), [6.0](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx60x86-lemu.tar.lz), [6.1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx61x86-lemu.tar.lz), [6.2.1](https://osarchive.dmtr.ru/os/qnx/Virtual/qnx621x86-lemu.tar.lz) |
+| RISC iX | Acorn R140 (ARM2) | [1.21](https://osarchive.dmtr.ru/os/riscix/virt/riscix121r140-lemu.tar.lz) |
+| RISC iX | Acorn A540 (ARM3) | [1.21](https://osarchive.dmtr.ru/os/riscix/virt/riscix121a540-lemu.tar.lz) |
 | RISC/os | MIPS RS2030 (R2000A) | [4.52](https://osarchive.dmtr.ru/os/risc_os/VM/riscos452rs2030-lemu.tar.lz) |
 | SCO XENIX 386 | PC AT (486) | [2.3.4](https://osarchive.dmtr.ru/os/xenix/sco/VMs/xenix234x86-lemu.tar.lz) |
 | SerenityOS | PC (x86-64) | [December 2026](https://osarchive.dmtr.ru/os/serenityos/serenityos-x86_64-lemu.tar.lz) |
@@ -146,7 +149,6 @@ a kit of one, add its link.
 | AmigaOS | Pegasos II (PowerPC G4) | [4.1 Final Edition Update 1](machines/pegasos2/aos41feu1/run.sh) |
 | Arthur | Acorn Archimedes 420 (ARM2) | [1.20](machines/acorn/ar120a420/run.sh) |
 | BeOS | BeBox (2 PowerPC 603e) | [1.1d7](machines/bebox/1.1d7/run.sh), [1.1d7.1](machines/bebox/1.1d7.1/run.sh), [DR8](machines/bebox/dr8/run.sh), [Preview Release](machines/bebox/pr/run.sh), [Preview Release 2](machines/bebox/pr2/run.sh), [R3](machines/bebox/r3/run.sh), [R4](machines/bebox/r4/run.sh), [R4.5](machines/bebox/r45/run.sh), [R5](machines/bebox/r5/run.sh) |
-| DG/UX | Data General AViiON 4600 (88100) | [R4.11MU03](machines/aviion/dgux411/run.sh) |
 | HP-UX | HP C3700 (64-bit PA-RISC) | [11i v1](machines/hppa/hpux64/run.sh) |
 | Lisa Office System | Apple Lisa (68000) | [1.0](machines/lisa/los10/run.sh), [1.2](machines/lisa/los12/run.sh) |
 | Lisa Office System | Apple Lisa 2 (68000) | [2.0](machines/lisa/los20/run.sh), [3.0](machines/lisa/los30/run.sh), [3.1](machines/lisa/los31/run.sh) |
@@ -161,8 +163,6 @@ a kit of one, add its link.
 | OPENSTEP | PC (Pentium II) | [4.2](machines/pc/os42/run.sh) |
 | OPENSTEP | Sun SPARCstation 20 | [4.2](machines/sun4m/os42/run.sh) |
 | OS/2 | IBM 40P (PowerPC) | [PowerPC Beta 1](machines/40p/os2beta1/run.sh) |
-| RISC iX | Acorn R140 (ARM2) | [1.21](machines/acorn/riscix121r140/run.sh) |
-| RISC iX | Acorn A540 (ARM3) | [1.21](machines/acorn/riscix121a540/run.sh) |
 | RISC OS | Acorn A3000 (ARM2) | [2.00](machines/acorn/ro200a3000/run.sh) |
 | RISC OS | Acorn A5000 (ARM3) | [3.10](machines/acorn/ro310a5000/run.sh) |
 | RISC OS | Acorn Risc PC (ARM) | [3.50](machines/acorn/ro350rpc600/run.sh), [3.60](machines/acorn/ro360rpc700/run.sh), [3.71](machines/acorn/ro371rpcsa/run.sh) |

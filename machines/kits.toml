@@ -279,9 +279,28 @@ url = "https://osarchive.dmtr.ru/os/dellunix/virt/dellunix221-ultimate-lemu.tar.
 
 [[kit]]
 system = "DG/UX"
+version = "5.4R3.00"
+machine = "Data General AViiON 530 (88100)"
+url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300-88k-lemu.tar.lz"
+
+[[kit]]
+system = "DG/UX"
+version = "5.4R3.00T, C2 Trusted"
+machine = "Data General AViiON 530 (88100)"
+url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r300t-88k-lemu.tar.lz"
+
+[[kit]]
+system = "DG/UX"
+version = "5.4R3.10"
+machine = "Data General AViiON 530 (88100)"
+url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux54r310-88k-lemu.tar.lz"
+
+[[kit]]
+system = "DG/UX"
 version = "R4.11MU03"
-machine = "Data General AViiON 4600 (88100)"
+machine = "Data General AViiON 530 (88100)"
 run = "aviion/dgux411"
+url = "https://osarchive.dmtr.ru/os/dgux/Virtual/dgux411-88k-lemu.tar.lz"
 
 [[kit]]
 system = "DG/UX"
@@ -1082,12 +1101,14 @@ system = "RISC iX"
 version = "1.21"
 machine = "Acorn R140 (ARM2)"
 run = "acorn/riscix121r140"
+url = "https://osarchive.dmtr.ru/os/riscix/virt/riscix121r140-lemu.tar.lz"
 
 [[kit]]
 system = "RISC iX"
 version = "1.21"
 machine = "Acorn A540 (ARM3)"
 run = "acorn/riscix121a540"
+url = "https://osarchive.dmtr.ru/os/riscix/virt/riscix121a540-lemu.tar.lz"
 
 [[kit]]
 system = "RISC OS"
