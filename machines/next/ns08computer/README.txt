@@ -10,7 +10,7 @@ Sound plays on the host's default sound output.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once: shut the guest down first, or its disk may need a check at the next boot.
 Network: none. This release has no Internet programs (no route, inetd or telnet) and its kernel refuses them, so NeXTSTEP 0.9 is the first kit with a network.
-Shut down: Log Out in the main menu, then Power at the login window; or as root, halt. Then quit in the monitor if QEMU is still running.
+Shut down: press F10 (fn-F10 on most Mac keyboards), the NeXT's Power key, and click Save or Don't Save. The machine turns itself off and QEMU exits. Or as root, halt, then quit in the monitor.
 nvram.bin holds the NVRAM: the boot command, the Ethernet address, volume and brightness.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 

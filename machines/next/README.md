@@ -95,6 +95,12 @@ and, if the VM has one, `nvram.bin`. It is only read.
 | `-M next-cube...,nextdimension=on` | A NeXTdimension colour board (default: off) |
 | `-drive file=nvram.bin,format=raw,if=mtd` | Keep the NVRAM in a 64-byte file; without it the defaults are built at every start |
 
+## Power key
+
+F10 and Delete on the host's keyboard are the NeXT's Power key: the software
+asks, then turns the machine off. NeXTSTEP up to 2.2 and OPENSTEP 4.0 log in
+by themselves, so there it is the short way to shut down.
+
 ## Mouse wheel
 
 NeXT mice have no wheel, and NeXTSTEP has no wheel events. On the Turbo

@@ -505,6 +505,35 @@ static void adb_move(QTestState *qts, int dx)
         dx);
 }
 
+static void adb_key(QTestState *qts, const char *key, bool down)
+{
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'input-send-event', 'arguments': { 'events': ["
+        "  { 'type': 'key', 'data': { 'down': %i,"
+        "    'key': { 'type': 'qcode', 'data': %s } } } ] } }",
+        down, key);
+}
+
+/* The power key goes to the clock chip, other keys to the software */
+static void test_adb_power(const void *data)
+{
+    static const char *const power[] = { "power", "f10", "delete" };
+    QTestState *qts = next_start(data);
+    uint32_t d;
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(power); i++) {
+        adb_key(qts, power[i], true);
+        g_assert_cmpint(adb_talk(qts, ADB_KBD_TALK0, &d), ==, 0);
+        adb_key(qts, power[i], false);
+        g_assert_cmpint(adb_talk(qts, ADB_KBD_TALK0, &d), ==, 0);
+    }
+    adb_key(qts, "backspace", true);
+    g_assert_cmpint(adb_talk(qts, ADB_KBD_TALK0, &d), ==, 2);
+    g_assert_cmphex(d, ==, 0x33ff0000);
+    qtest_quit(qts);
+}
+
 static void test_adb_wheel(const void *data)
 {
     QTestState *qts = next_start(data);
@@ -597,8 +626,11 @@ int main(int argc, char **argv)
         if (m->turbo) {
             g_autofree char *adb = g_strdup_printf("next/%s/adb-wheel",
                                                    m->machine);
+            g_autofree char *pwr = g_strdup_printf("next/%s/adb-power",
+                                                   m->machine);
 
             qtest_add_data_func(adb, m, test_adb_wheel);
+            qtest_add_data_func(pwr, m, test_adb_power);
         }
         /* the Turbo DMA does not do memory to memory here */
         if (!m->turbo) {
