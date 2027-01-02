@@ -6,8 +6,10 @@
  * 0x5658, offered by VMware, QEMU and LEMU) in absolute mode and gives it
  * to Photon as raw pointer events with absolute screen coordinates, the
  * way devi-hirun does. The pointer follows the host pointer with no grab.
- * It works next to devi-hirun: while the mouse is in absolute mode, the
- * PS/2 mouse port says nothing.
+ * It works next to devi-hirun, which also reads the PS/2 mouse. With each
+ * event the VMware mouse makes the PS/2 mouse send a packet with no button
+ * pressed. Photon would take that as a release and end each drag, so vmmouse
+ * closes the mouse port of the keyboard controller.
  *
  *   vmmouse -q || exit     (is there a VMware mouse?)
  *   vmmouse &
@@ -46,6 +48,11 @@
 #define VMM_RIGHT       0x10
 #define VMM_MIDDLE      0x08
 #define VMM_RELATIVE    0x00010000UL
+
+#define KBC_PORT        0x64            /* the keyboard controller */
+#define KBC_BUSY        0x02
+#define KBC_MOUSE_OFF   0xa7
+#define KBC_MOUSE_ON    0xa8
 
 /* in eax,dx with eax = magic, ebx = arg, ecx = command */
 static unsigned long vmw_call(unsigned long magic, unsigned long arg,
@@ -109,6 +116,25 @@ static int vmm_enable(void)
 static void vmm_disable(void)
 {
     vmw_call(VMW_MAGIC, VMM_DISABLE, VMM_COMMAND, VMW_PORT);
+}
+
+/*
+ * Close or open the PS/2 mouse port. The keyboard is not affected. A driver
+ * that sets up the PS/2 mouse opens the port again.
+ */
+static void ps2_port(int on)
+{
+    unsigned char st;
+    int tries;
+
+    for (tries = 0; tries < 10000; tries++) {
+        __asm__ __volatile__("inb %%dx, %%al" : "=a" (st) : "d" (KBC_PORT));
+        if (!(st & KBC_BUSY))
+            break;
+    }
+    __asm__ __volatile__("outb %%al, %%dx" : :
+                         "a" ((unsigned char)(on ? KBC_MOUSE_ON : KBC_MOUSE_OFF)),
+                         "d" (KBC_PORT));
 }
 
 /* --- Photon --------------------------------------------------------- */
@@ -202,12 +228,13 @@ static int ph_pointer(int x, int y, int z, unsigned short buttons)
 static void quit(int sig)
 {
     vmm_disable();
+    ps2_port(1);
     exit(0);
 }
 
 static void poll_mouse(void)
 {
-    static unsigned short last_b = 0xffff;
+    static unsigned short last_b = 0;
     static int last_x = -1, last_y = -1;
     unsigned long st, w[4];
     unsigned short b;
@@ -242,6 +269,8 @@ static void poll_mouse(void)
             continue;
         if (verbose > 1)
             fprintf(stderr, "vmmouse: %d,%d z %d buttons %x\n", x, y, z, b);
+        if (b & ~last_b)
+            ps2_port(0);
         /*
          * PhEventEmit() can say -1 (ENOMSG) for an event that was given;
          * a Photon that went away shows in ph_screen().
@@ -303,10 +332,12 @@ int main(int argc, char *argv[])
             sleep(1);
         if (verbose)
             fprintf(stderr, "vmmouse: attached to Photon\n");
+        ps2_port(0);
         for (;;) {
             poll_mouse();
             if (++ticks * ms >= 1000) {     /* the mode may change */
                 ticks = 0;
+                ps2_port(0);
                 if (ph_screen() == -1)
                     break;
             }
