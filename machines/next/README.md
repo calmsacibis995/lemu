@@ -50,9 +50,8 @@ seven.
 - The disks are installations made with the Previous emulator, but for
   3.0: Previous's 3.0 disk is empty, so ns30station is a fresh install
   from the NeXTSTEP 3.0 installer disk, made in LEMU (below).
-- 0.8 has no Internet programs and its kernel has no Internet sockets, so
-  it has no network. The others refuse root logins over telnet; on 0.9 to
-  2.2, me logs in, and on 3.x and 4.x, make a user first.
+- All of them refuse root logins over telnet; on 0.8 to 2.2, me logs in,
+  and on 3.x and 4.x, make a user first.
 
 Each kit also has `nvram.bin` (`-drive if=mtd`), the 64 bytes of NVRAM
 that the ROM keeps its settings in. [release/mkrelease.sh](release/mkrelease.sh)
@@ -125,7 +124,7 @@ driver for both and makes applications scroll.
   file outside the folder.
 - With no answers, NeXTSTEP waits a long time at boot for the network
   (Ctrl-C, or c on 2.2, skips it).
-- NeXTSTEP refuses root logins over telnet. NeXTSTEP 0.9 to 2.2 have a `me`
+- NeXTSTEP refuses root logins over telnet. NeXTSTEP 0.8 to 2.2 have a `me`
   account with no password; on 3.x and 4.x, make a user first.
 - The NetInfo and bootparam answers hold no router and no name server. As
   installed, `/etc/hostconfig` has `ROUTER=-NO-` (to 2.2) or `-ROUTED-`
@@ -133,6 +132,12 @@ driver for both and makes applications scroll.
   10.0.2.0. The kits' disks have `ROUTER=10.0.2.2` there and `nameserver
   10.0.2.3` in `/etc/resolv.conf`. NeXTSTEP 0.9's `/etc/rc` adds the route
   with metric 0, which means this host: the kit's says 1.
+- NeXTSTEP 0.8 has no `/etc/hostconfig` and asks no NetInfo, bootparam or
+  name server. `/etc/rc.boot` takes the host name from the disk label and
+  runs `ifconfig en0` with it, if `/etc/hosts` knows the name, which 0.8
+  looks up in lower case. The kit's disk has `10.0.2.15 next_0_8 NeXT_0_8`
+  there, and `/etc/route add default 10.0.2.2 1` in `/etc/rc.local`. It
+  reaches the Internet by address; names must be in `/etc/hosts`.
 
 ## Optical disks
 
@@ -277,6 +282,10 @@ at ID 6:
 - 2027-01-01 on macOS (Apple silicon), the kits' disks with the router and
   the name server set, after a normal boot: telnet by name to a host on the
   Internet works on the 13 kits from ns09computer to os42color.
+- 2027-01-02 on macOS (Apple silicon), the 0.8 kit's disk with its network
+  set up: telnet in, as me, and a compile after each of 10 boots in a row,
+  eight applications after 15 others; telnet out, by address, to a host on
+  the Internet.
 
 ## Gaps
 
@@ -285,6 +294,15 @@ at ID 6:
   properly"), and their `date` command knows no year after 1999: a disk from
   2012 stays in 2012. The 1.0 kits' disks got a new `fs_time`, the big endian
   word at 32 of the superblock (magic `0x011954` at 1372).
+- NeXTSTEP 0.8's kernel can stop for good, seldom (1 of about 40 boots; the
+  pointer still moves): a page fault in the kernel's own map holds that map's
+  lock for reading, `pmap_enter` finds its zone empty and asks `kmem_alloc`
+  for memory from the same map, which wants the lock for writing. It is
+  NeXT's bug, not the emulation's.
+- The 0.8 disk's `/etc/fstab` listed `/dev/sd0c`, a partition it does
+  not have: `fsck` failed at each boot, which mostly went on all the same,
+  and now and then stopped at a `#` prompt. The kit's disk has the line no
+  more.
 - The 0.8 v31 and 1.0 v41 ROMs fail their SCC test (codes 5000f and 51): it
   needs the SCC's DMA in loopback.
 - The 2.5 v66 ROM fails its RTC test (code 91): it waits 1.1 s for the clock to
