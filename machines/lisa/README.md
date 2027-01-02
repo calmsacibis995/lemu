@@ -43,6 +43,9 @@ real I/O ROM, with the Twiggy and Sony drives), `hw/block/lisa_profile.c`
 - The COPS strobes a byte again 20 ms after the guest cleared the VIA's CA1
   flag without reading it: XENIX does that when it turns the VIA's
   interrupts off and on, and lost the keyboard for good.
+- XENIX's boot program loses the first key at `boot :`, on a real Lisa too.
+  It resets the keyboard and takes the second byte of the answer for the
+  start of a mouse packet, and the next key for the rest of it.
 - The speaker plays what the keyboard VIA's shift register sends out while
   it runs free, at the volume of the VIA's PB1-PB3: the beeps of the boot
   ROM, the Office System and MacWorks. `-audiodev` picks where it goes.

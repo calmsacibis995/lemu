@@ -1,7 +1,7 @@
 SCO XENIX 3.0 (Microsoft, The Santa Cruz Operation) on QEMU's Lisa 2/10 (68000, 1 MB, 720x364 black and white, 10 MB internal Widget hard disk, 400K micro diskette)
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
-The Lisa tests itself and starts XENIX's boot program from the internal disk: "boot" and a colon. Press Return: it loads pf(0,0)xenix.
+The Lisa tests itself and starts XENIX's boot program from the internal disk: "boot" and a colon. Press Return twice: it loads pf(0,0)xenix. (The boot program loses the first key you press, a fault of its own.)
 "Type CONTROL-d to proceed with normal startup": press Ctrl-D for multi-user, or Return (root has no password) for single-user system maintenance; leave it with Ctrl-D.
 XENIX asks for the time: type it as yymmddhhmm (8412251200 is noon on 25 December 1984) or press Return to keep the one shown. Then the console shows lisa!login:.
 Log in as root (no password); the terminal type is lisa (Return). Set a password with passwd root, and add users with mkuser.
